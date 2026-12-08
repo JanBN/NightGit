@@ -17,6 +17,7 @@ pub enum Icon {
     Close,
     Sun,
     Moon,
+    ThemeSystem,
     Fetch,
     Pull,
     Push,
@@ -95,6 +96,17 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Moon => {
             arc(0.0, 0.0, 5.5, 20.0, 250.0);
             arc(3.6, -3.6, 5.1, 66.0, 204.0);
+        }
+        Icon::ThemeSystem => {
+            let r = 5.5;
+            painter.circle_stroke(c, r, s);
+            let half: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let a = (90.0 + 180.0 * i as f32 / 16.0).to_radians();
+                    at(r * a.cos(), r * a.sin())
+                })
+                .collect();
+            painter.add(Shape::convex_polygon(half, color, Stroke::NONE));
         }
         Icon::Fetch => {
             line(&[(0.0, -6.0), (0.0, 2.0)]);

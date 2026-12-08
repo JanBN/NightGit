@@ -155,6 +155,8 @@ pub struct App {
     pub(crate) only_changes: bool,
     pub(crate) cursor: usize,
     pub(crate) focus_filter: bool,
+    pub(crate) repo_selected: HashSet<PathBuf>,
+    pub(crate) repo_anchor: Option<PathBuf>,
     pub(crate) repo_drag: Option<crate::ui::repos::RepoDragItem>,
     pub(crate) scanning: usize,
     /// Folder dialog requested by a button: `Some(true)` = scan.
@@ -260,6 +262,8 @@ impl App {
             only_changes: false,
             cursor: 0,
             focus_filter: false,
+            repo_selected: HashSet::new(),
+            repo_anchor: None,
             repo_drag: None,
             scanning: 0,
             pick: None,
@@ -356,6 +360,12 @@ impl App {
         self.request_status(&path);
         self.request_log();
         self.jobs.branches(path.clone());
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                egui::Id::unique("azure-custom-hosts"),
+                self.settings.azure_custom_hosts.clone(),
+            );
+        });
         self.jobs
             .detect_azure_repo(path, self.settings.azure_custom_hosts.clone());
         // The page stays the same, which makes comparing repositories easy.

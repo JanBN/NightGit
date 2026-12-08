@@ -181,3 +181,247 @@ pub fn bulk(repos: &[PathBuf], op: BulkOp, done: impl Fn(BulkResult) + Sync) {
         }
     });
 }
+
+/// Return the full commit SHA of `HEAD`.
+pub fn head_commit(repo: &Path) -> GitResult<String> {
+    let out = read(repo, &["rev-parse", "HEAD"]).run()?;
+    Ok(out.text().trim().to_string())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteHostKind {
+    GitHub,
+    GitLab,
+    Bitbucket,
+    Codeberg,
+}
+
+impl RemoteHostKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GitHub => "GitHub",
+            Self::GitLab => "GitLab",
+            Self::Bitbucket => "Bitbucket",
+            Self::Codeberg => "Codeberg",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteRef<'a> {
+    Branch(&'a str),
+    Commit(&'a str),
+}
+
+/// Parsed non-Azure Git web remote (GitHub, GitLab, Bitbucket, Codeberg, or
+/// GitHub-compatible enterprise hosts).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WebRemote {
+    pub kind: RemoteHostKind,
+    /// Base repository URL without trailing slash, e.g. `https://github.com/owner/repo`.
+    pub base_url: String,
+}
+
+impl WebRemote {
+    /// Parse an HTTPS, HTTP, SSH, or SCP-style git remote URL into a web remote.
+    /// Returns `None` for local filesystem paths and `file://` URLs.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if trimmed.is_empty()
+            || trimmed.starts_with("file://")
+            || trimmed.starts_with('/')
+            || trimmed.starts_with('\\')
+            || (trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':')
+        {
+            return None;
+        }
+
+        let (scheme, host_port, path) = if let Some((scheme, rest)) = trimmed.split_once("://") {
+            let scheme_lower = scheme.to_ascii_lowercase();
+            if !matches!(scheme_lower.as_str(), "https" | "http" | "ssh" | "git") {
+                return None;
+            }
+            let web_scheme = if scheme_lower == "http" { "http" } else { "https" };
+            let (authority, path) = rest.split_once('/')?;
+            let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            let clean_host_port = if matches!(scheme_lower.as_str(), "ssh" | "git") {
+                host_port.split(':').next().unwrap_or(host_port)
+            } else {
+                host_port
+            };
+            (web_scheme, clean_host_port, path)
+        } else if let Some((left, path)) = trimmed.split_once(':') {
+            if left.contains('/') || left.contains('\\') {
+                return None;
+            }
+            let host = left.rsplit_once('@').map_or(left, |(_, h)| h);
+            ("https", host, path)
+        } else {
+            return None;
+        };
+
+        if host_port.is_empty() {
+            return None;
+        }
+        let host = host_port.split(':').next().unwrap_or(host_port).to_ascii_lowercase();
+        let repo_path = path.trim_matches('/');
+        let repo_path = repo_path.strip_suffix(".git").unwrap_or(repo_path).trim_end_matches('/');
+        if repo_path.is_empty() {
+            return None;
+        }
+
+        let kind = if host == "gitlab.com" || host.starts_with("gitlab.") || host.contains(".gitlab.")
+        {
+            RemoteHostKind::GitLab
+        } else if host == "bitbucket.org" || host.starts_with("bitbucket.") {
+            RemoteHostKind::Bitbucket
+        } else if host == "codeberg.org" {
+            RemoteHostKind::Codeberg
+        } else {
+            RemoteHostKind::GitHub
+        };
+
+        Some(Self {
+            kind,
+            base_url: format!("{scheme}://{host_port}/{repo_path}"),
+        })
+    }
+
+    pub fn label(&self) -> &'static str {
+        self.kind.label()
+    }
+
+    /// Build a web URL pointing to `path` at `version`, optionally highlighting `line` (`1`-based `start..=end`).
+    pub fn file_url(
+        &self,
+        path: &str,
+        version: RemoteRef<'_>,
+        line: Option<(usize, usize)>,
+    ) -> String {
+        let rev_raw = match version {
+            RemoteRef::Branch(b) => b.strip_prefix("refs/heads/").unwrap_or(b),
+            RemoteRef::Commit(c) => c,
+        };
+        let rev = encode_slash_path(rev_raw);
+        let file = encode_slash_path(path.replace('\\', "/").trim_start_matches('/'));
+
+        let mut url = match self.kind {
+            RemoteHostKind::GitHub => format!("{}/blob/{rev}/{file}", self.base_url),
+            RemoteHostKind::GitLab => format!("{}/-/blob/{rev}/{file}", self.base_url),
+            RemoteHostKind::Bitbucket => format!("{}/src/{rev}/{file}", self.base_url),
+            RemoteHostKind::Codeberg => match version {
+                RemoteRef::Commit(_) => format!("{}/src/commit/{rev}/{file}", self.base_url),
+                RemoteRef::Branch(_) => format!("{}/src/branch/{rev}/{file}", self.base_url),
+            },
+        };
+
+        if let Some((start, end)) = line
+            && start > 0
+        {
+            let end = end.max(start);
+            match self.kind {
+                RemoteHostKind::GitHub | RemoteHostKind::Codeberg => {
+                    if end > start {
+                        url.push_str(&format!("#L{start}-L{end}"));
+                    } else {
+                        url.push_str(&format!("#L{start}"));
+                    }
+                }
+                RemoteHostKind::GitLab => {
+                    if end > start {
+                        url.push_str(&format!("#L{start}-{end}"));
+                    } else {
+                        url.push_str(&format!("#L{start}"));
+                    }
+                }
+                RemoteHostKind::Bitbucket => {
+                    if end > start {
+                        url.push_str(&format!("#lines-{start}:{end}"));
+                    } else {
+                        url.push_str(&format!("#lines-{start}"));
+                    }
+                }
+            }
+        }
+        url
+    }
+}
+
+fn encode_slash_path(path: &str) -> String {
+    path.split('/')
+        .map(encode_url_segment)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn encode_url_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_github_https_and_ssh() {
+        let https = WebRemote::parse("https://github.com/owner/repo.git").unwrap();
+        assert_eq!(https.kind, RemoteHostKind::GitHub);
+        assert_eq!(https.base_url, "https://github.com/owner/repo");
+        assert_eq!(
+            https.file_url("src/main.rs", RemoteRef::Branch("main"), Some((14, 16))),
+            "https://github.com/owner/repo/blob/main/src/main.rs#L14-L16"
+        );
+        assert_eq!(
+            https.file_url("src/main.rs", RemoteRef::Commit("deadbeef"), Some((10, 10))),
+            "https://github.com/owner/repo/blob/deadbeef/src/main.rs#L10"
+        );
+
+        let ssh = WebRemote::parse("git@github.com:owner/repo.git").unwrap();
+        assert_eq!(ssh.base_url, "https://github.com/owner/repo");
+
+        let ssh_scheme = WebRemote::parse("ssh://git@github.com:22/owner/repo.git").unwrap();
+        assert_eq!(ssh_scheme.base_url, "https://github.com/owner/repo");
+    }
+
+    #[test]
+    fn parses_gitlab_with_nested_groups() {
+        let r = WebRemote::parse("git@gitlab.com:group/sub/repo.git").unwrap();
+        assert_eq!(r.kind, RemoteHostKind::GitLab);
+        assert_eq!(
+            r.file_url("app/file name.rs", RemoteRef::Branch("feature/x"), Some((5, 9))),
+            "https://gitlab.com/group/sub/repo/-/blob/feature/x/app/file%20name.rs#L5-9"
+        );
+    }
+
+    #[test]
+    fn parses_bitbucket_and_codeberg() {
+        let bb = WebRemote::parse("https://user@bitbucket.org/team/app.git").unwrap();
+        assert_eq!(bb.kind, RemoteHostKind::Bitbucket);
+        assert_eq!(
+            bb.file_url("a.txt", RemoteRef::Branch("main"), Some((3, 7))),
+            "https://bitbucket.org/team/app/src/main/a.txt#lines-3:7"
+        );
+
+        let cb = WebRemote::parse("https://codeberg.org/org/proj.git").unwrap();
+        assert_eq!(cb.kind, RemoteHostKind::Codeberg);
+        assert_eq!(
+            cb.file_url("a.txt", RemoteRef::Commit("abc1234"), None),
+            "https://codeberg.org/org/proj/src/commit/abc1234/a.txt"
+        );
+    }
+
+    #[test]
+    fn rejects_local_paths() {
+        assert!(WebRemote::parse(r"C:\repos\app").is_none());
+        assert!(WebRemote::parse("/srv/repos/app.git").is_none());
+        assert!(WebRemote::parse("file:///srv/repos/app.git").is_none());
+    }
+}

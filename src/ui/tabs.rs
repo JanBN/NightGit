@@ -2,8 +2,10 @@
 //! dirty/ahead indicators, keyboard shortcuts, and tab overflow menu.
 use crate::app::{App, repo_name};
 use crate::config::{TabColor, TabEntry};
+use crate::settings_db::ThemeMode;
 use crate::theme::Palette;
 use crate::ui::fonts::semibold;
+use crate::ui::widgets::{Icon, paint_icon};
 use egui::{
     Align, Color32, CornerRadius, CursorIcon, FontId, Key, Modifiers, Order, Rect, Sense, Stroke,
     pos2, vec2,
@@ -366,7 +368,7 @@ impl App {
         let scroll_step = 160.0;
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
-        // Compute width of the right-side "[≡ N]" and "+" buttons.
+        // Compute width of the right-side "[≡ N]", "+", and theme buttons.
         let count_str = total_tabs.to_string();
         let count_w = ui
             .painter()
@@ -375,7 +377,8 @@ impl App {
             .x;
         let list_btn_w = (26.0 + count_w).max(44.0);
         let add_btn_w = 32.0;
-        let right_controls_w = list_btn_w + 6.0 + add_btn_w;
+        let theme_btn_w = 32.0;
+        let right_controls_w = list_btn_w + 6.0 + add_btn_w + 6.0 + theme_btn_w;
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -1004,6 +1007,40 @@ impl App {
                     }
                 }
             });
+
+            ui.add_space(6.0);
+            let (theme_rect, theme_resp) =
+                ui.allocate_exact_size(vec2(theme_btn_w, tab_h), Sense::click());
+            let theme_icon = match self.settings.theme_mode {
+                ThemeMode::Light => Icon::Sun,
+                ThemeMode::System => Icon::ThemeSystem,
+                ThemeMode::Dark => Icon::Moon,
+            };
+            let theme_tip = format!(
+                "Theme: {} (click to cycle Auto / Dark / Light)",
+                self.settings.theme_mode.label()
+            );
+            let theme_resp = theme_resp
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(theme_tip);
+            ui.painter().rect_filled(
+                theme_rect,
+                bar_radius,
+                if theme_resp.hovered() { p.hover } else { p.bg },
+            );
+            ui.painter().rect_stroke(
+                theme_rect,
+                bar_radius,
+                Stroke::new(1.0, p.border),
+                egui::StrokeKind::Inside,
+            );
+            let theme_col = if theme_resp.hovered() { p.text } else { p.text_dim };
+            paint_icon(ui.painter(), theme_rect, theme_icon, theme_col);
+            if theme_resp.clicked() {
+                let next = self.settings.theme_mode.next();
+                self.settings.set_theme_mode(next);
+                self.apply_theme(ui.ctx());
+            }
 
             egui::Popup::menu(&list_resp).show(|ui| {
                 ui.set_min_width(220.0);

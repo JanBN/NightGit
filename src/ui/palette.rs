@@ -204,6 +204,7 @@ impl App {
 
         egui::Window::new("Command Palette")
             .id(Id::unique("command-palette-window"))
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)

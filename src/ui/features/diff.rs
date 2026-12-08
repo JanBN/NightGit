@@ -4,7 +4,8 @@ use super::common::{self, Confirm, Events, Task};
 use super::diffdoc::{self, Cell, LineId, Row};
 use super::highlight::{self, Spans};
 use super::{BlameView, ConflictEditor, Feature, FeatureEvent, HistoryView, code};
-use crate::git::{self, DiffSource, FilePatch, HunkSelection, LineKind, PatchAction};
+use crate::azure::{self, AzureRepo, FileVersion};
+use crate::git::{self, DiffSource, FilePatch, HunkSelection, LineKind, PatchAction, RemoteRef, WebRemote};
 use crate::model::{ChangeKind, FileChange};
 use crate::theme::Palette;
 use crate::ui::fonts::semibold;
@@ -64,6 +65,46 @@ struct ImageTextures {
     diff: Option<TextureHandle>,
 }
 
+#[derive(Clone)]
+enum RemoteKind {
+    Azure(AzureRepo),
+    Web(WebRemote),
+}
+
+#[derive(Clone)]
+enum RemoteVersion {
+    Branch(String),
+    Commit(String),
+}
+
+#[derive(Clone)]
+struct RemoteTarget {
+    label: &'static str,
+    kind: RemoteKind,
+    version: RemoteVersion,
+}
+
+impl RemoteTarget {
+    fn file_url(&self, path: &str, line: Option<(usize, usize)>) -> String {
+        match &self.kind {
+            RemoteKind::Azure(az) => {
+                let ver = match &self.version {
+                    RemoteVersion::Branch(b) => FileVersion::Branch(b),
+                    RemoteVersion::Commit(c) => FileVersion::Commit(c),
+                };
+                az.file_url(path, ver, line)
+            }
+            RemoteKind::Web(web) => {
+                let ver = match &self.version {
+                    RemoteVersion::Branch(b) => RemoteRef::Branch(b),
+                    RemoteVersion::Commit(c) => RemoteRef::Commit(c),
+                };
+                web.file_url(path, ver, line)
+            }
+        }
+    }
+}
+
 pub(super) struct Loaded {
     pub patch: FilePatch,
     pub old_lines: Vec<String>,
@@ -77,6 +118,7 @@ pub(super) struct Loaded {
     pub note: Option<String>,
     pub conflicted: bool,
     pub too_large: Option<u64>,
+    remote: Option<RemoteTarget>,
     added: usize,
     removed: usize,
     columns: usize,
@@ -97,6 +139,7 @@ impl Loaded {
             note: None,
             conflicted: false,
             too_large: None,
+            remote: None,
             added: 0,
             removed: 0,
             columns: 0,
@@ -157,8 +200,10 @@ pub(super) fn load(
     mode: &Mode,
     force: bool,
     ignore_ws: bool,
+    custom_hosts: &[String],
 ) -> git::GitResult<Loaded> {
     let mut doc = Loaded::empty();
+    doc.remote = resolve_remote(repo, change, mode, custom_hosts);
     let source = match mode {
         Mode::Working { staged: true } => DiffSource::Staged,
         Mode::Working { staged: false } => DiffSource::WorkTree,
@@ -299,6 +344,7 @@ pub struct DiffTool {
     swipe_pos: f32,
     onion_alpha: f32,
     image_textures: Option<ImageTextures>,
+    context_row: Option<usize>,
 }
 
 fn pref(ctx: &egui::Context, name: &str) -> bool {
@@ -357,6 +403,7 @@ impl DiffTool {
             swipe_pos: 0.5,
             onion_alpha: 0.5,
             image_textures: None,
+            context_row: None,
         };
         tool.reload();
         tool
@@ -376,7 +423,11 @@ impl DiffTool {
             self.force_large,
             self.ignore_ws,
         );
-        self.load.start(&self.ctx, move || load(&repo, &change, &mode, force, ignore_ws));
+        let custom_hosts: Vec<String> = self
+            .ctx
+            .data(|d| d.get_temp(egui::Id::unique("azure-custom-hosts")))
+            .unwrap_or_default();
+        self.load.start(&self.ctx, move || load(&repo, &change, &mode, force, ignore_ws, &custom_hosts));
     }
 
     fn rebuild(&mut self) {
@@ -509,6 +560,52 @@ impl DiffTool {
         self.scroll_to = self.current.map(|c| self.changes[c]);
     }
 
+    fn copy_selection(&self, ctx: &egui::Context) {
+        if self.selection.is_empty() {
+            return;
+        }
+        let Some(Ok(doc)) = &self.doc else { return };
+        let text: Vec<&str> = self
+            .selection
+            .iter()
+            .map(|&(h, l)| doc.patch.hunks[h].lines[l].text.trim_end_matches('\r'))
+            .collect();
+        ctx.copy_text(text.join("\n"));
+    }
+
+    /// 1-based line range for the current selection, or the right-clicked row if nothing is selected.
+    fn selection_line_range(&self, doc: &Loaded, fallback_row: Option<usize>) -> Option<(usize, usize)> {
+        if !self.selection.is_empty() {
+            let new_bounds = self
+                .selection
+                .iter()
+                .filter_map(|&(h, l)| doc.patch.hunks[h].lines[l].new_line)
+                .fold(None::<(u32, u32)>, |acc, n| {
+                    Some(match acc {
+                        Some((lo, hi)) => (lo.min(n), hi.max(n)),
+                        None => (n, n),
+                    })
+                });
+            if let Some((lo, hi)) = new_bounds {
+                return Some((lo as usize, hi as usize));
+            }
+            let old_bounds = self
+                .selection
+                .iter()
+                .filter_map(|&(h, l)| doc.patch.hunks[h].lines[l].old_line)
+                .fold(None::<(u32, u32)>, |acc, n| {
+                    Some(match acc {
+                        Some((lo, hi)) => (lo.min(n), hi.max(n)),
+                        None => (n, n),
+                    })
+                });
+            return old_bounds.map(|(lo, hi)| (lo as usize, hi as usize));
+        }
+        let row = self.rows.get(fallback_row?)?;
+        let line = row.cells().find_map(|c| c.new.or(c.old))?;
+        Some((line as usize, line as usize))
+    }
+
     fn ids_in(&self, from: usize, to: usize) -> impl Iterator<Item = LineId> + '_ {
         let (from, to) = (from.min(to), from.max(to).min(self.rows.len().saturating_sub(1)));
         self.rows.get(from..=to).into_iter().flatten().flat_map(|r| r.cells()).filter_map(|c| c.id)
@@ -537,16 +634,8 @@ impl DiffTool {
             }
         }
         let copy = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
-        if copy
-            && !self.selection.is_empty()
-            && let Some(Ok(doc)) = &self.doc
-        {
-            let text: Vec<&str> = self
-                .selection
-                .iter()
-                .map(|&(h, l)| doc.patch.hunks[h].lines[l].text.trim_end_matches('\r'))
-                .collect();
-            ctx.copy_text(text.join("\n"));
+        if copy && !self.selection.is_empty() {
+            self.copy_selection(ctx);
         }
         if !self.selection.is_empty() {
             if common::escape(ctx) {
@@ -831,6 +920,7 @@ impl DiffTool {
         let mut pointer = None;
         let rows = &self.rows;
         let current = self.current.map(|c| self.changes[c]);
+        let mut right_click_row = None;
         let area_out = area.show_viewport(ui, |ui, viewport| {
             let total = rows.len() as f32 * code::ROW;
             ui.set_height(total);
@@ -838,6 +928,14 @@ impl DiffTool {
             let origin = ui.max_rect().min;
             let content = Rect::from_min_size(origin, vec2(width, total));
             let response = ui.interact(content, ui.scope_id().with("lines"), Sense::click_and_drag());
+            if response.secondary_clicked()
+                && let Some(pos) = response.interact_pointer_pos()
+            {
+                let row = ((pos.y - origin.y) / code::ROW).max(0.0) as usize;
+                if row < rows.len() {
+                    right_click_row = Some(row);
+                }
+            }
             if let Some(pos) = response.interact_pointer_pos() {
                 let row = ((pos.y - origin.y) / code::ROW).max(0.0) as usize;
                 let modifiers = ui.input(|i| i.modifiers);
@@ -934,7 +1032,62 @@ impl DiffTool {
                     ui.painter().rect_filled(bar, 0.0, p.accent);
                 }
             }
+            response
         });
+        if let Some(row) = right_click_row {
+            self.context_row = Some(row);
+        }
+        let mut copy_clicked = false;
+        let mut open_url: Option<String> = None;
+        let has_selection = !self.selection.is_empty();
+        let line_range = self.selection_line_range(doc, self.context_row);
+        let remote_info = doc
+            .remote
+            .as_ref()
+            .map(|r| (r.label, r.file_url(&self.change.path, line_range)));
+        let disabled_reason = if matches!(self.mode, Mode::Working { .. })
+            && self.change.kind == ChangeKind::Untracked
+        {
+            "Untracked file is not on remote"
+        } else {
+            "No supported remote configured for this repository"
+        };
+        area_out.inner.context_menu(|ui| {
+            ui.set_min_width(200.0);
+            if ui
+                .add_enabled(has_selection, egui::Button::new("Copy"))
+                .on_disabled_hover_text("Select lines first")
+                .clicked()
+            {
+                copy_clicked = true;
+                ui.close();
+            }
+            ui.separator();
+            let remote_label = match &remote_info {
+                Some((label, _)) => format!("Open in Remote ({label}) ↗"),
+                None => "Open in Remote".to_string(),
+            };
+            let btn = ui
+                .add_enabled(remote_info.is_some(), egui::Button::new(remote_label))
+                .on_disabled_hover_text(disabled_reason);
+            let btn = if let Some((_, url)) = &remote_info {
+                btn.on_hover_text(url)
+            } else {
+                btn
+            };
+            if btn.clicked() {
+                open_url = remote_info.as_ref().map(|(_, u)| u.clone());
+                ui.close();
+            }
+        });
+        if copy_clicked {
+            self.copy_selection(ui.ctx());
+        }
+        if let Some(url) = open_url
+            && let Err(e) = azure::open_in_browser(&url)
+        {
+            self.events.error(e);
+        }
         // Paint change markers along the vertical scrollbar track.
         if !self.rows.is_empty() {
             let track = area_out.inner_rect;
@@ -1517,6 +1670,103 @@ fn render_submodule_diff(ui: &mut egui::Ui, sub: &git::SubmoduleDiff, p: &Palett
                 );
             }
         });
+}
+
+fn resolve_remote(
+    repo: &Path,
+    change: &FileChange,
+    mode: &Mode,
+    custom_hosts: &[String],
+) -> Option<RemoteTarget> {
+    if matches!(mode, Mode::Working { .. }) && change.kind == ChangeKind::Untracked {
+        return None;
+    }
+    let remotes = git::remote_list(repo).ok()?;
+    if remotes.is_empty() {
+        return None;
+    }
+    let status = git::status(repo).ok();
+    let upstream_parts = status
+        .as_ref()
+        .and_then(|s| s.upstream.as_deref())
+        .and_then(|u| u.split_once('/'));
+
+    let (preferred_remote, version) = match mode {
+        Mode::Readonly(DiffSource::Commit(hash)) => {
+            let pref = upstream_parts.map_or("origin", |(r, _)| r).to_string();
+            (pref, RemoteVersion::Commit(hash.clone()))
+        }
+        Mode::Readonly(DiffSource::Range(_, to)) => {
+            let pref = upstream_parts.map_or("origin", |(r, _)| r).to_string();
+            let is_sha = (7..=40).contains(&to.len()) && to.bytes().all(|b| b.is_ascii_hexdigit());
+            let ver = if is_sha {
+                RemoteVersion::Commit(to.clone())
+            } else {
+                let branch = remotes
+                    .iter()
+                    .find_map(|r| to.strip_prefix(&format!("{}/", r.name)))
+                    .unwrap_or(to);
+                RemoteVersion::Branch(branch.to_string())
+            };
+            (pref, ver)
+        }
+        Mode::Working { .. } | Mode::Readonly(DiffSource::WorkTree | DiffSource::Staged) => {
+            if let Some((r_name, b_name)) = upstream_parts {
+                (r_name.to_string(), RemoteVersion::Branch(b_name.to_string()))
+            } else if let Some(s) = status.as_ref().filter(|s| !s.detached && !s.branch.is_empty()) {
+                ("origin".to_string(), RemoteVersion::Branch(s.branch.clone()))
+            } else if let Some(head) = status.as_ref().map(|s| &s.head).filter(|h| !h.is_empty()) {
+                ("origin".to_string(), RemoteVersion::Commit(head.clone()))
+            } else {
+                let head = git::head_commit(repo).ok()?;
+                ("origin".to_string(), RemoteVersion::Commit(head))
+            }
+        }
+    };
+
+    let parse_remote = |url: &str| -> Option<(&'static str, RemoteKind)> {
+        if let Some(az) = AzureRepo::parse_with_custom_hosts(url, custom_hosts) {
+            return Some(("Azure DevOps", RemoteKind::Azure(az)));
+        }
+        if let Some(web) = WebRemote::parse(url) {
+            return Some((web.label(), RemoteKind::Web(web)));
+        }
+        None
+    };
+
+    // Try preferred remote first, then "origin", then any remaining remote.
+    let mut ordered: Vec<&git::Remote> = Vec::with_capacity(remotes.len());
+    if let Some(r) = remotes.iter().find(|r| r.name == preferred_remote) {
+        ordered.push(r);
+    }
+    if preferred_remote != "origin"
+        && let Some(r) = remotes.iter().find(|r| r.name == "origin")
+    {
+        ordered.push(r);
+    }
+    for r in &remotes {
+        if !ordered.iter().any(|o| o.name == r.name) {
+            ordered.push(r);
+        }
+    }
+
+    for r in ordered {
+        if let Some((label, kind)) = parse_remote(&r.fetch_url) {
+            return Some(RemoteTarget { label, kind, version });
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+impl Loaded {
+    pub(super) fn remote_url(
+        &self,
+        path: &str,
+        line: Option<(usize, usize)>,
+    ) -> Option<(&'static str, String)> {
+        self.remote.as_ref().map(|r| (r.label, r.file_url(path, line)))
+    }
 }
 
 #[cfg(test)]

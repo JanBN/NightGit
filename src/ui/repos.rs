@@ -19,6 +19,7 @@ const GROUP_ROW: f32 = 28.0;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RepoDragItem {
     Repo(PathBuf),
+    Repos(Vec<PathBuf>),
     Group(String),
 }
 
@@ -85,9 +86,65 @@ enum LevelItem {
     Repo(usize),
 }
 
+#[derive(Clone, Copy)]
 enum LevelItemKey<'a> {
     Group(&'a str),
     Repo(&'a Path),
+}
+
+fn reorder_selected<T>(
+    items: &mut Vec<T>,
+    step: MoveStep,
+    is_selected: impl Fn(&T) -> bool,
+) -> bool {
+    let mut changed = false;
+    match step {
+        MoveStep::Up => {
+            for i in 1..items.len() {
+                if is_selected(&items[i]) && !is_selected(&items[i - 1]) {
+                    items.swap(i, i - 1);
+                    changed = true;
+                }
+            }
+        }
+        MoveStep::Down => {
+            for i in (0..items.len().saturating_sub(1)).rev() {
+                if is_selected(&items[i]) && !is_selected(&items[i + 1]) {
+                    items.swap(i, i + 1);
+                    changed = true;
+                }
+            }
+        }
+        MoveStep::Top => {
+            let mut top = Vec::with_capacity(items.len());
+            let mut rest = Vec::with_capacity(items.len());
+            for item in items.drain(..) {
+                if is_selected(&item) {
+                    top.push(item);
+                } else {
+                    rest.push(item);
+                }
+            }
+            changed = !top.is_empty() && !rest.is_empty();
+            items.extend(top);
+            items.extend(rest);
+        }
+        MoveStep::Bottom => {
+            let mut rest = Vec::with_capacity(items.len());
+            let mut bottom = Vec::with_capacity(items.len());
+            for item in items.drain(..) {
+                if is_selected(&item) {
+                    bottom.push(item);
+                } else {
+                    rest.push(item);
+                }
+            }
+            changed = !bottom.is_empty() && !rest.is_empty();
+            items.extend(rest);
+            items.extend(bottom);
+        }
+    }
+    changed
 }
 
 enum SidebarAction {
@@ -96,8 +153,13 @@ enum SidebarAction {
     Open(PathBuf, Tool),
     ToggleFavorite(PathBuf),
     MoveRepoToGroup(PathBuf, Option<String>),
+    MoveReposToGroup(Vec<PathBuf>, Option<String>),
     NewGroupForRepo(PathBuf),
+    NewGroupForRepos(Vec<PathBuf>),
     MoveRepo(PathBuf, MoveStep),
+    MoveRepos(Vec<PathBuf>, MoveStep),
+    SetReposFavorite(Vec<PathBuf>, bool),
+    ClearRepoSelection,
     CopyPath(PathBuf),
     Reveal(PathBuf),
     RemoveRepo(PathBuf),
@@ -942,6 +1004,112 @@ impl App {
         }
     }
 
+    fn selected_repos_in_order(&self, rows: &[ListRow]) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for row in rows {
+            if let ListRow::Repo { path, child: false, .. } = row
+                && self.repo_selected.contains(path)
+                && seen.insert(path.clone())
+            {
+                out.push(path.clone());
+            }
+        }
+        for path in &self.repo_selected {
+            if seen.insert(path.clone()) {
+                out.push(path.clone());
+            }
+        }
+        out
+    }
+
+    fn move_repos_to_group(&mut self, paths: &[PathBuf], gid: Option<String>) {
+        let mut next_order = self.config.next_level_order(&gid);
+        let mut changed = false;
+        for path in paths {
+            if let Some(entry) = self.config.repos.iter_mut().find(|r| r.path == *path) {
+                entry.favorite = false;
+                entry.group_id = gid.clone();
+                entry.order = next_order;
+                next_order += 1;
+                changed = true;
+            }
+        }
+        if let Some(ref id) = gid
+            && let Some(g) = self.config.repo_groups.iter_mut().find(|g| g.id == *id)
+        {
+            g.collapsed = false;
+        }
+        if changed {
+            self.save_config();
+        }
+    }
+
+    fn move_repos_step(&mut self, paths: &[PathBuf], step: MoveStep) {
+        if paths.is_empty() {
+            return;
+        }
+        self.switch_to_manual_sort();
+        let selected: HashSet<&PathBuf> = paths.iter().collect();
+        let mut changed = false;
+
+        // 1. Reorder any selected favorites together.
+        let mut fav_indices: Vec<usize> = self
+            .config
+            .repos
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.favorite)
+            .map(|(i, _)| i)
+            .collect();
+        if fav_indices.iter().any(|&i| selected.contains(&self.config.repos[i].path)) {
+            fav_indices.sort_by(|&a, &b| {
+                compare_entries(&self.config.repos[a], &self.config.repos[b], RepoSort::Manual, &self.repos)
+            });
+            if reorder_selected(&mut fav_indices, step, |&i| {
+                selected.contains(&self.config.repos[i].path)
+            }) {
+                for (pos, &idx) in fav_indices.iter().enumerate() {
+                    self.config.repos[idx].order = pos as i64;
+                }
+                changed = true;
+            }
+        }
+
+        // 2. Reorder selected non-favorites within each parent group level.
+        let mut parent_ids: Vec<Option<String>> = Vec::new();
+        for r in &self.config.repos {
+            if !r.favorite && selected.contains(&r.path) && !parent_ids.contains(&r.group_id) {
+                parent_ids.push(r.group_id.clone());
+            }
+        }
+        for parent_id in parent_ids {
+            let mut items = ordered_level_items_in(&self.config, &parent_id);
+            if reorder_selected(&mut items, step, |item| match item {
+                LevelItem::Repo(idx) => selected.contains(&self.config.repos[*idx].path),
+                LevelItem::Group(_) => false,
+            }) {
+                apply_level_order_in(&mut self.config, &items);
+                changed = true;
+            }
+        }
+
+        if changed {
+            self.save_config();
+        }
+    }
+
+    fn move_repos_relative(&mut self, paths: &[PathBuf], tgt: LevelItemKey<'_>, after: bool) {
+        let iter: Box<dyn Iterator<Item = &PathBuf>> = if after {
+            Box::new(paths.iter().rev())
+        } else {
+            Box::new(paths.iter())
+        };
+        for path in iter {
+            self.move_level_item_relative(LevelItemKey::Repo(path), tgt, after);
+        }
+    }
+
     fn apply_drop(&mut self, item: RepoDragItem, target: DropTarget) {
         match (item, target) {
             (RepoDragItem::Repo(path), DropTarget::Favorites) => {
@@ -950,19 +1118,23 @@ impl App {
                     self.save_config();
                 }
             }
+            (RepoDragItem::Repos(paths), DropTarget::Favorites) => {
+                let mut changed = false;
+                for path in paths {
+                    if let Some(entry) = self.config.repos.iter_mut().find(|r| r.path == path) {
+                        entry.favorite = true;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.save_config();
+                }
+            }
             (RepoDragItem::Repo(path), DropTarget::IntoGroup(gid)) => {
-                let next_order = self.config.next_level_order(&gid);
-                if let Some(entry) = self.config.repos.iter_mut().find(|r| r.path == path) {
-                    entry.favorite = false;
-                    entry.group_id = gid.clone();
-                    entry.order = next_order;
-                }
-                if let Some(ref id) = gid
-                    && let Some(g) = self.config.repo_groups.iter_mut().find(|g| g.id == *id)
-                {
-                    g.collapsed = false;
-                }
-                self.save_config();
+                self.move_repos_to_group(&[path], gid);
+            }
+            (RepoDragItem::Repos(paths), DropTarget::IntoGroup(gid)) => {
+                self.move_repos_to_group(&paths, gid);
             }
             (RepoDragItem::Repo(path), DropTarget::BeforeRepo { path: tgt, in_favorites }) => {
                 if in_favorites {
@@ -973,6 +1145,15 @@ impl App {
                         LevelItemKey::Repo(&tgt),
                         false,
                     );
+                }
+            }
+            (RepoDragItem::Repos(paths), DropTarget::BeforeRepo { path: tgt, in_favorites }) => {
+                if in_favorites {
+                    for path in &paths {
+                        self.move_favorite_relative(path, &tgt, false);
+                    }
+                } else {
+                    self.move_repos_relative(&paths, LevelItemKey::Repo(&tgt), false);
                 }
             }
             (RepoDragItem::Repo(path), DropTarget::AfterRepo { path: tgt, in_favorites }) => {
@@ -986,6 +1167,15 @@ impl App {
                     );
                 }
             }
+            (RepoDragItem::Repos(paths), DropTarget::AfterRepo { path: tgt, in_favorites }) => {
+                if in_favorites {
+                    for path in paths.iter().rev() {
+                        self.move_favorite_relative(path, &tgt, true);
+                    }
+                } else {
+                    self.move_repos_relative(&paths, LevelItemKey::Repo(&tgt), true);
+                }
+            }
             (RepoDragItem::Repo(path), DropTarget::BeforeGroup(tgt)) => {
                 self.move_level_item_relative(
                     LevelItemKey::Repo(&path),
@@ -993,12 +1183,18 @@ impl App {
                     false,
                 );
             }
+            (RepoDragItem::Repos(paths), DropTarget::BeforeGroup(tgt)) => {
+                self.move_repos_relative(&paths, LevelItemKey::Group(&tgt), false);
+            }
             (RepoDragItem::Repo(path), DropTarget::AfterGroup(tgt)) => {
                 self.move_level_item_relative(
                     LevelItemKey::Repo(&path),
                     LevelItemKey::Group(&tgt),
                     true,
                 );
+            }
+            (RepoDragItem::Repos(paths), DropTarget::AfterGroup(tgt)) => {
+                self.move_repos_relative(&paths, LevelItemKey::Group(&tgt), true);
             }
             (RepoDragItem::Group(id), DropTarget::IntoGroup(parent)) => {
                 if self.config.move_group(&id, parent.clone()) {
@@ -1091,7 +1287,7 @@ impl App {
                         self.dialog = Some(Dialog::NewRepoGroup {
                             parent_id: None,
                             name: String::new(),
-                            repo_to_assign: None,
+                            repos_to_assign: Vec::new(),
                         });
                         ui.close();
                     }
@@ -1149,7 +1345,7 @@ impl App {
                         self.dialog = Some(Dialog::NewRepoGroup {
                             parent_id: None,
                             name: String::new(),
-                            repo_to_assign: None,
+                            repos_to_assign: Vec::new(),
                         });
                         ui.close();
                     }
@@ -1262,6 +1458,15 @@ impl App {
             ui.vertical_centered(|ui| ui.colored_label(p.text_dim, text));
         }
 
+        if !self.typing
+            && self.dialog.is_none()
+            && !self.repo_selected.is_empty()
+            && ui.input(|i| i.key_pressed(Key::Escape))
+        {
+            self.repo_selected.clear();
+            self.repo_anchor = None;
+        }
+
         let groups_menu = self.hierarchical_groups();
         let pointer_pos = ui.input(|i| i.pointer.interact_pos());
         let mut drop_target: Option<(DropTarget, Rect)> = None;
@@ -1283,7 +1488,7 @@ impl App {
                                 action = Some(SidebarAction::ToggleFavoritesCollapse);
                             }
                             if let (Some(drag), Some(pos)) = (&self.repo_drag, pointer_pos)
-                                && matches!(drag, RepoDragItem::Repo(_))
+                                && matches!(drag, RepoDragItem::Repo(_) | RepoDragItem::Repos(_))
                                 && rect.contains(pos)
                             {
                                 drop_target = Some((DropTarget::Favorites, rect));
@@ -1322,7 +1527,7 @@ impl App {
                             {
                                 let rel_y = (pos.y - rect.top()) / rect.height();
                                 match drag {
-                                    RepoDragItem::Repo(_) => {
+                                    RepoDragItem::Repo(_) | RepoDragItem::Repos(_) => {
                                         if rel_y < 0.25 {
                                             drop_target =
                                                 Some((DropTarget::BeforeGroup(id.clone()), rect));
@@ -1449,6 +1654,9 @@ impl App {
                                 sense,
                             );
                             let selected = self.config.selected.as_ref() == Some(path);
+                            let multi_selected = !*child
+                                && self.repo_selected.contains(path)
+                                && (self.repo_selected.len() > 1 || !selected);
                             let highlighted = keyboard
                                 && !self.filter.is_empty()
                                 && active_row_index == Some(index);
@@ -1466,11 +1674,17 @@ impl App {
                                 *worktree_count,
                                 *worktrees_collapsed,
                                 selected,
+                                multi_selected,
                                 response.hovered() || highlighted,
                             );
 
                             if !*child && response.drag_started() {
-                                self.repo_drag = Some(RepoDragItem::Repo(path.clone()));
+                                if self.repo_selected.len() > 1 && self.repo_selected.contains(path) {
+                                    let dragged = self.selected_repos_in_order(&rows);
+                                    self.repo_drag = Some(RepoDragItem::Repos(dragged));
+                                } else {
+                                    self.repo_drag = Some(RepoDragItem::Repo(path.clone()));
+                                }
                             }
                             let mut wt_clicked = false;
                             if let Some(wt_rect) = wt_pill_rect {
@@ -1497,7 +1711,64 @@ impl App {
                             if !wt_clicked && response.middle_clicked() {
                                 action = Some(SidebarAction::OpenInBackgroundTab(path.clone()));
                             } else if !wt_clicked && response.clicked() {
-                                action = Some(SidebarAction::Select(path.clone()));
+                                if *child {
+                                    self.repo_selected.clear();
+                                    self.repo_anchor = None;
+                                    action = Some(SidebarAction::Select(path.clone()));
+                                } else {
+                                    let modifiers = ui.input(|i| i.modifiers);
+                                    let ctrl = modifiers.command || modifiers.ctrl;
+                                    if modifiers.shift {
+                                        let anchor_path = self
+                                            .repo_anchor
+                                            .as_ref()
+                                            .or(self.config.selected.as_ref());
+                                        let from = anchor_path
+                                            .and_then(|a| {
+                                                rows.iter().position(|r| {
+                                                    matches!(
+                                                        r,
+                                                        ListRow::Repo { path: p, child: false, .. }
+                                                            if p == a
+                                                    )
+                                                })
+                                            })
+                                            .unwrap_or(index);
+                                        if !ctrl {
+                                            self.repo_selected.clear();
+                                        }
+                                        let range = from.min(index)..=from.max(index);
+                                        for r in &rows[range] {
+                                            if let ListRow::Repo { path: p, child: false, .. } = r {
+                                                self.repo_selected.insert(p.clone());
+                                            }
+                                        }
+                                        if self.repo_anchor.is_none() {
+                                            self.repo_anchor =
+                                                anchor_path.cloned().or_else(|| Some(path.clone()));
+                                        }
+                                    } else if ctrl {
+                                        if !self.repo_selected.remove(path) {
+                                            self.repo_selected.insert(path.clone());
+                                        }
+                                        self.repo_anchor = Some(path.clone());
+                                    } else {
+                                        self.repo_selected.clear();
+                                        self.repo_selected.insert(path.clone());
+                                        self.repo_anchor = Some(path.clone());
+                                        action = Some(SidebarAction::Select(path.clone()));
+                                    }
+                                }
+                            }
+                            if response.secondary_clicked() {
+                                if *child {
+                                    self.repo_selected.clear();
+                                    self.repo_anchor = None;
+                                } else if !self.repo_selected.contains(path) {
+                                    self.repo_selected.clear();
+                                    self.repo_selected.insert(path.clone());
+                                    self.repo_anchor = Some(path.clone());
+                                }
                             }
                             if !*child
                                 && let (Some(drag), Some(pos)) = (&self.repo_drag, pointer_pos)
@@ -1505,6 +1776,7 @@ impl App {
                             {
                                 let can_drop = match drag {
                                     RepoDragItem::Repo(drag_path) => drag_path != path,
+                                    RepoDragItem::Repos(drag_paths) => !drag_paths.contains(path),
                                     RepoDragItem::Group(_) => !*in_favorites,
                                 };
                                 if can_drop {
@@ -1527,6 +1799,110 @@ impl App {
                             let is_active_tab = self.config.selected.as_ref() == Some(path);
                             response.context_menu(|ui| {
                                 ui.set_min_width(195.0);
+                                if !*child
+                                    && self.repo_selected.len() > 1
+                                    && self.repo_selected.contains(path)
+                                {
+                                    let selected_paths = self.selected_repos_in_order(&rows);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} repositories selected",
+                                            selected_paths.len()
+                                        ))
+                                        .font(semibold(12.0))
+                                        .color(p.text_dim),
+                                    );
+                                    ui.separator();
+                                    ui.menu_button("Move to group", |ui| {
+                                        ui.set_min_width(175.0);
+                                        if ui.button("(No group)").clicked() {
+                                            action = Some(SidebarAction::MoveReposToGroup(
+                                                selected_paths.clone(),
+                                                None,
+                                            ));
+                                            ui.close();
+                                        }
+                                        for (gid, gname, gdepth) in &groups_menu {
+                                            let label =
+                                                format!("{}{gname}", "  ".repeat(*gdepth));
+                                            if ui.button(label).clicked() {
+                                                action = Some(SidebarAction::MoveReposToGroup(
+                                                    selected_paths.clone(),
+                                                    Some(gid.clone()),
+                                                ));
+                                                ui.close();
+                                            }
+                                        }
+                                        ui.separator();
+                                        if ui.button("+ New group…").clicked() {
+                                            action = Some(SidebarAction::NewGroupForRepos(
+                                                selected_paths.clone(),
+                                            ));
+                                            ui.close();
+                                        }
+                                    });
+                                    if ui.button("Move up").clicked() {
+                                        action = Some(SidebarAction::MoveRepos(
+                                            selected_paths.clone(),
+                                            MoveStep::Up,
+                                        ));
+                                        ui.close();
+                                    }
+                                    if ui.button("Move down").clicked() {
+                                        action = Some(SidebarAction::MoveRepos(
+                                            selected_paths.clone(),
+                                            MoveStep::Down,
+                                        ));
+                                        ui.close();
+                                    }
+                                    if ui.button("Move to top").clicked() {
+                                        action = Some(SidebarAction::MoveRepos(
+                                            selected_paths.clone(),
+                                            MoveStep::Top,
+                                        ));
+                                        ui.close();
+                                    }
+                                    if ui.button("Move to bottom").clicked() {
+                                        action = Some(SidebarAction::MoveRepos(
+                                            selected_paths.clone(),
+                                            MoveStep::Bottom,
+                                        ));
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    let any_non_fav = selected_paths.iter().any(|sp| {
+                                        self.config
+                                            .repos
+                                            .iter()
+                                            .any(|r| &r.path == sp && !r.favorite)
+                                    });
+                                    let any_fav = selected_paths.iter().any(|sp| {
+                                        self.config
+                                            .repos
+                                            .iter()
+                                            .any(|r| &r.path == sp && r.favorite)
+                                    });
+                                    if any_non_fav && ui.button("Add to favorites").clicked() {
+                                        action = Some(SidebarAction::SetReposFavorite(
+                                            selected_paths.clone(),
+                                            true,
+                                        ));
+                                        ui.close();
+                                    }
+                                    if any_fav && ui.button("Remove from favorites").clicked() {
+                                        action = Some(SidebarAction::SetReposFavorite(
+                                            selected_paths.clone(),
+                                            false,
+                                        ));
+                                        ui.close();
+                                    }
+                                    ui.separator();
+                                    if ui.button("Clear selection").clicked() {
+                                        action = Some(SidebarAction::ClearRepoSelection);
+                                        ui.close();
+                                    }
+                                    return;
+                                }
                                 let tab_label = if already_open {
                                     "Switch to Tab"
                                 } else {
@@ -1761,6 +2137,7 @@ impl App {
             if let Some(pos) = pointer_pos {
                 let label = match &drag {
                     RepoDragItem::Repo(path) => repo_name(path),
+                    RepoDragItem::Repos(paths) => format!("{} repositories", paths.len()),
                     RepoDragItem::Group(id) => self
                         .config
                         .repo_groups
@@ -1810,23 +2187,48 @@ impl App {
                     }
                 }
                 SidebarAction::MoveRepoToGroup(path, gid) => {
-                    let next_order = self.config.next_level_order(&gid);
-                    if let Some(entry) = self.config.repos.iter_mut().find(|r| r.path == path) {
-                        entry.favorite = false;
-                        entry.group_id = gid;
-                        entry.order = next_order;
-                        self.save_config();
-                    }
+                    self.move_repos_to_group(&[path], gid);
+                }
+                SidebarAction::MoveReposToGroup(paths, gid) => {
+                    self.move_repos_to_group(&paths, gid);
                 }
                 SidebarAction::NewGroupForRepo(path) => {
                     self.dialog = Some(Dialog::NewRepoGroup {
                         parent_id: None,
                         name: String::new(),
-                        repo_to_assign: Some(path),
+                        repos_to_assign: vec![path],
+                    });
+                }
+                SidebarAction::NewGroupForRepos(paths) => {
+                    self.dialog = Some(Dialog::NewRepoGroup {
+                        parent_id: None,
+                        name: String::new(),
+                        repos_to_assign: paths,
                     });
                 }
                 SidebarAction::MoveRepo(path, step) => {
                     self.move_level_item(LevelItemKey::Repo(&path), step);
+                }
+                SidebarAction::MoveRepos(paths, step) => {
+                    self.move_repos_step(&paths, step);
+                }
+                SidebarAction::SetReposFavorite(paths, favorite) => {
+                    let mut changed = false;
+                    for path in paths {
+                        if let Some(entry) = self.config.repos.iter_mut().find(|r| r.path == path)
+                            && entry.favorite != favorite
+                        {
+                            entry.favorite = favorite;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        self.save_config();
+                    }
+                }
+                SidebarAction::ClearRepoSelection => {
+                    self.repo_selected.clear();
+                    self.repo_anchor = None;
                 }
                 SidebarAction::CopyPath(path) => ui.ctx().copy_text(path.display().to_string()),
                 SidebarAction::Reveal(path) => self.jobs.reveal_in_explorer(path),
@@ -1885,7 +2287,7 @@ impl App {
                     self.dialog = Some(Dialog::NewRepoGroup {
                         parent_id,
                         name: String::new(),
-                        repo_to_assign: None,
+                        repos_to_assign: Vec::new(),
                     });
                 }
                 SidebarAction::RenameGroup(id, old_name) => {
@@ -1956,6 +2358,7 @@ impl App {
         worktree_count: usize,
         worktrees_collapsed: bool,
         selected: bool,
+        multi_selected: bool,
         hover: bool,
     ) -> Option<Rect> {
         let p = Palette::of(ui);
@@ -1978,6 +2381,22 @@ impl App {
             painter.rect_filled(card, 7.0, p.selected);
             let bar = Rect::from_min_size(card.min + vec2(0.0, 9.0), vec2(3.0, card.height() - 18.0));
             painter.rect_filled(bar, 2.0, p.accent);
+            if multi_selected {
+                painter.rect_stroke(
+                    card,
+                    7.0,
+                    Stroke::new(1.0, p.accent.gamma_multiply(0.6)),
+                    StrokeKind::Inside,
+                );
+            }
+        } else if multi_selected {
+            painter.rect_filled(card, 7.0, p.accent.gamma_multiply(0.14));
+            painter.rect_stroke(
+                card,
+                7.0,
+                Stroke::new(1.0, p.accent.gamma_multiply(0.6)),
+                StrokeKind::Inside,
+            );
         } else if hover {
             painter.rect_filled(card, 7.0, p.hover);
         }
@@ -2317,5 +2736,23 @@ mod tests {
             true,
         ));
         assert_eq!(labels(&cfg), vec!["R:beta", "R:alpha", "G:AI"]);
+    }
+
+    #[test]
+    fn bulk_reorder_selected_preserves_relative_order() {
+        let mut items = vec![0, 1, 2, 3, 4];
+        let is_sel = |x: &i32| *x == 2 || *x == 4;
+
+        assert!(reorder_selected(&mut items, MoveStep::Up, is_sel));
+        assert_eq!(items, vec![0, 2, 1, 4, 3]);
+
+        assert!(reorder_selected(&mut items, MoveStep::Top, is_sel));
+        assert_eq!(items, vec![2, 4, 0, 1, 3]);
+
+        assert!(reorder_selected(&mut items, MoveStep::Down, is_sel));
+        assert_eq!(items, vec![0, 2, 4, 1, 3]);
+
+        assert!(reorder_selected(&mut items, MoveStep::Bottom, is_sel));
+        assert_eq!(items, vec![0, 1, 3, 2, 4]);
     }
 }

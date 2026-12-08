@@ -133,7 +133,7 @@ pub enum Dialog {
         work_items: String,
     },
     Init { path: String },
-    NewRepoGroup { parent_id: Option<String>, name: String, repo_to_assign: Option<PathBuf> },
+    NewRepoGroup { parent_id: Option<String>, name: String, repos_to_assign: Vec<PathBuf> },
     RenameRepoGroup { id: String, old_name: String, name: String },
     DeleteRepoGroup {
         id: String,
@@ -1345,12 +1345,20 @@ impl App {
                     },
                 )
             }
-            Dialog::NewRepoGroup { parent_id, name, repo_to_assign } => {
+            Dialog::NewRepoGroup { parent_id, name, repos_to_assign } => {
                 let id = self.config.create_group(name.trim().to_owned(), parent_id);
-                if let Some(repo_path) = repo_to_assign
-                    && let Some(entry) = self.config.repos.iter_mut().find(|r| r.path == repo_path)
-                {
-                    entry.group_id = Some(id);
+                if !repos_to_assign.is_empty() {
+                    let mut next_order = self.config.next_level_order(&Some(id.clone()));
+                    for repo_path in repos_to_assign {
+                        if let Some(entry) =
+                            self.config.repos.iter_mut().find(|r| r.path == repo_path)
+                        {
+                            entry.favorite = false;
+                            entry.group_id = Some(id.clone());
+                            entry.order = next_order;
+                            next_order += 1;
+                        }
+                    }
                 }
                 self.save_config();
             }

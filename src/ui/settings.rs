@@ -81,6 +81,7 @@ impl App {
 
         egui::Window::new("Settings")
             .id(Id::unique("settings-window"))
+            .order(egui::Order::Foreground)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -295,6 +296,12 @@ impl App {
                             .filter(|s| !s.is_empty())
                             .collect();
                         self.settings.set_azure_custom_hosts(hosts);
+                        ctx.data_mut(|d| {
+                            d.insert_temp(
+                                egui::Id::unique("azure-custom-hosts"),
+                                self.settings.azure_custom_hosts.clone(),
+                            );
+                        });
                         if let Some(repo) = self.selected().cloned() {
                             self.jobs
                                 .detect_azure_repo(repo, self.settings.azure_custom_hosts.clone());
@@ -358,6 +365,7 @@ impl App {
         let modal_size = (rect.size() - vec2(32.0, 32.0)).max(vec2(560.0, 400.0));
         egui::Window::new("Keybindings")
             .id(Id::unique("keybindings-window"))
+            .order(egui::Order::Foreground)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)

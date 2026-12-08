@@ -437,6 +437,48 @@ fn diff_tool_stages_a_clicked_line() {
 }
 
 #[test]
+fn diff_tool_resolves_remote_urls() {
+    let repo = Repo::new();
+    repo.commit("a.txt", "one\ntwo\n", "first");
+    let branch = repo.git(&["rev-parse", "--abbrev-ref", "HEAD"]).trim().to_string();
+    repo.write("a.txt", "one\ntwo\nthree\n");
+
+    let mut h = Harness::new();
+    let mut view = DiffTool::working(repo.path(), modified("a.txt"), false, &h.ctx);
+    h.settle(&mut view, DiffTool::idle);
+    assert!(view.loaded().unwrap().remote_url("a.txt", Some((2, 3))).is_none());
+
+    repo.git(&["remote", "add", "origin", "https://github.com/org/app.git"]);
+    view.refresh();
+    h.settle(&mut view, DiffTool::idle);
+    assert_eq!(
+        view.loaded().unwrap().remote_url("a.txt", Some((2, 3))),
+        Some((
+            "GitHub",
+            format!("https://github.com/org/app/blob/{branch}/a.txt#L2-L3"),
+        ))
+    );
+
+    repo.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://dev.azure.com/myorg/MyProj/_git/myrepo",
+    ]);
+    view.refresh();
+    h.settle(&mut view, DiffTool::idle);
+    assert_eq!(
+        view.loaded().unwrap().remote_url("a.txt", Some((2, 3))),
+        Some((
+            "Azure DevOps",
+            format!(
+                "https://dev.azure.com/myorg/MyProj/_git/myrepo?path=%2Fa.txt&version=GB{branch}&line=2&lineEnd=3&lineStartColumn=1&lineEndColumn=1&lineStyle=plain"
+            ),
+        ))
+    );
+}
+
+#[test]
 fn diff_tool_handles_binary_files() {
     let repo = Repo::new();
     repo.commit("b.bin", "a\0b", "first");

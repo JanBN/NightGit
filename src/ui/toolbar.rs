@@ -52,17 +52,6 @@ impl App {
             vec2(ui.available_width(), 28.0),
             egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
-                let icon = if ui.visuals().dark_mode { Icon::Sun } else { Icon::Moon };
-                let theme_tip = format!(
-                    "Theme: {} (click to cycle Auto / Dark / Light)",
-                    self.settings.theme_mode.label()
-                );
-                if widgets::icon_button(ui, icon, &theme_tip).clicked() {
-                    let next = self.settings.theme_mode.next();
-                    self.settings.set_theme_mode(next);
-                    self.apply_theme(ui.ctx());
-                }
-
                 let cmd_sc = self.settings.binding(ShortcutAction::CommandPalette).format();
                 if ui
                     .button(RichText::new("Commands").font(FontId::proportional(11.5)).color(p.text_dim))
