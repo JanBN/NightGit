@@ -4,6 +4,7 @@ mod app;
 mod azure;
 mod config;
 mod git;
+mod github;
 mod graph;
 mod launcher;
 mod model;

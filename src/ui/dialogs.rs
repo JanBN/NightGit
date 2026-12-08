@@ -4,6 +4,10 @@ use crate::azure::{
     AzureRepo,
     api::{AzureProjectRepo, CreatePrRequest},
 };
+use crate::github::{
+    GitHubRepo,
+    api::{GhCreatePrRequest, GhRepoInfo},
+};
 use crate::git::{
     self, GitResult, MergeMode, MergeOptions, MergePreview, Remote, StashOptions, WorktreeTarget,
 };
@@ -122,6 +126,11 @@ pub enum Dialog {
         azure_filter: String,
         azure_loading: bool,
         azure_repos: Option<GitResult<Vec<AzureProjectRepo>>>,
+        github_host: String,
+        github_owner: String,
+        github_filter: String,
+        github_loading: bool,
+        github_repos: Option<GitResult<Vec<GhRepoInfo>>>,
     },
     CreatePullRequest {
         az: AzureRepo,
@@ -131,6 +140,14 @@ pub enum Dialog {
         description: String,
         is_draft: bool,
         work_items: String,
+    },
+    CreateGitHubPr {
+        gh: GitHubRepo,
+        source: String,
+        target: String,
+        title: String,
+        description: String,
+        is_draft: bool,
     },
     Init { path: String },
     NewRepoGroup { parent_id: Option<String>, name: String, repos_to_assign: Vec<PathBuf> },
@@ -333,6 +350,7 @@ impl Dialog {
             Dialog::SubmoduleEdit { .. } => ("Edit submodule", "Save", false),
             Dialog::Clone { .. } => ("Clone repository", "Clone", false),
             Dialog::CreatePullRequest { .. } => ("Create Pull Request", "Create PR", false),
+            Dialog::CreateGitHubPr { .. } => ("Create GitHub Pull Request", "Create PR", false),
             Dialog::Init { .. } => ("New repository", "Initialize", false),
             Dialog::NewRepoGroup { parent_id: Some(_), .. } => ("New subgroup", "Create", false),
             Dialog::NewRepoGroup { parent_id: None, .. } => ("New group", "Create", false),
@@ -414,19 +432,29 @@ fn ref_combo(
     head: bool,
     branches: &[crate::model::Branch],
 ) {
-    egui::ComboBox::from_id_salt(salt)
-        .width(ui.available_width() - 8.0)
-        .height(320.0)
-        .truncate()
-        .selected_text(if value.is_empty() { "Choose…" } else { value.as_str() })
-        .show_ui(ui, |ui| {
-            if head {
-                ui.selectable_value(value, "HEAD".into(), "HEAD");
-            }
-            for b in branches {
-                ui.selectable_value(value, b.name.clone(), &b.name);
-            }
+    let mut items = Vec::with_capacity(branches.len() + usize::from(head));
+    if head {
+        items.push(crate::ui::widgets::PickerItem {
+            value: Some("HEAD"),
+            label: "HEAD".into(),
         });
+    }
+    for b in branches {
+        items.push(crate::ui::widgets::PickerItem {
+            value: Some(b.name.as_str()),
+            label: b.name.as_str().into(),
+        });
+    }
+    let width = (ui.available_width() - 8.0).max(120.0);
+    crate::ui::widgets::searchable_ref_picker(
+        ui,
+        salt,
+        width,
+        value,
+        "Choose…",
+        "Type to filter branches…",
+        &items,
+    );
 }
 
 fn preview_box(ui: &mut egui::Ui, preview: &Option<GitResult<MergePreview>>, mode: MergeMode) {
@@ -513,6 +541,8 @@ impl App {
         let mut browse = false;
         let mut load_az_org: Option<String> = None;
         let mut open_az_browser: Option<String> = None;
+        let mut load_gh_repos: Option<(String, String)> = None;
+        let mut open_gh_browser: Option<String> = None;
         let dirty = self.selected_status().is_some_and(|s| s.change_count() > 0);
         let current = self.selected_status().map(|s| s.branch.clone()).unwrap_or_default();
         let branches = &self.view.branches;
@@ -870,6 +900,11 @@ impl App {
                     azure_filter,
                     azure_loading,
                     azure_repos,
+                    github_host,
+                    github_owner,
+                    github_filter,
+                    github_loading,
+                    github_repos,
                 } => {
                     egui::CollapsingHeader::new("Pick from Azure DevOps…")
                         .default_open(false)
@@ -916,6 +951,69 @@ impl App {
                                                     let label = format!("{} / {}", r.project, r.name);
                                                     if ui.selectable_label(url == &r.remote_url, label).clicked() {
                                                         *url = r.remote_url.clone();
+                                                        if !*name_edited {
+                                                            *name = clone_name(url);
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                    }
+                                    Err(e) => {
+                                        note(ui, e.as_str(), p.deleted);
+                                    }
+                                }
+                            }
+                        });
+                    egui::CollapsingHeader::new("Pick from GitHub…")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(github_host)
+                                        .hint_text("github.com")
+                                        .desired_width(120.0),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(github_owner)
+                                        .hint_text("owner / org (blank = my repos)")
+                                        .desired_width(185.0),
+                                );
+                                if ui
+                                    .add_enabled(!*github_loading, egui::Button::new("Load repos"))
+                                    .clicked()
+                                {
+                                    *github_loading = true;
+                                    *github_repos = None;
+                                    load_gh_repos = Some((
+                                        github_host.trim().to_string(),
+                                        github_owner.trim().to_string(),
+                                    ));
+                                }
+                            });
+                            if *github_loading && github_repos.is_none() {
+                                ui.spinner();
+                            } else if let Some(res) = github_repos {
+                                *github_loading = false;
+                                match res {
+                                    Ok(list) => {
+                                        ui.add(
+                                            egui::TextEdit::singleline(github_filter)
+                                                .hint_text("Filter repositories…")
+                                                .desired_width(f32::INFINITY),
+                                        );
+                                        let needle = github_filter.trim().to_lowercase();
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("clone-gh-repos")
+                                            .max_height(140.0)
+                                            .show(ui, |ui| {
+                                                for r in list.iter().filter(|r| {
+                                                    needle.is_empty()
+                                                        || r.full_name.to_lowercase().contains(&needle)
+                                                }) {
+                                                    let vis = if r.private { " (private)" } else { "" };
+                                                    let label = format!("{}{vis}", r.full_name);
+                                                    if ui.selectable_label(url == &r.clone_url, label).clicked() {
+                                                        *url = r.clone_url.clone();
                                                         if !*name_edited {
                                                             *name = clone_name(url);
                                                         }
@@ -976,6 +1074,42 @@ impl App {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("Open in Browser instead ↗").clicked() {
                                 open_az_browser = Some(az.create_pr_url(source, Some(target)));
+                            }
+                        });
+                    });
+                    can_confirm = !source.trim().is_empty()
+                        && !target.trim().is_empty()
+                        && source.trim() != target.trim()
+                        && !title.trim().is_empty();
+                }
+                Dialog::CreateGitHubPr {
+                    gh,
+                    source,
+                    target,
+                    title,
+                    description,
+                    is_draft,
+                } => {
+                    note(ui, format!("{} · {} → {}", gh.display_slug(), source, target), p.text_dim);
+                    field(ui, "Source branch (head)");
+                    ref_combo(ui, "gh-pr-source", source, false, branches);
+                    field(ui, "Target branch (base)");
+                    ref_combo(ui, "gh-pr-target", target, false, branches);
+                    field(ui, "Title");
+                    text_input(ui, title, "Pull request title");
+                    field(ui, "Description");
+                    ui.add(
+                        egui::TextEdit::multiline(description)
+                            .desired_rows(4)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Optional description…"),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.checkbox(is_draft, "Create as Draft");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Open on GitHub instead ↗").clicked() {
+                                open_gh_browser = Some(gh.create_pr_url(source, Some(target)));
                             }
                         });
                     });
@@ -1163,8 +1297,15 @@ impl App {
         if let Some(org_url) = load_az_org {
             self.jobs.list_azure_org_repos(org_url);
         }
+        if let Some((host, owner)) = load_gh_repos {
+            self.jobs.list_github_repos(host, owner);
+        }
         if let Some(url) = open_az_browser {
             self.open_azure_url(&url);
+            cancelled = true;
+        }
+        if let Some(url) = open_gh_browser {
+            self.open_github_url(&url);
             cancelled = true;
         }
         if confirmed {
@@ -1314,6 +1455,26 @@ impl App {
                         description: description.trim().to_string(),
                         is_draft,
                         work_item_ids,
+                    },
+                );
+            }
+            Dialog::CreateGitHubPr {
+                gh,
+                source,
+                target,
+                title,
+                description,
+                is_draft,
+            } => {
+                self.toasts.push(ToastKind::Info, "Creating GitHub Pull Request…", title.trim());
+                self.jobs.create_github_pr(
+                    gh,
+                    GhCreatePrRequest {
+                        title: title.trim().to_string(),
+                        body: description.trim().to_string(),
+                        head: source.trim().to_string(),
+                        base: target.trim().to_string(),
+                        draft: is_draft,
                     },
                 );
             }

@@ -58,6 +58,9 @@ enum Action {
     OpenOnAzure(String),
     OpenPrOnAzure(u64),
     CreatePr(String),
+    OpenOnGitHub(String),
+    OpenPrOnGitHub(u64),
+    CreateGitHubPr(String),
 }
 
 /// A local branch that is safe to offer for cleanup.
@@ -81,7 +84,9 @@ fn menu(
     remotes: &[Remote],
     upstreams: &[&str],
     has_azure: bool,
-    pr_id: Option<u64>,
+    az_pr_id: Option<u64>,
+    has_github: bool,
+    gh_pr_id: Option<u64>,
     out: &mut Option<Action>,
 ) {
     ui.set_min_width(230.0);
@@ -145,13 +150,29 @@ fn menu(
             *out = Some(Action::OpenOnAzure(name()));
             ui.close();
         }
-        if let Some(id) = pr_id {
+        if let Some(id) = az_pr_id {
             if ui.button(format!("Open PR #{id} in Azure DevOps ↗")).clicked() {
                 *out = Some(Action::OpenPrOnAzure(id));
                 ui.close();
             }
         } else if ui.button("Create Pull Request…").clicked() {
             *out = Some(Action::CreatePr(name()));
+            ui.close();
+        }
+        ui.separator();
+    }
+    if has_github {
+        if ui.button("Open branch on GitHub ↗").clicked() {
+            *out = Some(Action::OpenOnGitHub(name()));
+            ui.close();
+        }
+        if let Some(id) = gh_pr_id {
+            if ui.button(format!("Open PR #{id} on GitHub ↗")).clicked() {
+                *out = Some(Action::OpenPrOnGitHub(id));
+                ui.close();
+            }
+        } else if ui.button("Create GitHub Pull Request…").clicked() {
+            *out = Some(Action::CreateGitHubPr(name()));
             ui.close();
         }
         ui.separator();
@@ -462,6 +483,7 @@ impl App {
                     let is_checked = self.branch_selected.contains(&key);
                     let (rect, response) = widgets::list_row(ui, ROW, is_checked);
                     let has_azure = self.view.azure_repo.is_some();
+                    let has_github = self.view.github_repo.is_some();
                     let remote_names: Vec<&str> = remotes.iter().map(|r| r.name.as_str()).collect();
                     let bare_branch = if b.is_remote {
                         azure::strip_remote_prefix(&b.name, &remote_names)
@@ -474,14 +496,32 @@ impl App {
                             .iter()
                             .find(|pr| pr.source_branch == bare_branch)
                     });
-                    let pr_badge = matching_pr.map(|pr| (pr.id, pr.is_draft, pr.has_conflicts()));
-                    let build_ok = ov.and_then(|o| {
-                        o.builds
+                    let gh_ov = self.view.github_overview.items();
+                    let matching_gh_pr = gh_ov.and_then(|o| {
+                        o.open_prs
                             .iter()
-                            .find(|bld| bld.source_branch == bare_branch && bld.result.is_some())
-                            .map(|bld| bld.is_success())
+                            .find(|pr| pr.head_ref == bare_branch)
                     });
-                    let pr_id = matching_pr.map(|pr| pr.id);
+                    let pr_badge = matching_pr
+                        .map(|pr| (pr.id, pr.is_draft, pr.has_conflicts()))
+                        .or_else(|| matching_gh_pr.map(|pr| (pr.number, pr.draft, false)));
+                    let build_ok = ov
+                        .and_then(|o| {
+                            o.builds
+                                .iter()
+                                .find(|bld| bld.source_branch == bare_branch && bld.result.is_some())
+                                .map(|bld| bld.is_success())
+                        })
+                        .or_else(|| {
+                            gh_ov.and_then(|o| {
+                                o.recent_runs
+                                    .iter()
+                                    .find(|run| run.head_branch == bare_branch && !run.is_in_progress())
+                                    .map(|run| run.is_passing())
+                            })
+                        });
+                    let az_pr_id = matching_pr.map(|pr| pr.id);
+                    let gh_pr_id = matching_gh_pr.map(|pr| pr.number);
                     let can_publish =
                         !b.is_remote && (b.upstream.is_none() || b.gone) && !remotes.is_empty();
                     let right_reserved = if can_publish { 68.0 } else { 44.0 };
@@ -523,7 +563,7 @@ impl App {
                     widgets::row_actions(ui, rect, id, |ui| {
                         let more = widgets::icon_button(ui, Icon::More, "Branch actions");
                         egui::Popup::menu(&more)
-                            .show(|ui| menu(ui, b, is_fav, remotes, &upstreams, has_azure, pr_id, &mut action));
+                            .show(|ui| menu(ui, b, is_fav, remotes, &upstreams, has_azure, az_pr_id, has_github, gh_pr_id, &mut action));
                         if can_publish {
                             if remotes.len() == 1 {
                                 let tip = format!("Publish to {}", remotes[0].name);
@@ -580,7 +620,7 @@ impl App {
                             None => Action::Checkout(b.name.clone()),
                         });
                     }
-                    response.context_menu(|ui| menu(ui, b, is_fav, remotes, &upstreams, has_azure, pr_id, &mut action));
+                    response.context_menu(|ui| menu(ui, b, is_fav, remotes, &upstreams, has_azure, az_pr_id, has_github, gh_pr_id, &mut action));
                 }
             });
 
@@ -718,6 +758,49 @@ impl App {
                         description: String::new(),
                         is_draft: false,
                         work_items: ids,
+                    });
+                }
+            }
+            Action::OpenOnGitHub(name) => {
+                if let Some((_, gh)) = &self.view.github_repo {
+                    let remote_names: Vec<String> = self
+                        .view
+                        .remote_list
+                        .items()
+                        .map(|list| list.iter().map(|r| r.name.clone()).collect())
+                        .unwrap_or_default();
+                    let refs: Vec<&str> = remote_names.iter().map(String::as_str).collect();
+                    let branch = if name.contains('/') && refs.iter().any(|r| name.starts_with(&format!("{r}/"))) {
+                        azure::strip_remote_prefix(&name, &refs)
+                    } else {
+                        name.as_str()
+                    };
+                    let url = gh.branch_url(branch);
+                    self.open_github_url(&url);
+                }
+            }
+            Action::OpenPrOnGitHub(id) => {
+                if let Some((_, gh)) = &self.view.github_repo {
+                    let url = gh.pull_request_url(id);
+                    self.open_github_url(&url);
+                }
+            }
+            Action::CreateGitHubPr(name) => {
+                if let Some((_, gh)) = self.view.github_repo.clone() {
+                    let target = self
+                        .view
+                        .github_overview
+                        .items()
+                        .and_then(|o| o.default_branch.clone())
+                        .unwrap_or_else(|| "main".into());
+                    let title = name.rsplit('/').next().unwrap_or(&name).replace(['-', '_'], " ");
+                    self.dialog = Some(Dialog::CreateGitHubPr {
+                        gh,
+                        source: name,
+                        target,
+                        title,
+                        description: String::new(),
+                        is_draft: false,
                     });
                 }
             }

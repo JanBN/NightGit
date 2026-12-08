@@ -261,6 +261,8 @@ pub struct SettingsDb {
     pub favorite_branches: HashMap<String, HashSet<String>>,
     /// Custom on-prem Azure DevOps Server hostnames (e.g. "devops.company.local").
     pub azure_custom_hosts: Vec<String>,
+    /// Custom GitHub Enterprise Server hostnames (e.g. "github.company.local").
+    pub github_custom_hosts: Vec<String>,
 }
 
 impl Default for SettingsDb {
@@ -276,6 +278,7 @@ impl Default for SettingsDb {
             custom_shortcuts: HashMap::new(),
             favorite_branches: HashMap::new(),
             azure_custom_hosts: Vec::new(),
+            github_custom_hosts: Vec::new(),
         }
     }
 }
@@ -327,6 +330,13 @@ impl SettingsDb {
                 }
                 "azure_custom_hosts" => {
                     store.azure_custom_hosts = v
+                        .split([',', '\n', ';'])
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+                "github_custom_hosts" => {
+                    store.github_custom_hosts = v
                         .split([',', '\n', ';'])
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
@@ -399,6 +409,15 @@ impl SettingsDb {
             .filter(|s| !s.is_empty())
             .collect();
         self.save_pref("azure_custom_hosts", &self.azure_custom_hosts.join(","));
+    }
+
+    pub fn set_github_custom_hosts(&mut self, hosts: Vec<String>) {
+        self.github_custom_hosts = hosts
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.save_pref("github_custom_hosts", &self.github_custom_hosts.join(","));
     }
 
     pub fn set_shortcut(&mut self, action: ShortcutAction, binding: KeyBinding) {

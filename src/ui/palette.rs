@@ -32,6 +32,8 @@ enum CmdKind {
     OpenTool(crate::launcher::Tool),
     OpenAzureUrl(String),
     AzureCreatePr,
+    OpenGitHubUrl(String),
+    GitHubCreatePr,
     PinCurrentTab,
     CloseCurrentTab,
     CloseOtherTabs,
@@ -168,6 +170,43 @@ impl App {
                 label: "Azure DevOps: Open Boards".into(),
                 shortcut: None,
                 kind: CmdKind::OpenAzureUrl(az.boards_url()),
+            });
+        }
+        if let Some((_, gh)) = &self.view.github_repo {
+            items.push(CmdItem {
+                label: "Go to GitHub".into(),
+                shortcut: None,
+                kind: CmdKind::Go(Page::GitHub),
+            });
+            items.push(CmdItem {
+                label: "GitHub: Open Repository".into(),
+                shortcut: None,
+                kind: CmdKind::OpenGitHubUrl(gh.repo_url()),
+            });
+            items.push(CmdItem {
+                label: "GitHub: Open Pull Requests".into(),
+                shortcut: None,
+                kind: CmdKind::OpenGitHubUrl(gh.pull_requests_url()),
+            });
+            items.push(CmdItem {
+                label: "GitHub: Create Pull Request…".into(),
+                shortcut: None,
+                kind: CmdKind::GitHubCreatePr,
+            });
+            items.push(CmdItem {
+                label: "GitHub: Open Actions".into(),
+                shortcut: None,
+                kind: CmdKind::OpenGitHubUrl(gh.actions_url()),
+            });
+            items.push(CmdItem {
+                label: "GitHub: Open Issues".into(),
+                shortcut: None,
+                kind: CmdKind::OpenGitHubUrl(gh.issues_url()),
+            });
+            items.push(CmdItem {
+                label: "GitHub: Open Releases".into(),
+                shortcut: None,
+                kind: CmdKind::OpenGitHubUrl(gh.releases_url()),
             });
         }
 
@@ -327,6 +366,14 @@ impl App {
                         (self.selected().cloned(), self.view.azure_repo.clone())
                     {
                         self.open_create_pr_dialog(&repo, &az);
+                    }
+                }
+                CmdKind::OpenGitHubUrl(url) => self.open_github_url(&url),
+                CmdKind::GitHubCreatePr => {
+                    if let (Some(repo), Some((_, gh))) =
+                        (self.selected().cloned(), self.view.github_repo.clone())
+                    {
+                        self.open_create_github_pr_dialog(&repo, &gh);
                     }
                 }
                 CmdKind::PinCurrentTab => {

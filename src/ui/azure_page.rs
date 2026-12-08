@@ -190,6 +190,18 @@ impl App {
                     filter_changed = Some(f);
                 }
             }
+            ui.separator();
+            ui.add(
+                egui::TextEdit::singleline(&mut self.view.azure_pr_search)
+                    .hint_text("Filter by #id, title, branch, or author…")
+                    .desired_width(240.0)
+                    .margin(egui::Margin::symmetric(8, 4)),
+            );
+            if !self.view.azure_pr_search.is_empty()
+                && ui.small_button("×").on_hover_text("Clear filter").clicked()
+            {
+                self.view.azure_pr_search.clear();
+            }
         });
         if let Some(f) = filter_changed {
             self.view.azure_pr_filter = f;
@@ -202,7 +214,7 @@ impl App {
         }
         ui.add_space(4.0);
 
-        let prs: Vec<PullRequest> = if self.view.azure_pr_filter == PrStatusFilter::Active {
+        let all_prs: Vec<PullRequest> = if self.view.azure_pr_filter == PrStatusFilter::Active {
             let Some(ov) = slot_content(ui, &self.view.azure_overview) else {
                 return;
             };
@@ -214,7 +226,7 @@ impl App {
             list.clone()
         };
 
-        if prs.is_empty() {
+        if all_prs.is_empty() {
             widgets::empty_state(
                 ui,
                 "No pull requests",
@@ -223,8 +235,37 @@ impl App {
             return;
         }
 
+        let query = self.view.azure_pr_search.trim().to_lowercase();
+        let prs: Vec<&PullRequest> = if query.is_empty() {
+            all_prs.iter().collect()
+        } else {
+            all_prs
+                .iter()
+                .filter(|pr| {
+                    let id_str = pr.id.to_string();
+                    let hash_id = format!("#{}", pr.id);
+                    id_str.contains(&query)
+                        || hash_id.contains(&query)
+                        || pr.title.to_lowercase().contains(&query)
+                        || pr.source_branch.to_lowercase().contains(&query)
+                        || pr.target_branch.to_lowercase().contains(&query)
+                        || pr.created_by.to_lowercase().contains(&query)
+                })
+                .collect()
+        };
+
+        if prs.is_empty() {
+            widgets::empty_state(
+                ui,
+                "No matching pull requests",
+                "Try a different #id, title, branch, or author filter.",
+            );
+            return;
+        }
+
         let mut select_pr: Option<u64> = None;
         let mut checkout_branch: Option<String> = None;
+        let mut worktree_branch: Option<String> = None;
         let selected_id = self.view.azure_pr_selected;
 
         let list_height = if selected_id.is_some() {
@@ -283,6 +324,13 @@ impl App {
                                             select_pr = Some(pr.id);
                                         }
                                         if ui
+                                            .small_button("Worktree…")
+                                            .on_hover_text(format!("Checkout {remote_name}/{} in a new worktree", pr.source_branch))
+                                            .clicked()
+                                        {
+                                            worktree_branch = Some(format!("{remote_name}/{}", pr.source_branch));
+                                        }
+                                        if ui
                                             .small_button("Checkout")
                                             .on_hover_text(format!("Checkout {remote_name}/{}", pr.source_branch))
                                             .clicked()
@@ -319,9 +367,13 @@ impl App {
         if let Some(branch) = checkout_branch {
             self.run_op(repo_path.clone(), Op::Checkout(branch));
         }
+        if let Some(branch) = worktree_branch {
+            self.new_worktree_for(repo_path.clone(), Some(branch));
+        }
 
         // Comment threads drawer.
         if let Some(pr_id) = self.view.azure_pr_selected {
+            let mut close_comments = false;
             ui.add_space(6.0);
             ui.separator();
             ui.add_space(4.0);
@@ -334,7 +386,16 @@ impl App {
                 if ui.small_button("Open in Azure DevOps ↗").clicked() {
                     *open_url = Some(az.pull_request_url(pr_id));
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("×").on_hover_text("Close comments").clicked() {
+                        close_comments = true;
+                    }
+                });
             });
+            if close_comments {
+                self.view.azure_pr_selected = None;
+                return;
+            }
             ui.add_space(4.0);
             if let Some(threads) = slot_content(ui, &self.view.azure_pr_threads) {
                 if threads.is_empty() {

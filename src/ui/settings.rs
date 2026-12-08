@@ -2,6 +2,7 @@
 //! and customizable keyboard shortcuts persisted in SQLite (`settings.db`).
 use crate::app::App;
 use crate::azure;
+use crate::github;
 use crate::settings_db::{ShortcutAction, ThemeMode, capture_key_press};
 use crate::ui::fonts::semibold;
 use crate::ui::widgets;
@@ -21,6 +22,10 @@ pub struct SettingsModal {
     pub azure_pat: String,
     pub azure_custom_hosts: String,
     pub azure_msg: Option<(bool, String)>,
+    pub github_host: String,
+    pub github_token: String,
+    pub github_custom_hosts: String,
+    pub github_msg: Option<(bool, String)>,
 }
 
 impl App {
@@ -31,6 +36,12 @@ impl App {
             .as_ref()
             .map(|(_, a)| (a.host.clone(), a.org.clone()))
             .unwrap_or_else(|| ("dev.azure.com".into(), String::new()));
+        let gh_host = self
+            .view
+            .github_repo
+            .as_ref()
+            .map(|(_, g)| g.host.clone())
+            .unwrap_or_else(|| "github.com".into());
         self.settings_modal = Some(SettingsModal {
             keybindings: None,
             azure_host: host,
@@ -38,6 +49,10 @@ impl App {
             azure_pat: String::new(),
             azure_custom_hosts: self.settings.azure_custom_hosts.join(", "),
             azure_msg: None,
+            github_host: gh_host,
+            github_token: String::new(),
+            github_custom_hosts: self.settings.github_custom_hosts.join(", "),
+            github_msg: None,
         });
     }
 
@@ -357,6 +372,101 @@ impl App {
                         if let Some(repo) = self.selected().cloned() {
                             self.jobs
                                 .detect_azure_repo(repo, self.settings.azure_custom_hosts.clone());
+                        }
+                    }
+                });
+
+                ui.add_space(12.0);
+                ui.separator();
+                ui.add_space(10.0);
+
+                // GitHub section.
+                ui.label(
+                    RichText::new("GITHUB")
+                        .font(semibold(11.0))
+                        .color(p.text_dim),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label("Host");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut modal.github_host)
+                            .hint_text("github.com")
+                            .desired_width(170.0),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Token");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut modal.github_token)
+                            .password(true)
+                            .hint_text("ghp_… / github_pat_… (or use gh auth login)")
+                            .desired_width(250.0),
+                    );
+                    let has_host = !modal.github_host.trim().is_empty();
+                    if ui
+                        .add_enabled(
+                            has_host && !modal.github_token.trim().is_empty(),
+                            egui::Button::new("Save Token"),
+                        )
+                        .clicked()
+                    {
+                        match github::auth::save_token(&modal.github_host, &modal.github_token) {
+                            Ok(()) => {
+                                modal.github_token.clear();
+                                modal.github_msg =
+                                    Some((false, "Token saved to Windows Credential Manager.".into()));
+                                self.refresh_github();
+                            }
+                            Err(e) => modal.github_msg = Some((true, e)),
+                        }
+                    }
+                    if has_host
+                        && github::auth::has_saved_token(&modal.github_host)
+                        && ui.button("Remove").clicked()
+                    {
+                        match github::auth::delete_token(&modal.github_host) {
+                            Ok(()) => {
+                                modal.github_msg = Some((false, "Saved token removed.".into()));
+                                self.refresh_github();
+                            }
+                            Err(e) => modal.github_msg = Some((true, e)),
+                        }
+                    }
+                });
+                if let Some((err, msg)) = &modal.github_msg {
+                    ui.label(
+                        RichText::new(msg)
+                            .font(FontId::proportional(11.0))
+                            .color(if *err { p.deleted } else { p.added }),
+                    );
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Enterprise hosts");
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut modal.github_custom_hosts)
+                            .hint_text("github.company.local, git.internal")
+                            .desired_width(290.0),
+                    );
+                    if resp.lost_focus() || ui.button("Apply").clicked() {
+                        let hosts = modal
+                            .github_custom_hosts
+                            .split([',', ';'])
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        self.settings.set_github_custom_hosts(hosts);
+                        ctx.data_mut(|d| {
+                            d.insert_temp(
+                                egui::Id::unique("github-custom-hosts"),
+                                self.settings.github_custom_hosts.clone(),
+                            );
+                        });
+                        if let Some(repo) = self.selected().cloned() {
+                            self.jobs
+                                .detect_github_repo(repo, self.settings.github_custom_hosts.clone());
                         }
                     }
                 });

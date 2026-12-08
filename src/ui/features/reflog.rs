@@ -383,14 +383,26 @@ impl Feature for ReflogView {
                         .hint_text("Filter")
                         .desired_width(200.0),
                 );
-                egui::ComboBox::from_id_salt("reflog-reference")
-                    .selected_text(&self.reference)
-                    .width(160.0)
-                    .show_ui(ui, |ui| {
-                        for name in std::iter::once("HEAD".to_string()).chain(branches) {
-                            ui.selectable_value(&mut self.reference, name.clone(), name);
-                        }
+                let mut ref_items = Vec::with_capacity(branches.len() + 1);
+                ref_items.push(crate::ui::widgets::PickerItem {
+                    value: Some("HEAD"),
+                    label: "HEAD".into(),
+                });
+                for name in &branches {
+                    ref_items.push(crate::ui::widgets::PickerItem {
+                        value: Some(name.as_str()),
+                        label: name.as_str().into(),
                     });
+                }
+                crate::ui::widgets::searchable_ref_picker(
+                    ui,
+                    "reflog-reference",
+                    160.0,
+                    &mut self.reference,
+                    "HEAD",
+                    "Type to filter branches…",
+                    &ref_items,
+                );
                 if self.load.running() || self.action.running() {
                     ui.spinner();
                 }

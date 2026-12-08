@@ -25,6 +25,7 @@ pub enum Page {
     Submodules,
     Files,
     Azure,
+    GitHub,
 }
 
 /// What an open feature view shows; used to highlight rows and to follow file moves.
@@ -219,6 +220,11 @@ impl App {
                     self.refresh_azure();
                 }
             }
+            Page::GitHub => {
+                if self.view.github_overview.data.is_none() {
+                    self.refresh_github();
+                }
+            }
         }
     }
 
@@ -298,6 +304,23 @@ impl App {
             }
             Data::AzureWorkItems(d) => {
                 view.azure_work_items.accept(generation, d);
+            }
+            Data::GitHubOverview(d) => {
+                view.github_overview.accept(generation, d);
+            }
+            Data::GitHubPrList(d) => {
+                view.github_pr_list.accept(generation, d);
+            }
+            Data::GitHubPrComments { pr_number, result } => {
+                if view.github_pr_selected == Some(pr_number) {
+                    view.github_pr_comments.accept(generation, result);
+                }
+            }
+            Data::GitHubWorkflowRuns(d) => {
+                view.github_workflow_runs.accept(generation, d);
+            }
+            Data::GitHubIssues(d) => {
+                view.github_issues.accept(generation, d);
             }
         }
     }
@@ -559,6 +582,16 @@ impl App {
                     .map_or(0, |o| o.pull_requests.len());
                 if widgets::tab(ui, "Azure DevOps", pr_count, self.page == Page::Azure).clicked() {
                     target = Some(Page::Azure);
+                }
+            }
+            if self.view.github_repo.is_some() {
+                let pr_count = self
+                    .view
+                    .github_overview
+                    .items()
+                    .map_or(0, |o| o.open_prs.len());
+                if widgets::tab(ui, "GitHub", pr_count, self.page == Page::GitHub).clicked() {
+                    target = Some(Page::GitHub);
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

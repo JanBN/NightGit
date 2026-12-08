@@ -145,7 +145,11 @@ pub struct RepoOverview {
 }
 
 fn agent() -> ureq::Agent {
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .build();
     let config = ureq::Agent::config_builder()
+        .tls_config(tls)
         .timeout_global(Some(Duration::from_secs(12)))
         .http_status_as_error(false)
         .build();

@@ -3,6 +3,12 @@ use crate::azure::{
     self, AzureRepo,
     api::{PrThread, PullRequest, RepoOverview, WorkItem},
 };
+use crate::github::{
+    self, GitHubRepo,
+    api::{
+        GhIssue, GhMergeMethod, GhPrComment, GhPullRequest, GhRepoOverview, GhWorkflowRun,
+    },
+};
 use crate::config::{Config, RepoEntry};
 use crate::settings_db::{SettingsDb, ShortcutAction};
 use crate::ui::files::{FilePalette, FilesState};
@@ -14,6 +20,7 @@ use crate::git::{BranchInfo, Remote, Stash, Submodule, Worktree};
 use crate::model::*;
 use crate::theme::{self, Palette};
 use crate::ui::azure_page::{AzureSection, PrStatusFilter};
+use crate::ui::github_page::{GhIssueFilter, GhPrFilter, GitHubSection};
 use crate::ui::branches::{Scope, StatusFilter, Switcher};
 use crate::ui::bulk::Bulk;
 use crate::ui::changes::Changes;
@@ -121,8 +128,23 @@ pub(crate) struct View {
     pub azure_work_items: Slot<Vec<WorkItem>>,
     pub azure_section: AzureSection,
     pub azure_pr_filter: PrStatusFilter,
+    pub azure_pr_search: String,
     pub azure_pr_selected: Option<u64>,
     pub azure_work_item_cache: HashMap<u64, WorkItem>,
+    pub github_repo: Option<(String, GitHubRepo)>,
+    pub github_overview: Slot<GhRepoOverview>,
+    pub github_pr_list: Slot<Vec<GhPullRequest>>,
+    pub github_pr_comments: Slot<Vec<GhPrComment>>,
+    pub github_workflow_runs: Slot<Vec<GhWorkflowRun>>,
+    pub github_issues: Slot<Vec<GhIssue>>,
+    pub github_section: GitHubSection,
+    pub github_pr_filter: GhPrFilter,
+    pub github_pr_selected: Option<u64>,
+    pub github_issue_filter: GhIssueFilter,
+    pub github_issue_assigned_only: bool,
+    pub github_comment_draft: String,
+    pub github_merge_method: GhMergeMethod,
+    pub github_issue_cache: HashMap<u64, GhIssue>,
     pub details_filter: String,
     pub details_folded: HashSet<String>,
     pub nav_back: Vec<Page>,
@@ -370,6 +392,13 @@ impl App {
         self.switcher = None;
         self.branch_selected.clear();
         self.worktree_selected.clear();
+        self.repo_selected.clear();
+        if self.config.repos.iter().any(|r| r.path == path) {
+            self.repo_selected.insert(path.clone());
+            self.repo_anchor = Some(path.clone());
+        } else {
+            self.repo_anchor = None;
+        }
         self.watch = Some(RepoWatch::new(&path, ctx.clone()));
         self.watch_since = None;
         self.request_status(&path);
@@ -380,9 +409,15 @@ impl App {
                 egui::Id::unique("azure-custom-hosts"),
                 self.settings.azure_custom_hosts.clone(),
             );
+            d.insert_temp(
+                egui::Id::unique("github-custom-hosts"),
+                self.settings.github_custom_hosts.clone(),
+            );
         });
         self.jobs
-            .detect_azure_repo(path, self.settings.azure_custom_hosts.clone());
+            .detect_azure_repo(path.clone(), self.settings.azure_custom_hosts.clone());
+        self.jobs
+            .detect_github_repo(path, self.settings.github_custom_hosts.clone());
         // The page stays the same, which makes comparing repositories easy.
         if self.page != Page::Stashes {
             self.load_stashes();
@@ -708,6 +743,21 @@ impl App {
                 }
                 return;
             }
+            GraphAction::OpenCommitOnGitHub(hash) => {
+                if let Some((_, gh)) = &self.view.github_repo {
+                    let url = gh.commit_url(&hash);
+                    self.open_github_url(&url);
+                }
+                return;
+            }
+            GraphAction::CopyGitHubCommitLink(hash) => {
+                if let Some((_, gh)) = &self.view.github_repo {
+                    let url = gh.commit_url(&hash);
+                    ctx.copy_text(url);
+                    self.toasts.push(ToastKind::Info, "Copied GitHub commit link", "");
+                }
+                return;
+            }
             GraphAction::Rebase(rev) => confirm(Op::Rebase(rev)),
             GraphAction::CherryPick(hash) => confirm(Op::CherryPick(hash)),
             GraphAction::Revert(hash) => confirm(Op::Revert(hash)),
@@ -965,6 +1015,15 @@ impl App {
                             self.jobs.lookup_azure_work_items(az.clone(), missing);
                         }
                     }
+                    if let (Some((_, gh)), Some(msg)) = (&self.view.github_repo, &details.message) {
+                        let missing: Vec<u64> = github::extract_issue_ids(msg)
+                            .into_iter()
+                            .filter(|id| !self.view.github_issue_cache.contains_key(id))
+                            .collect();
+                        if !missing.is_empty() {
+                            self.jobs.lookup_github_issues(gh.clone(), missing);
+                        }
+                    }
                 }
             }
             Msg::HeadMessage { repo, result } => {
@@ -1041,6 +1100,72 @@ impl App {
                     }
                 }
             }
+            Msg::GitHubRepoDetected { repo, github } => {
+                if self.selected() == Some(&repo) {
+                    self.view.github_repo = github;
+                    self.view.graph.has_github = self.view.github_repo.is_some();
+                    if self.view.github_repo.is_some() {
+                        self.refresh_github();
+                    } else if self.page == Page::GitHub {
+                        self.page = Page::Graph;
+                    }
+                }
+            }
+            Msg::GitHubPrCreated(result) => match result {
+                Ok(pr) => {
+                    self.toasts.push(
+                        ToastKind::Success,
+                        format!("Created GitHub PR #{}", pr.number),
+                        pr.title.clone(),
+                    );
+                    self.refresh_github();
+                    self.open_github_url(&pr.html_url);
+                }
+                Err(e) => {
+                    self.toasts.push(ToastKind::Error, "Could not create GitHub Pull Request", e);
+                }
+            },
+            Msg::GitHubPrMerged { pr_number, result } => match result {
+                Ok(msg) => {
+                    self.toasts.push(
+                        ToastKind::Success,
+                        format!("Merged PR #{pr_number}"),
+                        msg,
+                    );
+                    self.refresh_github();
+                    if let Some((_, gh)) = self.view.github_repo.clone()
+                        && self.view.github_pr_filter != GhPrFilter::Open
+                    {
+                        self.load_github_prs(&gh, self.view.github_pr_filter);
+                    }
+                }
+                Err(e) => {
+                    self.toasts.push(ToastKind::Error, format!("Could not merge PR #{pr_number}"), e);
+                }
+            },
+            Msg::GitHubPrCommentPosted { pr_number, result } => match result {
+                Ok(()) => {
+                    self.toasts.push(ToastKind::Success, format!("Comment posted on PR #{pr_number}"), "");
+                    if let Some((_, gh)) = self.view.github_repo.clone() {
+                        self.load_github_pr_comments(&gh, pr_number);
+                    }
+                }
+                Err(e) => {
+                    self.toasts.push(ToastKind::Error, "Could not post comment", e);
+                }
+            },
+            Msg::GitHubCloneRepos(result) => {
+                if let Some(Dialog::Clone { github_repos, .. }) = &mut self.dialog {
+                    *github_repos = Some(result);
+                }
+            }
+            Msg::GitHubIssueLookup(result) => {
+                if let Ok(items) = result {
+                    for issue in items {
+                        self.view.github_issue_cache.insert(issue.number, issue);
+                    }
+                }
+            }
         }
     }
 
@@ -1085,7 +1210,7 @@ impl App {
                 } else if let Some(title) = op.success() {
                     let action = if matches!(op, Op::Push | Op::ForcePush)
                         && self.selected() == Some(&repo)
-                        && self.view.azure_repo.is_some()
+                        && (self.view.azure_repo.is_some() || self.view.github_repo.is_some())
                     {
                         Some(("Create PR ↗".into(), crate::ui::toasts::ToastAction::CreatePr))
                     } else {
@@ -1131,12 +1256,18 @@ impl App {
             ) {
                 self.jobs
                     .detect_azure_repo(repo.clone(), self.settings.azure_custom_hosts.clone());
+                self.jobs
+                    .detect_github_repo(repo.clone(), self.settings.github_custom_hosts.clone());
             } else if matches!(
                 op,
                 Op::Fetch | Op::Push | Op::ForcePush | Op::Publish { .. }
-            ) && self.view.azure_repo.is_some()
-            {
-                self.refresh_azure();
+            ) {
+                if self.view.azure_repo.is_some() {
+                    self.refresh_azure();
+                }
+                if self.view.github_repo.is_some() {
+                    self.refresh_github();
+                }
             }
             self.refresh_overlay();
             // Take the user straight to the resolution.
@@ -1600,6 +1731,7 @@ impl App {
                     Page::Submodules => self.submodules_ui(ui),
                     Page::Files => self.files_ui(ui),
                     Page::Azure => self.azure_ui(ui),
+                    Page::GitHub => self.github_ui(ui),
                     Page::Graph => {
                         if let Some(error) = &self.view.log_error {
                             widgets::empty_state(ui, "Could not read the history", error);
@@ -1842,10 +1974,12 @@ impl eframe::App for App {
                     }
                 }
                 crate::ui::toasts::ToastAction::CreatePr => {
-                    if let (Some(repo), Some((_, az))) =
-                        (self.selected().cloned(), self.view.azure_repo.clone())
-                    {
-                        self.open_create_pr_dialog(&repo, &az);
+                    if let Some(repo) = self.selected().cloned() {
+                        if let Some((_, az)) = self.view.azure_repo.clone() {
+                            self.open_create_pr_dialog(&repo, &az);
+                        } else if let Some((_, gh)) = self.view.github_repo.clone() {
+                            self.open_create_github_pr_dialog(&repo, &gh);
+                        }
                     }
                 }
                 crate::ui::toasts::ToastAction::CopyText { text, .. } => {

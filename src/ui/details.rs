@@ -1,6 +1,7 @@
 //! Bottom panel with the selected commit: message, metadata and changed files.
 use crate::app::App;
 use crate::azure::{self, FileVersion};
+use crate::github::{self, FileVersion as GhFileVersion};
 use crate::model::{ChangeKind, CommitSignature, FileChange, SignatureKind};
 use crate::theme::Palette;
 use crate::ui::fonts::semibold;
@@ -32,6 +33,8 @@ impl App {
         let mut revert = false;
         let mut open_az_url: Option<String> = None;
         let az_repo = self.view.azure_repo.as_ref().map(|(_, a)| a.clone());
+        let mut open_gh_url: Option<String> = None;
+        let gh_repo = self.view.github_repo.as_ref().map(|(_, g)| g.clone());
 
         let avail_w = ui.available_width();
         let height = ui.available_height();
@@ -255,6 +258,16 @@ impl App {
                                                         ));
                                                         ui.close();
                                                     }
+                                                    if let Some(gh) = &gh_repo
+                                                        && ui.button("Open on GitHub ↗").clicked()
+                                                    {
+                                                        open_gh_url = Some(gh.file_url(
+                                                            &file.path,
+                                                            GhFileVersion::Commit(&details.hash),
+                                                            None,
+                                                        ));
+                                                        ui.close();
+                                                    }
                                                 });
                                             }
                                         }
@@ -399,6 +412,18 @@ impl App {
                                     ui.ctx().copy_text(az.commit_url(&details.hash));
                                 }
                             }
+                            if let Some(gh) = &gh_repo {
+                                if ui
+                                    .small_button("GitHub ↗")
+                                    .on_hover_text("Open commit on GitHub")
+                                    .clicked()
+                                {
+                                    open_gh_url = Some(gh.commit_url(&details.hash));
+                                }
+                                if ui.small_button("Copy GH link").clicked() {
+                                    ui.ctx().copy_text(gh.commit_url(&details.hash));
+                                }
+                            }
                         });
                         if let Some(az) = &az_repo {
                             let wi_ids = azure::extract_work_item_ids(message);
@@ -426,6 +451,38 @@ impl App {
                                         }
                                         if btn.clicked() {
                                             open_az_url = Some(az.work_item_url(id));
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        if let Some(gh) = &gh_repo {
+                            let issue_ids = github::extract_issue_ids(message);
+                            if !issue_ids.is_empty() {
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(
+                                        RichText::new("GitHub:").small().color(p.text_dim),
+                                    );
+                                    for id in issue_ids {
+                                        let label = if let Some(issue) =
+                                            self.view.github_issue_cache.get(&id)
+                                        {
+                                            format!("#{id} · {} ↗", issue.title)
+                                        } else {
+                                            format!("#{id} ↗")
+                                        };
+                                        let mut btn =
+                                            ui.small_button(RichText::new(label).color(p.accent));
+                                        if let Some(issue) = self.view.github_issue_cache.get(&id) {
+                                            let kind = if issue.is_pull_request { "PR" } else { "Issue" };
+                                            btn = btn.on_hover_text(format!(
+                                                "[{kind} · {}] {}",
+                                                issue.state, issue.title
+                                            ));
+                                        }
+                                        if btn.clicked() {
+                                            open_gh_url = Some(gh.issue_url(id));
                                         }
                                     }
                                 });
@@ -501,6 +558,9 @@ impl App {
         }
         if let Some(url) = open_az_url {
             self.open_azure_url(&url);
+        }
+        if let Some(url) = open_gh_url {
+            self.open_github_url(&url);
         }
     }
 }

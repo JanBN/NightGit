@@ -2546,6 +2546,11 @@ impl App {
             azure_filter: String::new(),
             azure_loading: false,
             azure_repos: None,
+            github_host: "github.com".into(),
+            github_owner: String::new(),
+            github_filter: String::new(),
+            github_loading: false,
+            github_repos: None,
         });
     }
 }

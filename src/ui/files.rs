@@ -133,71 +133,370 @@ fn expand_parents(expanded: &mut HashSet<String>, path: &str) {
     }
 }
 
-/// Score a path against a query (higher = better). Returns `None` if no match.
-fn match_score(path: &str, query: &str) -> Option<i32> {
-    if query.is_empty() {
-        return Some(0);
-    }
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return Some(0);
-    }
-    let (_, name) = widgets::split_path(path);
-    let name_l = name.to_lowercase();
-    let path_l = path.to_lowercase();
-
-    if name_l == q {
-        return Some(10_000);
-    }
-    if name_l.starts_with(&q) {
-        return Some(8_000 - name_l.len() as i32);
-    }
-    if let Some(pos) = name_l.find(&q) {
-        return Some(6_000 - pos as i32 * 10 - name_l.len() as i32);
-    }
-    if let Some(s) = fuzzy_subsequence(&name_l, &q) {
-        return Some(4_000 + s);
-    }
-    if let Some(pos) = path_l.find(&q) {
-        return Some(2_000 - pos as i32 * 2 - path_l.len() as i32);
-    }
-    if let Some(s) = fuzzy_subsequence(&path_l, &q) {
-        return Some(500 + s);
-    }
-    None
+/// Result of matching a file path against a Quick Open query.
+struct FileMatch {
+    score: i32,
+    name_highlights: Vec<bool>,
+    dir_highlights: Vec<bool>,
 }
 
-fn fuzzy_subsequence(haystack: &str, needle: &str) -> Option<i32> {
-    let mut n_chars = needle.chars().peekable();
+fn filename_bonus(name_l: &str, term_l: &str) -> i32 {
+    if name_l == term_l {
+        10_000
+    } else if name_l.starts_with(term_l) {
+        4_000
+    } else if name_l.contains(term_l) {
+        1_500
+    } else {
+        0
+    }
+}
+fn match_score(path: &str, query: &str) -> Option<i32> {
+    match_file(path, query).map(|m| m.score)
+}
+
+/// Match a path against a VS Code-style space-separated fuzzy query.
+///
+/// Each whitespace-separated term must match either the filename or the full
+/// path (with `\` normalized to `/`). Terms matching in the filename rank
+/// significantly higher than path-only matches.
+fn match_file(path: &str, query: &str) -> Option<FileMatch> {
+    let (dir, name) = widgets::split_path(path);
+    let dir_char_len = dir.chars().count();
+    let name_char_len = name.chars().count();
+    let mut dir_highlights = vec![false; dir_char_len];
+    let mut name_highlights = vec![false; name_char_len];
+
+    let terms: Vec<&str> = query.split_whitespace().collect();
+    if terms.is_empty() {
+        return Some(FileMatch {
+            score: 0,
+            name_highlights,
+            dir_highlights,
+        });
+    }
+
+    let name_l = name.to_lowercase();
+    let mut total_score = 0i32;
+
+    for term in terms {
+        let term_norm = term.replace('\\', "/");
+        let term_l = term_norm.to_lowercase();
+        let is_path_term = term_norm.contains('/');
+
+        if !is_path_term {
+            let name_match = fuzzy_match_dp(name, &term_norm);
+            let path_match = fuzzy_match_dp(path, &term_norm);
+
+            match (name_match, path_match) {
+                (Some((n_dp, n_idx)), Some((p_dp, p_idx))) => {
+                    let bonus = filename_bonus(&name_l, &term_l);
+                    // Prefer filename matches unless the full path has a noticeably
+                    // stronger (e.g. contiguous word-boundary) match in the directory.
+                    if bonus > 0 || n_dp + 20 >= p_dp {
+                        total_score += 5_000 + bonus + n_dp;
+                        for idx in n_idx {
+                            if let Some(slot) = name_highlights.get_mut(idx) {
+                                *slot = true;
+                            }
+                        }
+                    } else {
+                        total_score += 500 + p_dp;
+                        mark_path_highlights(
+                            &p_idx,
+                            dir_char_len,
+                            &mut dir_highlights,
+                            &mut name_highlights,
+                        );
+                    }
+                    continue;
+                }
+                (Some((n_dp, n_idx)), None) => {
+                    let bonus = filename_bonus(&name_l, &term_l);
+                    total_score += 5_000 + bonus + n_dp;
+                    for idx in n_idx {
+                        if let Some(slot) = name_highlights.get_mut(idx) {
+                            *slot = true;
+                        }
+                    }
+                    continue;
+                }
+                (None, Some((p_dp, p_idx))) => {
+                    total_score += 500 + p_dp;
+                    mark_path_highlights(
+                        &p_idx,
+                        dir_char_len,
+                        &mut dir_highlights,
+                        &mut name_highlights,
+                    );
+                    continue;
+                }
+                (None, None) => return None,
+            }
+        }
+
+        let (dp_score, indices) = fuzzy_match_dp(path, &term_norm)?;
+        total_score += 1_000 + dp_score;
+        mark_path_highlights(
+            &indices,
+            dir_char_len,
+            &mut dir_highlights,
+            &mut name_highlights,
+        );
+    }
+
+    total_score -= (name_char_len as i32) * 2 + (path.chars().count() as i32);
+    Some(FileMatch {
+        score: total_score,
+        name_highlights,
+        dir_highlights,
+    })
+}
+
+fn is_subsequence(haystack_lower: &[char], needle_lower: &[char]) -> bool {
+    let mut ni = 0;
+    for &hc in haystack_lower {
+        if hc == needle_lower[ni] {
+            ni += 1;
+            if ni == needle_lower.len() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn normalize_lower_char(c: char) -> char {
+    if c == '\\' {
+        '/'
+    } else {
+        c.to_lowercase().next().unwrap_or(c)
+    }
+}
+
+/// Optimal subsequence matcher using dynamic programming (VS Code-style scoring).
+///
+/// Prefers consecutive matches, word/CamelCase/path-separator boundaries, and
+/// exact case matches, returning the highest-scoring alignment's char indices.
+fn fuzzy_match_dp(haystack: &str, needle: &str) -> Option<(i32, Vec<usize>)> {
+    let h_orig: Vec<char> = haystack.chars().collect();
+    let n_orig: Vec<char> = needle.chars().collect();
+    if n_orig.is_empty() {
+        return Some((0, Vec::new()));
+    }
+    if n_orig.len() > h_orig.len() {
+        return None;
+    }
+
+    let h_low: Vec<char> = h_orig.iter().map(|&c| normalize_lower_char(c)).collect();
+    let n_low: Vec<char> = n_orig.iter().map(|&c| normalize_lower_char(c)).collect();
+    if !is_subsequence(&h_low, &n_low) {
+        return None;
+    }
+
+    let h = h_low.len();
+    let n = n_low.len();
+    if h > 512 || n > 64 {
+        return fuzzy_match_greedy(&h_orig, &h_low, &n_low);
+    }
+
+    let mut boundary = vec![0i32; h];
+    for j in 0..h {
+        boundary[j] = if j == 0 {
+            8
+        } else {
+            let prev = h_orig[j - 1];
+            let curr = h_orig[j];
+            if prev == '/' || prev == '\\' {
+                8
+            } else if matches!(prev, '_' | '-' | '.' | ' ') {
+                6
+            } else if prev.is_lowercase() && curr.is_uppercase() {
+                6
+            } else if prev.is_alphabetic() && curr.is_ascii_digit() {
+                4
+            } else {
+                0
+            }
+        };
+    }
+
+    const BASE: i32 = 10;
+    const CONSECUTIVE_BONUS: i32 = 14;
+    const EXACT_CASE_BONUS: i32 = 1;
+    const NEG_INF: i32 = i32::MIN / 4;
+
+    let mut parents = vec![-1isize; n * h];
+    let mut prev_match = vec![NEG_INF; h];
+    for j in 0..h {
+        if h_low[j] == n_low[0] {
+            let case_b = if h_orig[j] == n_orig[0] { EXACT_CASE_BONUS } else { 0 };
+            prev_match[j] = BASE + boundary[j] + case_b - (j as i32) / 8;
+        }
+    }
+
+    let mut prev_best = vec![NEG_INF; h];
+    let mut prev_best_idx = vec![-1isize; h];
+    prev_best[0] = prev_match[0];
+    prev_best_idx[0] = if prev_match[0] > NEG_INF { 0 } else { -1 };
+    for j in 1..h {
+        if prev_match[j] > prev_best[j - 1] {
+            prev_best[j] = prev_match[j];
+            prev_best_idx[j] = j as isize;
+        } else {
+            prev_best[j] = prev_best[j - 1];
+            prev_best_idx[j] = prev_best_idx[j - 1];
+        }
+    }
+
+    for i in 1..n {
+        let mut curr_match = vec![NEG_INF; h];
+        for j in i..h {
+            if h_low[j] == n_low[i] {
+                let case_b = if h_orig[j] == n_orig[i] { EXACT_CASE_BONUS } else { 0 };
+                let mut best_s = NEG_INF;
+                let mut best_p = -1isize;
+
+                if prev_match[j - 1] > NEG_INF {
+                    let s = prev_match[j - 1] + BASE + CONSECUTIVE_BONUS + case_b;
+                    if s > best_s {
+                        best_s = s;
+                        best_p = (j - 1) as isize;
+                    }
+                }
+                if j >= 2 && prev_best[j - 2] > NEG_INF {
+                    let s = prev_best[j - 2] + BASE + boundary[j] + case_b;
+                    if s > best_s {
+                        best_s = s;
+                        best_p = prev_best_idx[j - 2];
+                    }
+                }
+
+                curr_match[j] = best_s;
+                parents[i * h + j] = best_p;
+            }
+        }
+
+        prev_best[0] = curr_match[0];
+        prev_best_idx[0] = if curr_match[0] > NEG_INF { 0 } else { -1 };
+        for j in 1..h {
+            if curr_match[j] > prev_best[j - 1] {
+                prev_best[j] = curr_match[j];
+                prev_best_idx[j] = j as isize;
+            } else {
+                prev_best[j] = prev_best[j - 1];
+                prev_best_idx[j] = prev_best_idx[j - 1];
+            }
+        }
+        prev_match = curr_match;
+    }
+
+    let final_score = prev_best[h - 1];
+    if final_score <= NEG_INF {
+        return None;
+    }
+
+    let mut indices = vec![0usize; n];
+    let mut cur = prev_best_idx[h - 1];
+    for i in (0..n).rev() {
+        let j = cur as usize;
+        indices[i] = j;
+        cur = parents[i * h + j];
+    }
+
+    Some((final_score, indices))
+}
+
+fn mark_path_highlights(
+    indices: &[usize],
+    dir_char_len: usize,
+    dir_highlights: &mut [bool],
+    name_highlights: &mut [bool],
+) {
+    for &idx in indices {
+        if idx < dir_char_len {
+            dir_highlights[idx] = true;
+        } else if dir_char_len == 0 {
+            if let Some(slot) = name_highlights.get_mut(idx) {
+                *slot = true;
+            }
+        } else if idx > dir_char_len {
+            // Skip the '/' separator at `dir_char_len`.
+            if let Some(slot) = name_highlights.get_mut(idx - dir_char_len - 1) {
+                *slot = true;
+            }
+        }
+    }
+}
+
+fn fuzzy_match_greedy(
+    h_orig: &[char],
+    h_low: &[char],
+    n_low: &[char],
+) -> Option<(i32, Vec<usize>)> {
+    let mut indices = Vec::with_capacity(n_low.len());
+    let mut ni = 0;
     let mut score = 0i32;
     let mut prev_matched = false;
     let mut prev_sep = true;
-
-    for h in haystack.chars() {
-        let Some(&target) = n_chars.peek() else {
-            break;
-        };
-        if h == target {
-            score += 10;
-            if prev_matched {
-                score += 15;
-            }
-            if prev_sep {
-                score += 20;
-            }
+    for (j, &hc) in h_low.iter().enumerate() {
+        if ni < n_low.len() && hc == n_low[ni] {
+            score += 10 + if prev_matched { 14 } else { 0 } + if prev_sep { 8 } else { 0 };
+            indices.push(j);
             prev_matched = true;
-            n_chars.next();
+            ni += 1;
         } else {
             prev_matched = false;
         }
-        prev_sep = h == '/' || h == '_' || h == '-' || h == '.';
+        prev_sep = matches!(h_orig[j], '/' | '\\' | '_' | '-' | '.');
     }
-
-    if n_chars.peek().is_none() {
-        Some(score - haystack.len() as i32)
+    if ni == n_low.len() {
+        Some((score - h_low.len() as i32, indices))
     } else {
         None
     }
+}
+
+fn build_highlight_parts<'a>(
+    text: &'a str,
+    highlights: &[bool],
+    normal_font: &FontId,
+    normal_color: Color32,
+    highlight_font: &FontId,
+    highlight_color: Color32,
+) -> Vec<(&'a str, FontId, Color32)> {
+    let mut parts = Vec::new();
+    let mut run_start = 0usize;
+    let mut run_hl = false;
+    let mut has_run = false;
+
+    for (ci, (byte_idx, _)) in text.char_indices().enumerate() {
+        let hl = highlights.get(ci).copied().unwrap_or(false);
+        if !has_run {
+            run_start = byte_idx;
+            run_hl = hl;
+            has_run = true;
+        } else if hl != run_hl {
+            let (font, color) = if run_hl {
+                (highlight_font.clone(), highlight_color)
+            } else {
+                (normal_font.clone(), normal_color)
+            };
+            parts.push((&text[run_start..byte_idx], font, color));
+            run_start = byte_idx;
+            run_hl = hl;
+        }
+    }
+
+    if has_run && run_start < text.len() {
+        let (font, color) = if run_hl {
+            (highlight_font.clone(), highlight_color)
+        } else {
+            (normal_font.clone(), normal_color)
+        };
+        parts.push((&text[run_start..], font, color));
+    }
+    parts
 }
 
 fn status_map_for<'a>(
@@ -277,14 +576,21 @@ impl App {
             .unwrap_or_default();
         let loading = self.view.repo_files.loading || self.view.repo_files.data.is_none();
 
-        let mut scored: Vec<(i32, &str)> = files
+        let was_just_opened = palette.focus;
+        let mut scored: Vec<(FileMatch, &str)> = files
             .iter()
-            .filter_map(|path| match_score(path, &palette.query).map(|s| (s, path.as_str())))
+            .filter_map(|path| match_file(path, &palette.query).map(|m| (m, path.as_str())))
             .collect();
         if !palette.query.trim().is_empty() {
             scored.sort_by(|a, b| {
-                Reverse(a.0)
-                    .cmp(&Reverse(b.0))
+                Reverse(a.0.score)
+                    .cmp(&Reverse(b.0.score))
+                    .then_with(|| {
+                        widgets::split_path(a.1)
+                            .1
+                            .len()
+                            .cmp(&widgets::split_path(b.1).1.len())
+                    })
                     .then_with(|| a.1.len().cmp(&b.1.len()))
                     .then_with(|| a.1.cmp(b.1))
             });
@@ -314,7 +620,7 @@ impl App {
 
         let statuses = status_map_for(&self.repos, self.selected());
 
-        egui::Window::new("quick_open_file")
+        let win_resp = egui::Window::new("quick_open_file")
             .title_bar(false)
             .resizable(false)
             .collapsible(false)
@@ -331,7 +637,7 @@ impl App {
                 let edit = ui.add(
                     egui::TextEdit::singleline(&mut palette.query)
                         .id(Id::unique("quick_open_file_input"))
-                        .hint_text("Search files in repository by name or path…")
+                        .hint_text("Search files by name or path (space-separated)…")
                         .desired_width(f32::INFINITY)
                         .margin(egui::Margin::symmetric(10, 8)),
                 );
@@ -361,7 +667,12 @@ impl App {
                     .auto_shrink([false, false])
                     .max_height(320.0)
                     .show(ui, |ui| {
-                        for (idx, (_, path)) in scored.iter().enumerate() {
+                        let name_font = FontId::proportional(13.0);
+                        let name_hl_font = semibold(13.0);
+                        let dir_font = FontId::proportional(11.5);
+                        let dir_hl_font = semibold(11.5);
+
+                        for (idx, (fm, path)) in scored.iter().enumerate() {
                             let selected = idx == palette.cursor;
                             let (row_rect, resp) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), 28.0),
@@ -380,29 +691,45 @@ impl App {
 
                             let (dir, name) = widgets::split_path(path);
                             let y = row_rect.center().y;
-                            let name_galley = ui.painter().layout_no_wrap(
-                                name.to_string(),
-                                semibold(13.0),
-                                if selected { p.text } else { p.text },
-                            );
+                            let right_pad = if statuses.contains_key(*path) { 28.0 } else { 10.0 };
                             let name_x = row_rect.left() + 10.0;
+                            let max_name_w = (row_rect.right() - right_pad - name_x).max(20.0);
+
+                            let name_parts = build_highlight_parts(
+                                name,
+                                &fm.name_highlights,
+                                &name_font,
+                                p.text,
+                                &name_hl_font,
+                                p.accent,
+                            );
+                            let name_galley = ui
+                                .painter()
+                                .layout_job(widgets::elided(max_name_w, &name_parts));
                             let name_w = name_galley.size().x;
                             ui.painter().galley(
                                 pos2(name_x, y - name_galley.size().y * 0.5),
                                 name_galley,
-                                Color32::TRANSPARENT,
+                                Color32::PLACEHOLDER,
                             );
 
-                            let right_pad = if statuses.contains_key(*path) { 28.0 } else { 10.0 };
                             if !dir.is_empty() {
                                 let dir_x = name_x + name_w + 10.0;
                                 let max_dir_w = (row_rect.right() - right_pad - dir_x).max(0.0);
                                 if max_dir_w > 20.0 {
+                                    let dir_parts = build_highlight_parts(
+                                        dir,
+                                        &fm.dir_highlights,
+                                        &dir_font,
+                                        p.text_dim,
+                                        &dir_hl_font,
+                                        p.accent,
+                                    );
                                     widgets::text_line(
                                         ui.painter(),
                                         pos2(dir_x, y),
                                         max_dir_w,
-                                        &[(dir, FontId::proportional(11.5), p.text_dim)],
+                                        &dir_parts,
                                     );
                                 }
                             }
@@ -439,6 +766,20 @@ impl App {
                         }
                     });
             });
+
+        if !was_just_opened
+            && !close
+            && ctx.input(|i| i.pointer.any_pressed())
+            && ctx
+                .input(|i| i.pointer.interact_pos())
+                .is_some_and(|pos| {
+                    win_resp
+                        .as_ref()
+                        .is_some_and(|wr| !wr.response.rect.contains(pos))
+                })
+        {
+            close = true;
+        }
 
         if !close {
             self.file_palette = Some(palette);
@@ -959,6 +1300,33 @@ mod tests {
         assert!(prefix > fuzzy);
         assert!(fuzzy > path_only);
         assert!(match_score("src/app.rs", "zzzz").is_none());
+    }
+
+    #[test]
+    fn match_file_supports_vscode_spaces_and_highlights() {
+        let path = "Application/LiveDataProcessorService/LiveDataProcessorService.csproj";
+        let m = match_file(path, "live Data pro ser").unwrap();
+        let (_, name) = widgets::split_path(path);
+        let highlighted: String = name
+            .chars()
+            .enumerate()
+            .filter_map(|(i, c)| m.name_highlights.get(i).copied().unwrap_or(false).then_some(c))
+            .collect();
+        // DP must pick "Ser" in Service rather than greedy 's' in Processor.
+        assert_eq!(highlighted, "LiveDataProSer");
+        assert!(m.dir_highlights.iter().all(|&b| !b));
+
+        // Terms can match in any order and across directory + filename.
+        let m2 = match_file(path, "app ser").unwrap();
+        let (dir, _) = widgets::split_path(path);
+        let dir_hl: String = dir
+            .chars()
+            .enumerate()
+            .filter_map(|(i, c)| m2.dir_highlights.get(i).copied().unwrap_or(false).then_some(c))
+            .collect();
+        assert_eq!(dir_hl, "App");
+        assert!(match_file(path, "live missing").is_none());
+        assert!(match_file("src/ui/files.rs", "ui\\files").is_some());
     }
 
     #[test]

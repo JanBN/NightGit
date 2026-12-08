@@ -109,6 +109,7 @@ pub struct GraphView {
     matches: Vec<bool>,
     /// Commit indices of the matches, ascending.
     pub has_azure: bool,
+    pub has_github: bool,
     found: Vec<usize>,
     /// Position in `found` of the current match.
     current: usize,
@@ -673,7 +674,7 @@ impl GraphView {
             };
             match &target.badge {
                 Some(r) if has_menu(r) => ref_menu(ui, r, &mut action),
-                _ => commit_menu(ui, commit, commit.hash == self.head, self.has_azure, &mut action),
+                _ => commit_menu(ui, commit, commit.hash == self.head, self.has_azure, self.has_github, &mut action),
             }
         });
         action
@@ -961,7 +962,7 @@ fn ref_menu(ui: &mut Ui, r: &GitRef, out: &mut Option<GraphAction>) {
     copy_item(ui, "Copy name", &r.name);
 }
 
-fn commit_menu(ui: &mut Ui, c: &Commit, is_head: bool, has_azure: bool, out: &mut Option<GraphAction>) {
+fn commit_menu(ui: &mut Ui, c: &Commit, is_head: bool, has_azure: bool, has_github: bool, out: &mut Option<GraphAction>) {
     use GraphAction as A;
     let hash = || c.hash.clone();
     item(ui, out, "Create tag…", A::CreateTag(hash()));
@@ -998,6 +999,11 @@ fn commit_menu(ui: &mut Ui, c: &Commit, is_head: bool, has_azure: bool, out: &mu
         ui.separator();
         item(ui, out, "Open commit in Azure DevOps ↗", A::OpenCommitOnAzure(hash()));
         item(ui, out, "Copy Azure DevOps link", A::CopyAzureCommitLink(hash()));
+    }
+    if has_github {
+        ui.separator();
+        item(ui, out, "Open commit on GitHub ↗", A::OpenCommitOnGitHub(hash()));
+        item(ui, out, "Copy GitHub link", A::CopyGitHubCommitLink(hash()));
     }
 }
 

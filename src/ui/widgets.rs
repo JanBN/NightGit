@@ -6,6 +6,7 @@ use egui::{
     Color32, CursorIcon, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
     Ui, pos2, vec2,
 };
+use std::borrow::Cow;
 
 #[derive(Clone, Copy)]
 pub enum Icon {
@@ -516,4 +517,116 @@ pub fn page_header(ui: &mut Ui, title: &str, loading: bool, add: impl FnOnce(&mu
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
     });
     ui.add_space(4.0);
+}
+
+/// One selectable entry in [`searchable_picker`].
+pub struct PickerItem<'a> {
+    /// Stored value when selected (`None` represents an unset / "All…" option).
+    pub value: Option<&'a str>,
+    /// Display label in the dropdown list (also matched by the search query).
+    pub label: Cow<'a, str>,
+}
+
+/// Searchable dropdown picker with a filter input, Enter-to-select-first, and
+/// virtualized scrolling. Transient filter text is stored in egui temp memory.
+/// Returns `true` if `selected` changed.
+pub fn searchable_picker(
+    ui: &mut Ui,
+    salt: &str,
+    width: f32,
+    selected: &mut Option<String>,
+    placeholder: &str,
+    hint: &str,
+    items: &[PickerItem<'_>],
+) -> bool {
+    let p = Palette::of(ui);
+    let mut changed = false;
+    let current = selected.as_deref().filter(|s| !s.is_empty());
+    let display = match current {
+        Some(v) => format!("{v}  ▾"),
+        None => format!("{placeholder}  ▾"),
+    };
+    let btn = ui
+        .add(
+            egui::Button::new(elided((width - 20.0).max(40.0), &[(&display, FontId::proportional(13.0), p.text)]))
+                .min_size(vec2(width, 26.0)),
+        )
+        .on_hover_text(current.unwrap_or(placeholder));
+    let just_opened = btn.clicked();
+    let query_id = egui::Id::unique((salt, "picker-query"));
+    if just_opened {
+        ui.ctx().data_mut(|d| d.insert_temp(query_id, String::new()));
+    }
+
+    egui::Popup::menu(&btn)
+        .id(egui::Id::unique(salt))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(width.max(320.0));
+            let mut query = ui.ctx().data_mut(|d| d.get_temp::<String>(query_id).unwrap_or_default());
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut query)
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::Margin::symmetric(8, 5)),
+            );
+            if just_opened {
+                edit.request_focus();
+            }
+
+            let needle = query.trim().to_lowercase();
+            let matches: Vec<&PickerItem<'_>> = items
+                .iter()
+                .filter(|item| needle.is_empty() || item.label.to_lowercase().contains(&needle))
+                .collect();
+
+            let enter = edit.has_focus()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            if enter && let Some(first) = matches.first() {
+                *selected = first.value.map(str::to_owned);
+                changed = true;
+                ui.close();
+            }
+
+            ui.ctx().data_mut(|d| d.insert_temp(query_id, query));
+
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical()
+                .id_salt((salt, "scroll"))
+                .max_height(320.0)
+                .auto_shrink([false, false])
+                .show_rows(ui, 24.0, matches.len(), |ui, range| {
+                    for item in &matches[range] {
+                        let is_selected = selected.as_deref() == item.value;
+                        if ui.selectable_label(is_selected, item.label.as_ref()).clicked() {
+                            *selected = item.value.map(str::to_owned);
+                            changed = true;
+                            ui.close();
+                        }
+                    }
+                });
+            if matches.is_empty() {
+                ui.weak("No matching branches");
+            }
+        });
+    changed
+}
+
+/// Convenience wrapper around [`searchable_picker`] for non-optional `String` values.
+pub fn searchable_ref_picker(
+    ui: &mut Ui,
+    salt: &str,
+    width: f32,
+    value: &mut String,
+    placeholder: &str,
+    hint: &str,
+    items: &[PickerItem<'_>],
+) -> bool {
+    let mut opt = (!value.is_empty()).then(|| value.clone());
+    if searchable_picker(ui, salt, width, &mut opt, placeholder, hint, items) {
+        *value = opt.unwrap_or_default();
+        true
+    } else {
+        false
+    }
 }

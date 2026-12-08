@@ -5,6 +5,7 @@ use super::diffdoc::{self, Cell, LineId, Row};
 use super::highlight::{self, Spans};
 use super::{BlameView, ConflictEditor, Feature, FeatureEvent, HistoryView, code};
 use crate::azure::{self, AzureRepo, FileVersion};
+use crate::github::{FileVersion as GhFileVersion, GitHubRepo};
 use crate::git::{self, DiffSource, FilePatch, HunkSelection, LineKind, PatchAction, RemoteRef, WebRemote};
 use crate::model::{ChangeKind, FileChange};
 use crate::theme::Palette;
@@ -68,6 +69,7 @@ struct ImageTextures {
 #[derive(Clone)]
 enum RemoteKind {
     Azure(AzureRepo),
+    GitHub(GitHubRepo),
     Web(WebRemote),
 }
 
@@ -93,6 +95,13 @@ impl RemoteTarget {
                     RemoteVersion::Commit(c) => FileVersion::Commit(c),
                 };
                 az.file_url(path, ver, line)
+            }
+            RemoteKind::GitHub(gh) => {
+                let ver = match &self.version {
+                    RemoteVersion::Branch(b) => GhFileVersion::Branch(b),
+                    RemoteVersion::Commit(c) => GhFileVersion::Commit(c),
+                };
+                gh.file_url(path, ver, line)
             }
             RemoteKind::Web(web) => {
                 let ver = match &self.version {
@@ -201,9 +210,10 @@ pub(super) fn load(
     force: bool,
     ignore_ws: bool,
     custom_hosts: &[String],
+    github_custom_hosts: &[String],
 ) -> git::GitResult<Loaded> {
     let mut doc = Loaded::empty();
-    doc.remote = resolve_remote(repo, change, mode, custom_hosts);
+    doc.remote = resolve_remote(repo, change, mode, custom_hosts, github_custom_hosts);
     let source = match mode {
         Mode::Working { staged: true } => DiffSource::Staged,
         Mode::Working { staged: false } => DiffSource::WorkTree,
@@ -427,7 +437,11 @@ impl DiffTool {
             .ctx
             .data(|d| d.get_temp(egui::Id::unique("azure-custom-hosts")))
             .unwrap_or_default();
-        self.load.start(&self.ctx, move || load(&repo, &change, &mode, force, ignore_ws, &custom_hosts));
+        let github_custom_hosts: Vec<String> = self
+            .ctx
+            .data(|d| d.get_temp(egui::Id::unique("github-custom-hosts")))
+            .unwrap_or_default();
+        self.load.start(&self.ctx, move || load(&repo, &change, &mode, force, ignore_ws, &custom_hosts, &github_custom_hosts));
     }
 
     fn rebuild(&mut self) {
@@ -1677,6 +1691,7 @@ fn resolve_remote(
     change: &FileChange,
     mode: &Mode,
     custom_hosts: &[String],
+    github_custom_hosts: &[String],
 ) -> Option<RemoteTarget> {
     if matches!(mode, Mode::Working { .. }) && change.kind == ChangeKind::Untracked {
         return None;
@@ -1727,6 +1742,9 @@ fn resolve_remote(
     let parse_remote = |url: &str| -> Option<(&'static str, RemoteKind)> {
         if let Some(az) = AzureRepo::parse_with_custom_hosts(url, custom_hosts) {
             return Some(("Azure DevOps", RemoteKind::Azure(az)));
+        }
+        if let Some(gh) = GitHubRepo::parse_with_custom_hosts(url, github_custom_hosts) {
+            return Some(("GitHub", RemoteKind::GitHub(gh)));
         }
         if let Some(web) = WebRemote::parse(url) {
             return Some((web.label(), RemoteKind::Web(web)));

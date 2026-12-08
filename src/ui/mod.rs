@@ -13,6 +13,7 @@ pub mod details;
 pub mod dialogs;
 pub mod files;
 pub mod fonts;
+pub mod github_page;
 pub mod jobs;
 pub mod nav;
 pub mod palette;

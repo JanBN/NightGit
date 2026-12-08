@@ -110,6 +110,58 @@ impl App {
                     ui.add_space(4.0);
                 }
 
+                if let Some((_, gh)) = self.view.github_repo.clone() {
+                    let mut gh_url: Option<String> = None;
+                    let mut gh_create_pr = false;
+                    let mut gh_refresh = false;
+                    ui.menu_button(
+                        RichText::new("GitHub ▾").font(FontId::proportional(11.5)).color(p.accent),
+                        |ui| {
+                            ui.set_min_width(210.0);
+                            if ui.button("Open Repository on GitHub ↗").clicked() {
+                                gh_url = Some(gh.repo_url());
+                                ui.close();
+                            }
+                            if ui.button("Open Pull Requests ↗").clicked() {
+                                gh_url = Some(gh.pull_requests_url());
+                                ui.close();
+                            }
+                            if ui.button("Create Pull Request…").clicked() {
+                                gh_create_pr = true;
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Open Actions ↗").clicked() {
+                                gh_url = Some(gh.actions_url());
+                                ui.close();
+                            }
+                            if ui.button("Open Issues ↗").clicked() {
+                                gh_url = Some(gh.issues_url());
+                                ui.close();
+                            }
+                            if ui.button("Open Releases ↗").clicked() {
+                                gh_url = Some(gh.releases_url());
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Refresh GitHub Status").clicked() {
+                                gh_refresh = true;
+                                ui.close();
+                            }
+                        },
+                    );
+                    if let Some(url) = gh_url {
+                        self.open_github_url(&url);
+                    }
+                    if gh_create_pr {
+                        self.open_create_github_pr_dialog(&repo, &gh);
+                    }
+                    if gh_refresh {
+                        self.refresh_github();
+                    }
+                    ui.add_space(4.0);
+                }
+
                 let mut open = None;
                 let (shown, more) = split_tools(&self.tools, (ui.available_width() - 260.0).min(240.0));
                 if !more.is_empty() {
@@ -199,31 +251,34 @@ impl App {
                     .collect();
                 branches.sort_by_key(|(_, _, fav)| !*fav);
                 let options = &mut self.view.log_options;
-
-                egui::ComboBox::from_id_salt("branch-filter")
-                    .width(combo_width)
-                    .height(420.0)
-                    .truncate()
-                    .selected_text(options.branch.as_deref().unwrap_or("All branches"))
-                    .show_ui(ui, |ui| {
-                        reload |= ui
-                            .selectable_value(&mut options.branch, None, "All branches")
-                            .changed();
-                        for (name, is_current, fav) in branches {
-                            let value = Some(name.clone());
-                            let mut label = if is_current {
-                                format!("{name}  (current)")
-                            } else {
-                                name
-                            };
-                            if fav {
-                                label = format!("★ {label}");
-                            }
-                            reload |= ui
-                                .selectable_value(&mut options.branch, value, label)
-                                .changed();
-                        }
+                let mut branch_items = Vec::with_capacity(branches.len() + 1);
+                branch_items.push(widgets::PickerItem {
+                    value: None,
+                    label: "All branches".into(),
+                });
+                for (name, is_current, fav) in &branches {
+                    let mut label = if *is_current {
+                        format!("{name}  (current)")
+                    } else {
+                        name.clone()
+                    };
+                    if *fav {
+                        label = format!("★ {label}");
+                    }
+                    branch_items.push(widgets::PickerItem {
+                        value: Some(name.as_str()),
+                        label: label.into(),
                     });
+                }
+                reload |= widgets::searchable_picker(
+                    ui,
+                    "branch-filter",
+                    combo_width,
+                    &mut options.branch,
+                    "All branches",
+                    "Type to filter branches…",
+                    &branch_items,
+                );
 
                 let authors = &self.view.authors;
                 egui::ComboBox::from_id_salt("author-filter")

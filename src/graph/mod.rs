@@ -40,4 +40,8 @@ pub enum GraphAction {
     OpenCommitOnAzure(String),
     /// Copy Azure DevOps commit URL to clipboard.
     CopyAzureCommitLink(String),
+    /// Open commit on GitHub in the default browser.
+    OpenCommitOnGitHub(String),
+    /// Copy GitHub commit URL to clipboard.
+    CopyGitHubCommitLink(String),
 }

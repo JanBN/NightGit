@@ -3,6 +3,13 @@ use crate::azure::{
     self, AzureRepo,
     api::{AzureProjectRepo, CreatePrRequest, PrThread, PullRequest, RepoOverview, WorkItem},
 };
+use crate::github::{
+    self, GitHubRepo,
+    api::{
+        GhCreatePrRequest, GhIssue, GhMergeMethod, GhPrComment, GhPullRequest, GhRepoInfo,
+        GhRepoOverview, GhWorkflowRun,
+    },
+};
 use crate::git::{
     self, BranchInfo, BulkOp, BulkResult, CheckoutOutcome, Comparison, GitResult, MergeOptions,
     MergeOutcome, MergePreview, Remote, Stash, StashOptions, StashOutcome, Submodule, Worktree,
@@ -562,6 +569,11 @@ pub enum Data {
     AzurePrList(GitResult<Vec<PullRequest>>),
     AzurePrThreads { pr_id: u64, result: GitResult<Vec<PrThread>> },
     AzureWorkItems(GitResult<Vec<WorkItem>>),
+    GitHubOverview(GitResult<GhRepoOverview>),
+    GitHubPrList(GitResult<Vec<GhPullRequest>>),
+    GitHubPrComments { pr_number: u64, result: GitResult<Vec<GhPrComment>> },
+    GitHubWorkflowRuns(GitResult<Vec<GhWorkflowRun>>),
+    GitHubIssues(GitResult<Vec<GhIssue>>),
 }
 
 pub enum Msg {
@@ -604,6 +616,12 @@ pub enum Msg {
     AzurePrCreated(GitResult<PullRequest>),
     AzureOrgRepos(GitResult<Vec<AzureProjectRepo>>),
     AzureWorkItemLookup(GitResult<Vec<WorkItem>>),
+    GitHubRepoDetected { repo: PathBuf, github: Option<(String, GitHubRepo)> },
+    GitHubPrCreated(GitResult<GhPullRequest>),
+    GitHubPrMerged { pr_number: u64, result: GitResult<String> },
+    GitHubPrCommentPosted { pr_number: u64, result: GitResult<()> },
+    GitHubCloneRepos(GitResult<Vec<GhRepoInfo>>),
+    GitHubIssueLookup(GitResult<Vec<GhIssue>>),
 }
 
 /// Linked worktrees of a main working tree, read from its git folder (no process).
@@ -875,6 +893,70 @@ impl Jobs {
                 azure::api::get_work_items(&az, &auth, &ids)
             });
             reply.send(Msg::AzureWorkItemLookup(result));
+        });
+    }
+
+    pub fn detect_github_repo(&self, repo: PathBuf, custom_hosts: Vec<String>) {
+        self.on(&self.query, move || {
+            let detected = github::detect_repo(&repo, &custom_hosts);
+            Msg::GitHubRepoDetected { repo, github: detected }
+        });
+    }
+
+    pub fn create_github_pr(&self, gh: GitHubRepo, req: GhCreatePrRequest) {
+        self.spawn(move |reply| {
+            let result = guard(|| {
+                let auth = github::auth::resolve(&gh);
+                github::api::create_pull_request(&gh, &auth, &req)
+            });
+            reply.send(Msg::GitHubPrCreated(result));
+        });
+    }
+
+    pub fn merge_github_pr(&self, gh: GitHubRepo, pr_number: u64, method: GhMergeMethod) {
+        self.spawn(move |reply| {
+            let result = guard(|| {
+                let auth = github::auth::resolve(&gh);
+                github::api::merge_pull_request(&gh, &auth, pr_number, method)
+            });
+            reply.send(Msg::GitHubPrMerged { pr_number, result });
+        });
+    }
+
+    pub fn post_github_pr_comment(&self, gh: GitHubRepo, pr_number: u64, body: String) {
+        self.spawn(move |reply| {
+            let result = guard(|| {
+                let auth = github::auth::resolve(&gh);
+                github::api::post_pr_comment(&gh, &auth, pr_number, &body)
+            });
+            reply.send(Msg::GitHubPrCommentPosted { pr_number, result });
+        });
+    }
+
+    pub fn list_github_repos(&self, host: String, owner: String) {
+        self.spawn(move |reply| {
+            let result = guard(|| {
+                let h = if host.trim().is_empty() { "github.com" } else { host.trim() };
+                let auth = github::auth::resolve_for_host(h);
+                github::api::list_repos_for_clone(h, &owner, &auth)
+            });
+            reply.send(Msg::GitHubCloneRepos(result));
+        });
+    }
+
+    pub fn lookup_github_issues(&self, gh: GitHubRepo, ids: Vec<u64>) {
+        self.spawn(move |reply| {
+            let result = guard(|| {
+                let auth = github::auth::resolve(&gh);
+                let mut found = Vec::new();
+                for id in ids.into_iter().take(6) {
+                    if let Ok(issue) = github::api::get_issue(&gh, &auth, id) {
+                        found.push(issue);
+                    }
+                }
+                Ok(found)
+            });
+            reply.send(Msg::GitHubIssueLookup(result));
         });
     }
 
