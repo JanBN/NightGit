@@ -51,8 +51,9 @@ struct Row {
 
 #[derive(Default)]
 pub struct Changes {
-    /// Status revision and layout the rows were built from.
-    built: Option<(u64, bool)>,
+    /// Status revision, layout, and filter the rows were built from.
+    built: Option<(u64, bool, String)>,
+    pub filter: String,
     files: [Vec<FileChange>; 3],
     rows: Vec<Row>,
     collapsed: HashSet<Section>,
@@ -134,7 +135,7 @@ impl Changes {
     }
 
     fn sync(&mut self, status: &RepoStatus, revision: u64, flat: bool) {
-        if self.built == Some((revision, flat)) {
+        if self.built.as_ref().is_some_and(|(r, f, q)| *r == revision && *f == flat && *q == self.filter) {
             return;
         }
         let conflicted = |c: &&FileChange| c.kind == ChangeKind::Conflicted;
@@ -158,10 +159,11 @@ impl Changes {
             })
             .collect();
         self.layout(flat);
-        self.built = Some((revision, flat));
+        self.built = Some((revision, flat, self.filter.clone()));
     }
 
     fn layout(&mut self, flat: bool) {
+        let needle = self.filter.trim().to_lowercase();
         let mut rows = Vec::new();
         for section in SECTIONS {
             let files = &self.files[section as usize];
@@ -172,13 +174,22 @@ impl Changes {
             if self.collapsed.contains(&section) {
                 continue;
             }
+            let matching: Vec<usize> = (0..files.len())
+                .filter(|&i| {
+                    needle.is_empty()
+                        || files[i].path.to_lowercase().contains(&needle)
+                        || files[i]
+                            .old_path
+                            .as_ref()
+                            .is_some_and(|o| o.to_lowercase().contains(&needle))
+                })
+                .collect();
             if flat {
                 rows.extend(
-                    (0..files.len()).map(|i| Row { section, depth: 0, kind: RowKind::File(i) }),
+                    matching.into_iter().map(|i| Row { section, depth: 0, kind: RowKind::File(i) }),
                 );
             } else {
-                let all: Vec<usize> = (0..files.len()).collect();
-                tree(&mut rows, &self.folded, section, files, &all, 0, 0);
+                tree(&mut rows, &self.folded, section, files, &matching, 0, 0);
             }
         }
         self.rows = rows;
@@ -250,9 +261,11 @@ impl Changes {
 enum Action {
     Open(FileChange, bool),
     OpenFile(String),
+    Reveal(String),
     Stage(Vec<FileChange>),
     Unstage(Vec<FileChange>),
     Discard(Vec<FileChange>),
+    AddToGitignore(Vec<String>),
     StageAll,
     UnstageAll,
     History(String),
@@ -287,6 +300,24 @@ impl App {
         let Some(status) = &state.status else { return };
         let writable = state.allows(&Op::StageAll);
         let flat = self.config.flat_changes;
+        let has_any = !status.staged.is_empty() || !status.unstaged.is_empty();
+        if has_any || !self.view.changes.filter.is_empty() {
+            let p = Palette::of(ui);
+            ui.horizontal(|ui| {
+                let has_q = !self.view.changes.filter.is_empty();
+                let w = (ui.available_width() - if has_q { 22.0 } else { 0.0 }).max(60.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.view.changes.filter)
+                        .hint_text("Filter changed files…")
+                        .desired_width(w),
+                );
+                if has_q && widgets::icon_button(ui, Icon::Close, "Clear filter").clicked() {
+                    self.view.changes.filter.clear();
+                }
+                let _ = p;
+            });
+            ui.add_space(4.0);
+        }
         let list = &mut self.view.changes;
         list.sync(status, state.revision, flat);
 
@@ -448,8 +479,26 @@ impl App {
                                     action = Some(Action::Discard(below()));
                                     ui.close();
                                 }
+                                if ui
+                                    .add_enabled(
+                                        writable,
+                                        egui::Button::new("Add folder to .gitignore"),
+                                    )
+                                    .clicked()
+                                {
+                                    let pattern = format!(
+                                        "{}/",
+                                        dir.replace('\\', "/").trim_end_matches('/')
+                                    );
+                                    action = Some(Action::AddToGitignore(vec![pattern]));
+                                    ui.close();
+                                }
                                 if ui.button("Copy path").clicked() {
                                     ui.ctx().copy_text(dir.clone());
+                                    ui.close();
+                                }
+                                if ui.button("Reveal in File Explorer").clicked() {
+                                    action = Some(Action::Reveal(dir.clone()));
                                     ui.close();
                                 }
                             });
@@ -586,6 +635,21 @@ impl App {
                                     action = Some(Action::Discard(list.targets(section, *i)));
                                     ui.close();
                                 }
+                                let targets = list.targets(section, *i);
+                                let can_ignore =
+                                    writable && targets.iter().any(|c| c.path != ".gitignore");
+                                let ignore_label = if n > 1 {
+                                    format!("Add {n} files to .gitignore")
+                                } else {
+                                    "Add to .gitignore".to_owned()
+                                };
+                                if ui
+                                    .add_enabled(can_ignore, egui::Button::new(ignore_label))
+                                    .clicked()
+                                {
+                                    action = Some(Action::AddToGitignore(paths(&targets)));
+                                    ui.close();
+                                }
                                 ui.separator();
                                 let tracked = change.kind != ChangeKind::Untracked;
                                 // Before the rename is committed, history knows the old name.
@@ -603,6 +667,10 @@ impl App {
                                 ui.separator();
                                 if ui.button("Copy path").clicked() {
                                     ui.ctx().copy_text(change.path.clone());
+                                    ui.close();
+                                }
+                                if ui.button("Reveal in File Explorer").clicked() {
+                                    action = Some(Action::Reveal(change.path.clone()));
                                     ui.close();
                                 }
                             });
@@ -744,11 +812,13 @@ impl App {
         match action {
             Action::Open(change, staged) => self.open_change(change, staged),
             Action::OpenFile(path) => self.jobs.open_file(repo.join(path)),
+            Action::Reveal(path) => self.jobs.reveal_in_explorer(repo.join(path)),
             Action::Stage(files) => self.stage(repo, files),
             Action::Unstage(files) => self.run_op(repo, Op::Unstage(paths(&files))),
             Action::Discard(changes) => {
                 self.dialog = Some(Dialog::Discard { repo, changes });
             }
+            Action::AddToGitignore(patterns) => self.run_op(repo, Op::AddToGitignore(patterns)),
             Action::StageAll => {
                 // "git add -A" would also mark conflicts as resolved.
                 if self.view.changes.list(Section::Merge).is_empty() {

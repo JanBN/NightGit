@@ -248,6 +248,41 @@ pub fn unstage_all(repo: &Path) -> GitResult<()> {
     Ok(())
 }
 
+/// Append repo-relative `patterns` to `.gitignore` at the repository root,
+/// creating the file if missing and skipping any pattern already present.
+pub fn add_to_gitignore(repo: &Path, patterns: &[String]) -> GitResult<()> {
+    if patterns.is_empty() {
+        return Ok(());
+    }
+    let path = repo.join(".gitignore");
+    let mut content = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("Failed to read .gitignore: {e}")),
+    };
+    let eol = if content.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut existing: HashSet<String> = content.lines().map(|l| l.trim().to_owned()).collect();
+    let mut to_add = Vec::new();
+    for raw in patterns {
+        let entry = raw.replace('\\', "/");
+        if entry.is_empty() || entry == ".gitignore" || !existing.insert(entry.clone()) {
+            continue;
+        }
+        to_add.push(entry);
+    }
+    if to_add.is_empty() {
+        return Ok(());
+    }
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push_str(eol);
+    }
+    for entry in to_add {
+        content.push_str(&entry);
+        content.push_str(eol);
+    }
+    std::fs::write(&path, content).map_err(|e| format!("Failed to write .gitignore: {e}"))
+}
+
 /// Throw away working tree changes (deletes untracked files).
 ///
 /// A file with unstaged changes goes back to its staged version. A change that
@@ -528,14 +563,25 @@ const DIFF_FLAGS: [&str; 5] =
 
 /// Unified diff of one working tree file (`staged` = index vs HEAD).
 pub fn diff_file(repo: &Path, change: &FileChange, staged: bool) -> GitResult<String> {
+    diff_file_opts(repo, change, staged, false)
+}
+
+/// Unified diff of one working tree file with optional whitespace ignoring (`-w`).
+pub fn diff_file_opts(
+    repo: &Path,
+    change: &FileChange,
+    staged: bool,
+    ignore_whitespace: bool,
+) -> GitResult<String> {
     if change.kind == ChangeKind::Untracked && !staged {
         if repo.join(&change.path).is_dir() {
             return Ok(format!("{} is a nested repository.\n", change.path));
         }
-        let out = read(repo, &["diff", "--no-index"])
-            .args(&DIFF_FLAGS)
-            .args(&["--", "/dev/null", change.path.as_str()])
-            .output()?;
+        let mut git = read(repo, &["diff", "--no-index"]).args(&DIFF_FLAGS);
+        if ignore_whitespace {
+            git = git.args(&["-w"]);
+        }
+        let out = git.args(&["--", "/dev/null", change.path.as_str()]).output()?;
         // --no-index exits with 1 when the files differ.
         return match out.code {
             0 | 1 if !out.stdout.is_empty() || out.stderr.is_empty() => Ok(out.text()),
@@ -545,6 +591,9 @@ pub fn diff_file(repo: &Path, change: &FileChange, staged: bool) -> GitResult<St
     let mut git = read(repo, &["--literal-pathspecs", "diff"]).args(&DIFF_FLAGS);
     if staged {
         git = git.args(&["--cached"]);
+    }
+    if ignore_whitespace {
+        git = git.args(&["-w"]);
     }
     git = git.args(&["--"]);
     if let Some(old) = &change.old_path {
@@ -562,6 +611,15 @@ pub fn commit_files(repo: &Path, hash: &str) -> GitResult<Vec<FileChange>> {
 }
 
 pub fn commit_diff(repo: &Path, hash: &str, path: &str) -> GitResult<String> {
+    commit_diff_opts(repo, hash, path, false)
+}
+
+pub fn commit_diff_opts(
+    repo: &Path,
+    hash: &str,
+    path: &str,
+    ignore_whitespace: bool,
+) -> GitResult<String> {
     // Limiting to the new path alone would show a rename as a plain addition.
     let old = commit_files(repo, hash)?
         .into_iter()
@@ -569,8 +627,11 @@ pub fn commit_diff(repo: &Path, hash: &str, path: &str) -> GitResult<String> {
         .and_then(|c| c.old_path);
     let mut git = read(repo, &["--literal-pathspecs", "show", "--format=", "--no-show-signature"])
         .args(&["--patch", "--diff-merges=first-parent"])
-        .args(&DIFF_FLAGS)
-        .args(&[hash, "--"]);
+        .args(&DIFF_FLAGS);
+    if ignore_whitespace {
+        git = git.args(&["-w"]);
+    }
+    git = git.args(&[hash, "--"]);
     if let Some(old) = &old {
         git = git.args(&[old]);
     }

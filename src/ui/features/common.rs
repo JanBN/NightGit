@@ -212,7 +212,9 @@ pub fn confirm<A>(ctx: &egui::Context, pending: &mut Option<Confirm<A>>) -> Opti
     let question = pending.as_ref()?;
     let mut yes = false;
     let mut no = false;
-    let modal = egui::Modal::new(egui::Id::unique("feature-confirm")).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("feature-confirm"))
+        .frame(crate::theme::modal_frame(ctx))
+        .show(ctx, |ui| {
         let p = Palette::of(ui);
         ui.set_width(420.0);
         ui.label(RichText::new(&question.title).font(semibold(16.0)));

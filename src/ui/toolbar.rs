@@ -147,6 +147,23 @@ impl App {
                 }
 
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let can_back = !self.view.nav_back.is_empty() || self.view.overlay.is_some();
+                    let can_fwd = !self.view.nav_forward.is_empty();
+                    if ui
+                        .add_enabled(can_back, egui::Button::new("◀").min_size(vec2(22.0, 22.0)))
+                        .on_hover_text("Back (Alt+←)")
+                        .clicked()
+                    {
+                        self.nav_back();
+                    }
+                    if ui
+                        .add_enabled(can_fwd, egui::Button::new("▶").min_size(vec2(22.0, 22.0)))
+                        .on_hover_text("Forward (Alt+→)")
+                        .clicked()
+                    {
+                        self.nav_forward();
+                    }
+                    ui.add_space(4.0);
                     let name = repo_name(&repo);
                     let path = repo.display().to_string();
                     widgets::elided_label(
@@ -245,6 +262,16 @@ impl App {
                 if widgets::icon_button(ui, Icon::Refresh, "Refresh (F5)").clicked() {
                     self.request_status(&repo);
                     self.reload_history();
+                }
+                if !self.view.commits.is_empty()
+                    && ui
+                        .small_button("HEAD")
+                        .on_hover_text("Jump to HEAD commit in graph")
+                        .clicked()
+                    && let Some(hash) = self.view.graph.jump_to_head()
+                {
+                    let ctx = ui.ctx().clone();
+                    self.graph_action(&ctx, crate::graph::GraphAction::SelectCommit(hash));
                 }
                 if self.view.log_loading {
                     ui.add(egui::Spinner::new().size(14.0));

@@ -114,6 +114,7 @@ impl App {
         let mut pick = None;
         let mut action: Option<(Action, Stash)> = None;
         let mut open: Option<(Vec<crate::model::FileChange>, usize, String)> = None;
+        let mut reveal: Option<String> = None;
         let height = ui.available_height();
         let avail_w = ui.available_width();
         let splitter_w = 8.0;
@@ -239,9 +240,25 @@ impl App {
                                 ui.painter().rect_filled(rect, 5.0, p.hover);
                             }
                             widgets::file_row(ui, rect, file, 0.0);
-                            if response.on_hover_text(&file.path).clicked() {
+                            let response = response.on_hover_text(&file.path);
+                            if response.clicked() {
                                 open = Some((files.clone(), row_idx, stash.hash.clone()));
                             }
+                            response.context_menu(|ui| {
+                                if ui.button("Open diff").clicked() {
+                                    open = Some((files.clone(), row_idx, stash.hash.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Copy path").clicked() {
+                                    ui.ctx().copy_text(file.path.clone());
+                                    ui.close();
+                                }
+                                if ui.button("Reveal in File Explorer").clicked() {
+                                    reveal = Some(file.path.clone());
+                                    ui.close();
+                                }
+                            });
                         }
                     });
             });
@@ -255,6 +272,9 @@ impl App {
         }
         if let Some((files, index, hash)) = open {
             self.open_readonly_in_list(files, index, hash);
+        }
+        if let Some(path) = reveal {
+            self.jobs.reveal_in_explorer(repo.join(path));
         }
         if let Some((what, s)) = action {
             self.run_stash_action(repo, what, s);

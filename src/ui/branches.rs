@@ -482,7 +482,10 @@ impl App {
                             .map(|bld| bld.is_success())
                     });
                     let pr_id = matching_pr.map(|pr| pr.id);
-                    paint_row(ui, rect, b, 44.0, pr_badge, build_ok);
+                    let can_publish =
+                        !b.is_remote && (b.upstream.is_none() || b.gone) && !remotes.is_empty();
+                    let right_reserved = if can_publish { 68.0 } else { 44.0 };
+                    paint_row(ui, rect, b, right_reserved, pr_badge, build_ok);
 
                     let cb_rect = Rect::from_min_size(
                         pos2(rect.left() + 8.0, rect.center().y - 10.0),
@@ -521,6 +524,34 @@ impl App {
                         let more = widgets::icon_button(ui, Icon::More, "Branch actions");
                         egui::Popup::menu(&more)
                             .show(|ui| menu(ui, b, is_fav, remotes, &upstreams, has_azure, pr_id, &mut action));
+                        if can_publish {
+                            if remotes.len() == 1 {
+                                let tip = format!("Publish to {}", remotes[0].name);
+                                if widgets::icon_button(ui, Icon::Publish, &tip).clicked() {
+                                    action = Some(Action::Publish(
+                                        b.name.clone(),
+                                        remotes[0].name.clone(),
+                                    ));
+                                }
+                            } else {
+                                let pub_btn = widgets::icon_button(
+                                    ui,
+                                    Icon::Publish,
+                                    "Publish branch to remote…",
+                                );
+                                egui::Popup::menu(&pub_btn).show(|ui| {
+                                    for r in remotes {
+                                        if ui.button(format!("Publish to {}", r.name)).clicked() {
+                                            action = Some(Action::Publish(
+                                                b.name.clone(),
+                                                r.name.clone(),
+                                            ));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            }
+                        }
                         if is_fav || row_hovered {
                             let p = Palette::of(ui);
                             let star = if is_fav { "★" } else { "☆" };
@@ -718,7 +749,10 @@ impl App {
         let mut create = None;
         let id = egui::Id::unique("switcher");
         let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_TOP, vec2(0.0, 90.0));
-        let modal = egui::Modal::new(id).area(area).show(ctx, |ui| {
+        let modal = egui::Modal::new(id)
+            .area(area)
+            .frame(crate::theme::modal_frame(ctx))
+            .show(ctx, |ui| {
             ui.set_width(460.0);
             let p = Palette::of(ui);
             let edit = ui.add(

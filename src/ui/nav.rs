@@ -122,14 +122,53 @@ impl App {
         }
     }
 
+    fn switch_page_raw(&mut self, page: Page) {
+        self.page = page;
+        self.view.overlay = None;
+        self.view.overlay_files = None;
+        self.view.details = None;
+        self.view.graph.clear_selection();
+        self.reload_page();
+    }
+
     pub(crate) fn go(&mut self, page: Page) {
         self.leaving(move |app| {
-            app.page = page;
-            app.view.overlay = None;
-            app.view.overlay_files = None;
-            app.view.details = None;
-            app.view.graph.clear_selection();
-            app.reload_page();
+            if app.page != page {
+                app.view.nav_back.push(app.page);
+                if app.view.nav_back.len() > 30 {
+                    app.view.nav_back.remove(0);
+                }
+                app.view.nav_forward.clear();
+            }
+            app.switch_page_raw(page);
+        });
+    }
+
+    pub(crate) fn nav_back(&mut self) {
+        if self.view.overlay.is_some() {
+            self.close_overlay();
+            return;
+        }
+        if self.view.nav_back.is_empty() {
+            return;
+        }
+        self.leaving(|app| {
+            if let Some(prev) = app.view.nav_back.pop() {
+                app.view.nav_forward.push(app.page);
+                app.switch_page_raw(prev);
+            }
+        });
+    }
+
+    pub(crate) fn nav_forward(&mut self) {
+        if self.view.nav_forward.is_empty() {
+            return;
+        }
+        self.leaving(|app| {
+            if let Some(next) = app.view.nav_forward.pop() {
+                app.view.nav_back.push(app.page);
+                app.switch_page_raw(next);
+            }
         });
     }
 

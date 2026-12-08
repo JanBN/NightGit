@@ -58,11 +58,60 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TabColor {
+    #[default]
+    None,
+    Blue,
+    Green,
+    Amber,
+    Red,
+    Purple,
+    Teal,
+}
+
+impl TabColor {
+    pub const ALL: [TabColor; 7] = [
+        TabColor::None,
+        TabColor::Blue,
+        TabColor::Green,
+        TabColor::Amber,
+        TabColor::Red,
+        TabColor::Purple,
+        TabColor::Teal,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TabColor::None => "None",
+            TabColor::Blue => "Blue",
+            TabColor::Green => "Green",
+            TabColor::Amber => "Amber",
+            TabColor::Red => "Red",
+            TabColor::Purple => "Purple",
+            TabColor::Teal => "Teal",
+        }
+    }
+
+    pub fn rgb(self) -> Option<egui::Color32> {
+        match self {
+            TabColor::None => None,
+            TabColor::Blue => Some(egui::Color32::from_rgb(76, 142, 247)),
+            TabColor::Green => Some(egui::Color32::from_rgb(63, 185, 80)),
+            TabColor::Amber => Some(egui::Color32::from_rgb(219, 154, 42)),
+            TabColor::Red => Some(egui::Color32::from_rgb(235, 87, 87)),
+            TabColor::Purple => Some(egui::Color32::from_rgb(163, 113, 247)),
+            TabColor::Teal => Some(egui::Color32::from_rgb(45, 190, 180)),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TabEntry {
     pub path: PathBuf,
     pub pinned: bool,
+    pub color: TabColor,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

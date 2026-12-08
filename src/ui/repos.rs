@@ -99,6 +99,7 @@ enum SidebarAction {
     NewGroupForRepo(PathBuf),
     MoveRepo(PathBuf, MoveStep),
     CopyPath(PathBuf),
+    Reveal(PathBuf),
     RemoveRepo(PathBuf),
     PinWorktree(PathBuf),
     ToggleWorktreesCollapse(PathBuf),
@@ -1570,6 +1571,10 @@ impl App {
                                         action = Some(SidebarAction::CopyPath(path.clone()));
                                         ui.close();
                                     }
+                                    if ui.button("Reveal in File Explorer").clicked() {
+                                        action = Some(SidebarAction::Reveal(path.clone()));
+                                        ui.close();
+                                    }
                                     return;
                                 }
                                 if ui.button("New worktree…").clicked() {
@@ -1660,6 +1665,10 @@ impl App {
                                 ui.separator();
                                 if ui.button("Copy path").clicked() {
                                     action = Some(SidebarAction::CopyPath(path.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Reveal in File Explorer").clicked() {
+                                    action = Some(SidebarAction::Reveal(path.clone()));
                                     ui.close();
                                 }
                                 if ui.button("Remove from list").clicked() {
@@ -1820,6 +1829,7 @@ impl App {
                     self.move_level_item(LevelItemKey::Repo(&path), step);
                 }
                 SidebarAction::CopyPath(path) => ui.ctx().copy_text(path.display().to_string()),
+                SidebarAction::Reveal(path) => self.jobs.reveal_in_explorer(path),
                 SidebarAction::PinWorktree(path) => self.jobs.add_repo(path, false),
                 SidebarAction::ToggleWorktreesCollapse(path) => {
                     if let Some(entry) = self.config.repos.iter_mut().find(|r| r.path == path) {
@@ -2008,6 +2018,11 @@ impl App {
                     p.accent,
                 );
                 right_bottom = drawn.left() - 6.0;
+            } else if status.upstream.is_none() && !status.detached && !status.head.is_empty() {
+                let icon_rect =
+                    Rect::from_center_size(pos2(right_bottom - 6.0, bottom), vec2(12.0, 12.0));
+                widgets::paint_icon(painter, icon_rect, Icon::Publish, p.accent);
+                right_bottom -= 18.0;
             }
         }
         if state.busy() {

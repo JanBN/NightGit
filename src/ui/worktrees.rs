@@ -17,6 +17,7 @@ enum Action {
     Open(PathBuf),
     OpenBackground(PathBuf),
     Tool(Tool, PathBuf),
+    Reveal(PathBuf),
     Pin(PathBuf),
     Lock(PathBuf),
     Unlock(PathBuf),
@@ -59,6 +60,10 @@ fn menu(ui: &mut egui::Ui, t: &Worktree, out: &mut Option<Action>) {
     ui.separator();
     if ui.button("Copy path").clicked() {
         ui.ctx().copy_text(t.path.display().to_string());
+        ui.close();
+    }
+    if ui.button("Reveal in File Explorer").clicked() {
+        *out = Some(Action::Reveal(path()));
         ui.close();
     }
 }
@@ -319,6 +324,7 @@ impl App {
             Some(Action::Open(path)) => self.open_path(path),
             Some(Action::OpenBackground(path)) => self.open_in_background_tab(path),
             Some(Action::Tool(tool, path)) => self.jobs.open_tool(tool, path),
+            Some(Action::Reveal(path)) => self.jobs.reveal_in_explorer(path),
             Some(Action::Pin(path)) => self.jobs.add_repo(path, false),
             Some(Action::Lock(path)) => {
                 self.dialog = Some(Dialog::WorktreeLock { repo, path, reason: String::new() });

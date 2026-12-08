@@ -6,7 +6,7 @@ edition = "2024"
 [dependencies]
 eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wgpu"] }
 egui = "0.38.0"
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["default-formats"] }
 notify = "9.0.0"
 rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }

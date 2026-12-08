@@ -24,6 +24,7 @@ impl App {
         let mut open_file: Option<(Vec<FileChange>, usize)> = None;
         let mut history = None;
         let mut blame = None;
+        let mut reveal = None;
         let mut new_branch = false;
         let mut new_tag = false;
         let mut cherry_pick = false;
@@ -108,8 +109,14 @@ impl App {
                                     ui.label(RichText::new(badge_text).small().color(col))
                                         .on_hover_text(tip);
                                 }
-                                if ui.small_button("Copy hash").clicked() {
+                                let copy_id = ui.scope_id().with(("copied-hash", &details.hash));
+                                let copied_at: Option<f64> = ui.data(|d| d.get_temp(copy_id));
+                                let just_copied = copied_at.is_some_and(|t| ui.input(|i| i.time) - t < 1.5);
+                                let copy_label = if just_copied { "Copied ✓" } else { "Copy hash" };
+                                if ui.small_button(copy_label).clicked() {
                                     ui.ctx().copy_text(details.hash.clone());
+                                    let now = ui.input(|i| i.time);
+                                    ui.data_mut(|d| d.insert_temp(copy_id, now));
                                 }
                                 if ui.small_button("Branch…").clicked() {
                                     new_branch = true;
@@ -164,14 +171,33 @@ impl App {
             );
             ui.separator();
             ui.vertical(|ui| {
+                let mut filter = self.view.details_filter.clone();
+                let mut tree_mode = self.view.details_tree;
                 ui.horizontal(|ui| {
                     let count = match &details.files {
-                        Some(Ok(f)) => format!("{} changed file(s)", f.len()),
+                        Some(Ok(f)) => format!("{} file(s)", f.len()),
                         _ => "Changed files".into(),
                     };
                     ui.label(RichText::new(count).font(semibold(12.5)).color(p.text_dim));
+                    let filter_w = (ui.available_width() - 90.0).clamp(60.0, 200.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut filter)
+                            .hint_text("Filter…")
+                            .desired_width(filter_w),
+                    );
+                    if !filter.is_empty() && widgets::icon_button(ui, Icon::Close, "Clear filter").clicked() {
+                        filter.clear();
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         close = widgets::icon_button(ui, Icon::Close, "Close (Esc)").clicked();
+                        let (t_icon, t_tip) = if tree_mode {
+                            (Icon::List, "View as flat list")
+                        } else {
+                            (Icon::Tree, "View as folder tree")
+                        };
+                        if widgets::icon_button(ui, t_icon, t_tip).clicked() {
+                            tree_mode = !tree_mode;
+                        }
                     });
                 });
                 match &details.files {
@@ -191,64 +217,150 @@ impl App {
                             }
                             _ => None,
                         };
+                        let needle = filter.trim().to_lowercase();
+                        let mut filtered: Vec<(usize, &FileChange)> = files
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, f)| {
+                                needle.is_empty()
+                                    || f.path.to_lowercase().contains(&needle)
+                                    || f.old_path
+                                        .as_ref()
+                                        .is_some_and(|o| o.to_lowercase().contains(&needle))
+                            })
+                            .collect();
+                        if tree_mode {
+                            filtered.sort_by(|(_, a), (_, b)| {
+                                let da = a.path.rsplit_once('/').map_or("", |(d, _)| d);
+                                let db = b.path.rsplit_once('/').map_or("", |(d, _)| d);
+                                da.to_lowercase()
+                                    .cmp(&db.to_lowercase())
+                                    .then_with(|| a.path.to_lowercase().cmp(&b.path.to_lowercase()))
+                            });
+                        }
+                        enum DetailRow<'a> {
+                            Folder(String),
+                            File(usize, &'a FileChange, f32),
+                        }
+                        let mut rows: Vec<DetailRow<'_>> = Vec::new();
+                        if tree_mode {
+                            let mut last_dir = String::new();
+                            for (orig_idx, file) in filtered {
+                                let dir = file.path.rsplit_once('/').map_or("", |(d, _)| d);
+                                if !dir.is_empty() && dir != last_dir {
+                                    rows.push(DetailRow::Folder(dir.to_string()));
+                                    last_dir = dir.to_string();
+                                }
+                                let indent = if dir.is_empty() { 0.0 } else { 14.0 };
+                                rows.push(DetailRow::File(orig_idx, file, indent));
+                            }
+                        } else {
+                            for (orig_idx, file) in filtered {
+                                rows.push(DetailRow::File(orig_idx, file, 0.0));
+                            }
+                        }
+
                         egui::ScrollArea::vertical()
                             .id_salt(("details-files", &details.hash))
                             .auto_shrink([false, false])
-                            .show_rows(ui, 24.0, files.len(), |ui, range| {
-                                for idx in range {
-                                    let file = &files[idx];
-                                    let (rect, response) = ui.allocate_exact_size(
-                                        vec2(ui.available_width(), 24.0),
-                                        Sense::click(),
-                                    );
-                                    if open == Some(&file.path) {
-                                        ui.painter().rect_filled(rect, 5.0, p.selected);
-                                    } else if response.hovered() {
-                                        ui.painter().rect_filled(rect, 5.0, p.hover);
-                                    }
-                                    widgets::file_row(ui, rect, file, 0.0);
-                                    let tip = match &file.old_path {
-                                        Some(old) => format!("{old} → {}", file.path),
-                                        None => file.path.clone(),
-                                    };
-                                    let response = response.on_hover_text(tip);
-                                    if response.clicked() {
-                                        open_file = Some((files.clone(), idx));
-                                    }
-                                    response.context_menu(|ui| {
-                                        if ui.button("Open diff").clicked() {
-                                            open_file = Some((files.clone(), idx));
-                                            ui.close();
+                            .show_rows(ui, 24.0, rows.len(), |ui, range| {
+                                for row_idx in range {
+                                    match &rows[row_idx] {
+                                        DetailRow::Folder(dir) => {
+                                            let (rect, response) = ui.allocate_exact_size(
+                                                vec2(ui.available_width(), 24.0),
+                                                Sense::click(),
+                                            );
+                                            widgets::paint_icon(
+                                                ui.painter(),
+                                                egui::Rect::from_center_size(
+                                                    egui::pos2(rect.left() + 10.0, rect.center().y),
+                                                    vec2(13.0, 13.0),
+                                                ),
+                                                Icon::Folder,
+                                                p.text_dim,
+                                            );
+                                            ui.painter().text(
+                                                egui::pos2(rect.left() + 22.0, rect.center().y),
+                                                egui::Align2::LEFT_CENTER,
+                                                dir,
+                                                semibold(12.0),
+                                                p.text_dim,
+                                            );
+                                            response.context_menu(|ui| {
+                                                if ui.button("Copy path").clicked() {
+                                                    ui.ctx().copy_text((*dir).to_owned());
+                                                    ui.close();
+                                                }
+                                                if ui.button("Reveal in File Explorer").clicked() {
+                                                    reveal = Some((*dir).to_owned());
+                                                    ui.close();
+                                                }
+                                            });
                                         }
-                                        if ui.button("File history").clicked() {
-                                            history = Some(file.path.clone());
-                                            ui.close();
-                                        }
-                                        let exists = file.kind != ChangeKind::Deleted;
-                                        let button = egui::Button::new("Blame at this commit");
-                                        if ui.add_enabled(exists, button).clicked() {
-                                            blame = Some(file.path.clone());
-                                            ui.close();
-                                        }
-                                        if ui.button("Copy path").clicked() {
-                                            ui.ctx().copy_text(file.path.clone());
-                                            ui.close();
-                                        }
-                                        if let Some(az) = &az_repo {
-                                            if ui.button("Open on Azure DevOps ↗").clicked() {
-                                                open_az_url = Some(az.file_url(
-                                                    &file.path,
-                                                    FileVersion::Commit(&details.hash),
-                                                    None,
-                                                ));
-                                                ui.close();
+                                        DetailRow::File(orig_idx, file, indent) => {
+                                            let idx = *orig_idx;
+                                            let file = *file;
+                                            let (rect, response) = ui.allocate_exact_size(
+                                                vec2(ui.available_width(), 24.0),
+                                                Sense::click(),
+                                            );
+                                            if open == Some(&file.path) {
+                                                ui.painter().rect_filled(rect, 5.0, p.selected);
+                                            } else if response.hovered() {
+                                                ui.painter().rect_filled(rect, 5.0, p.hover);
                                             }
+                                            widgets::file_row(ui, rect, file, *indent);
+                                            let tip = match &file.old_path {
+                                                Some(old) => format!("{old} → {}", file.path),
+                                                None => file.path.clone(),
+                                            };
+                                            let response = response.on_hover_text(tip);
+                                            if response.clicked() {
+                                                open_file = Some((files.clone(), idx));
+                                            }
+                                            response.context_menu(|ui| {
+                                                if ui.button("Open diff").clicked() {
+                                                    open_file = Some((files.clone(), idx));
+                                                    ui.close();
+                                                }
+                                                if ui.button("File history").clicked() {
+                                                    history = Some(file.path.clone());
+                                                    ui.close();
+                                                }
+                                                let exists = file.kind != ChangeKind::Deleted;
+                                                let button = egui::Button::new("Blame at this commit");
+                                                if ui.add_enabled(exists, button).clicked() {
+                                                    blame = Some(file.path.clone());
+                                                    ui.close();
+                                                }
+                                                if ui.button("Copy path").clicked() {
+                                                    ui.ctx().copy_text(file.path.clone());
+                                                    ui.close();
+                                                }
+                                                if ui.button("Reveal in File Explorer").clicked() {
+                                                    reveal = Some(file.path.clone());
+                                                    ui.close();
+                                                }
+                                                if let Some(az) = &az_repo {
+                                                    if ui.button("Open on Azure DevOps ↗").clicked() {
+                                                        open_az_url = Some(az.file_url(
+                                                            &file.path,
+                                                            FileVersion::Commit(&details.hash),
+                                                            None,
+                                                        ));
+                                                        ui.close();
+                                                    }
+                                                }
+                                            });
                                         }
-                                    });
+                                    }
                                 }
                             });
                     }
                 }
+                self.view.details_filter = filter;
+                self.view.details_tree = tree_mode;
             });
         });
 
@@ -284,9 +396,12 @@ impl App {
             }
             if revert {
                 self.dialog = Some(crate::ui::dialogs::Dialog::confirm(
-                    repo,
+                    repo.clone(),
                     crate::ui::jobs::Op::Revert(hash.clone()),
                 ));
+            }
+            if let Some(path) = reveal {
+                self.jobs.reveal_in_explorer(repo.join(path));
             }
         }
         if let Some(path) = history {

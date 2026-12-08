@@ -222,6 +222,7 @@ impl App {
             return;
         };
         let mut open = None;
+        let mut reveal: Option<String> = None;
         let opened = match self.view.overlay.as_ref().map(|o| &o.kind) {
             Some(OverlayKind::CommitFile { path, .. }) => Some(path.clone()),
             _ => None,
@@ -283,9 +284,25 @@ impl App {
                                 ui.painter().rect_filled(rect, 5.0, p.hover);
                             }
                             widgets::file_row(ui, rect, file, 0.0);
-                            if response.on_hover_text(&file.path).clicked() {
+                            let response = response.on_hover_text(&file.path);
+                            if response.clicked() {
                                 open = Some(file.clone());
                             }
+                            response.context_menu(|ui| {
+                                if ui.button("Open diff").clicked() {
+                                    open = Some(file.clone());
+                                    ui.close();
+                                }
+                                ui.separator();
+                                if ui.button("Copy path").clicked() {
+                                    ui.ctx().copy_text(file.path.clone());
+                                    ui.close();
+                                }
+                                if ui.button("Reveal in File Explorer").clicked() {
+                                    reveal = Some(file.path.clone());
+                                    ui.close();
+                                }
+                            });
                         }
                     });
             });
@@ -293,6 +310,11 @@ impl App {
         if let Some(file) = open {
             let base = result.merge_base.clone().filter(|_| merge_base).unwrap_or(left);
             self.open_readonly(file, git::DiffSource::Range(base, right));
+        }
+        if let Some(path) = reveal
+            && let Some(repo) = self.selected().cloned()
+        {
+            self.jobs.reveal_in_explorer(repo.join(path));
         }
     }
 }

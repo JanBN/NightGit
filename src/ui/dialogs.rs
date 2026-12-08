@@ -517,7 +517,9 @@ impl App {
         let current = self.selected_status().map(|s| s.branch.clone()).unwrap_or_default();
         let branches = &self.view.branches;
 
-        let modal = egui::Modal::new(egui::Id::unique("dialog")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("dialog"))
+            .frame(crate::theme::modal_frame(ctx))
+            .show(ctx, |ui| {
             ui.set_width(450.0);
             let p = Palette::of(ui);
             let (title, action, danger) = dialog.heading();

@@ -120,6 +120,10 @@ pub(crate) struct View {
     pub azure_pr_filter: PrStatusFilter,
     pub azure_pr_selected: Option<u64>,
     pub azure_work_item_cache: HashMap<u64, WorkItem>,
+    pub details_filter: String,
+    pub details_tree: bool,
+    pub nav_back: Vec<Page>,
+    pub nav_forward: Vec<Page>,
 }
 
 pub struct App {
@@ -194,6 +198,9 @@ impl App {
 
         let config = Config::load();
         let settings = SettingsDb::load();
+        cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        cc.egui_ctx.set_zoom_factor(settings.ui_scale);
+        theme::apply_density(&cc.egui_ctx, settings.compact_mode);
         cc.egui_ctx.data_mut(|d| {
             d.insert_temp(egui::Id::unique("diff-split"), settings.diff_side_by_side);
         });
@@ -221,6 +228,7 @@ impl App {
                 open_tabs.push(crate::config::TabEntry {
                     path: sel.clone(),
                     pinned: false,
+                    color: crate::config::TabColor::None,
                 });
             }
         }
@@ -290,6 +298,8 @@ impl App {
 
     pub(crate) fn apply_theme(&self, ctx: &egui::Context) {
         ctx.set_theme(self.settings.theme_mode.to_preference());
+        ctx.set_zoom_factor(self.settings.ui_scale);
+        theme::apply_density(ctx, self.settings.compact_mode);
     }
 
     pub(crate) fn save_config(&mut self) {
@@ -590,7 +600,7 @@ impl App {
         }
     }
 
-    fn graph_action(&mut self, ctx: &egui::Context, action: GraphAction) {
+    pub(crate) fn graph_action(&mut self, ctx: &egui::Context, action: GraphAction) {
         let Some(repo) = self.selected().cloned() else {
             return;
         };
@@ -1014,10 +1024,23 @@ impl App {
                 conflicts = done.conflicts;
                 if conflicts {
                     let title = format!("{} stopped on conflicts · {name}", op.label());
-                    self.toasts.push(ToastKind::Info, title, done.text);
+                    self.toasts.push_with_action(
+                        ToastKind::Info,
+                        title,
+                        done.text,
+                        Some(("Resolve Conflicts".into(), crate::ui::toasts::ToastAction::OpenConflicts)),
+                    );
                 } else if let Some(title) = op.success() {
+                    let action = if matches!(op, Op::Push | Op::ForcePush)
+                        && self.selected() == Some(&repo)
+                        && self.view.azure_repo.is_some()
+                    {
+                        Some(("Create PR ↗".into(), crate::ui::toasts::ToastAction::CreatePr))
+                    } else {
+                        None
+                    };
                     self.toasts
-                        .push(ToastKind::Success, format!("{title} · {name}"), done.text);
+                        .push_with_action(ToastKind::Success, format!("{title} · {name}"), done.text, action);
                 }
             }
             Err(e) => self.toasts.push(
@@ -1264,25 +1287,25 @@ impl App {
                 }
             }
 
-            let settings_tip = format!(
-                "Settings ({})",
-                self.settings.binding(ShortcutAction::OpenSettings).format()
-            );
-            ui.add_space(4.0);
-            if item(
-                ui,
-                Icon::Settings,
-                self.settings_modal.is_some(),
-                0,
-                &settings_tip,
-            )
-            .clicked()
-            {
-                self.open_settings();
-            }
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                ui.add_space(4.0);
+                let settings_tip = format!(
+                    "Settings ({})",
+                    self.settings.binding(ShortcutAction::OpenSettings).format()
+                );
+                if item(
+                    ui,
+                    Icon::Settings,
+                    self.settings_modal.is_some(),
+                    0,
+                    &settings_tip,
+                )
+                .clicked()
+                {
+                    self.open_settings();
+                }
 
-            if !self.config.show_repos || (has_repo && !self.config.show_scm) {
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                if !self.config.show_repos || (has_repo && !self.config.show_scm) {
                     ui.add_space(4.0);
                     if widgets::icon_button(ui, Icon::ChevronRight, "Show all sidebars (Ctrl+B)")
                         .clicked()
@@ -1291,8 +1314,8 @@ impl App {
                         self.config.show_scm = true;
                         self.save_config();
                     }
-                });
-            }
+                }
+            });
         });
     }
 
@@ -1373,6 +1396,61 @@ impl App {
         }
         if hit(&self.settings, ShortcutAction::ToggleConsole) {
             self.console.open = !self.console.open;
+        }
+        // UI Zoom shortcuts (Ctrl+= / Ctrl+- / Ctrl+0).
+        if ctx.input_mut(|i| {
+            i.consume_key(Modifiers::COMMAND, Key::Plus)
+                || i.consume_key(Modifiers::COMMAND, Key::Equals)
+        }) {
+            let next = (self.settings.ui_scale + 0.05).min(1.50);
+            self.settings.set_ui_scale(next);
+            self.apply_theme(ctx);
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Minus)) {
+            let next = (self.settings.ui_scale - 0.05).max(0.80);
+            self.settings.set_ui_scale(next);
+            self.apply_theme(ctx);
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Num0)) {
+            self.settings.set_ui_scale(1.0);
+            self.apply_theme(ctx);
+        }
+        // UI Zoom with Ctrl + MouseWheel (0.5% per step).
+        let wheel_steps: f32 = ctx.input_mut(|i| {
+            let mut steps = 0.0f32;
+            i.events.retain(|ev| {
+                if let egui::Event::MouseWheel { delta, modifiers, .. } = ev
+                    && modifiers.command
+                    && delta.y != 0.0
+                {
+                    steps += delta.y.signum();
+                    return false;
+                }
+                true
+            });
+            if steps != 0.0 {
+                i.smooth_scroll_delta = egui::Vec2::ZERO;
+            }
+            steps
+        });
+        if wheel_steps != 0.0 {
+            let next = (self.settings.ui_scale + wheel_steps * 0.005).clamp(0.80, 1.50);
+            self.settings.set_ui_scale(next);
+            self.apply_theme(ctx);
+        }
+        // Navigation Back / Forward (Alt+Left / Alt+Right or mouse Extra1 / Extra2).
+        let back = ctx.input_mut(|i| {
+            i.consume_key(Modifiers::ALT, Key::ArrowLeft)
+                || i.pointer.button_pressed(egui::PointerButton::Extra1)
+        });
+        let forward = ctx.input_mut(|i| {
+            i.consume_key(Modifiers::ALT, Key::ArrowRight)
+                || i.pointer.button_pressed(egui::PointerButton::Extra2)
+        });
+        if back {
+            self.nav_back();
+        } else if forward {
+            self.nav_forward();
         }
     }
 
@@ -1538,6 +1616,45 @@ impl App {
                 ui.add_space(10.0);
                 ui.spinner();
             }
+            ui.add_space(28.0);
+            let cmd_sc = self.settings.binding(ShortcutAction::CommandPalette).format();
+            let switch_sc = self.settings.binding(ShortcutAction::QuickSwitchRepo).format();
+            let repos_sc = self.settings.binding(ShortcutAction::ToggleRepos).format();
+            let settings_sc = self.settings.binding(ShortcutAction::OpenSettings).format();
+            Frame::new()
+                .fill(p.panel_bg)
+                .stroke(egui::Stroke::new(1.0, p.border))
+                .corner_radius(8.0)
+                .inner_margin(Margin::symmetric(18, 12))
+                .show(ui, |ui| {
+                    ui.set_width(320.0);
+                    ui.label(
+                        egui::RichText::new("QUICK SHORTCUTS")
+                            .font(fonts::semibold(11.0))
+                            .color(p.text_dim),
+                    );
+                    ui.add_space(6.0);
+                    for (label, sc) in [
+                        ("Command Palette", cmd_sc.as_str()),
+                        ("Quick Switch Repository", switch_sc.as_str()),
+                        ("Toggle Repositories Sidebar", repos_sc.as_str()),
+                        ("Settings", settings_sc.as_str()),
+                        ("UI Zoom", "Ctrl + / - / 0"),
+                        ("Drag & Drop", "Drop any repo folder here"),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(label).size(12.0).color(p.text));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(
+                                    egui::RichText::new(sc)
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(p.text_dim),
+                                );
+                            });
+                        });
+                    }
+                });
         });
     }
 }
@@ -1604,16 +1721,11 @@ impl eframe::App for App {
         }
         if self.selected().is_some() && !self.open_tabs.is_empty() {
             Panel::top("repo_tabs")
+                .show_separator_line(true)
                 .frame(
                     Frame::new()
-                        .fill(p.sidebar_bg)
-                        .stroke(egui::Stroke::new(1.0, p.border))
-                        .inner_margin(Margin {
-                            left: 8,
-                            right: 8,
-                            top: 4,
-                            bottom: 0,
-                        }),
+                        .fill(p.bg)
+                        .inner_margin(Margin::symmetric(8, 5)),
                 )
                 .show(ui, |ui| self.repo_tabs_ui(ui));
         }
@@ -1633,7 +1745,35 @@ impl eframe::App for App {
         self.switcher_ui(&ctx);
         self.bulk_ui(&ctx);
         self.dialog_ui(&ctx);
-        self.toasts.show(&ctx);
+        if let Some(toast_act) = self.toasts.show(&ctx) {
+            match toast_act {
+                crate::ui::toasts::ToastAction::OpenConflicts => {
+                    if let Some(repo) = self.selected().cloned() {
+                        let first = self
+                            .repos
+                            .get(&repo)
+                            .and_then(|s| s.status.as_ref())
+                            .and_then(|st| {
+                                st.unstaged
+                                    .iter()
+                                    .find(|c| c.kind == ChangeKind::Conflicted)
+                                    .map(|c| c.path.clone())
+                            });
+                        self.open_conflicts(first);
+                    }
+                }
+                crate::ui::toasts::ToastAction::CreatePr => {
+                    if let (Some(repo), Some((_, az))) =
+                        (self.selected().cloned(), self.view.azure_repo.clone())
+                    {
+                        self.open_create_pr_dialog(&repo, &az);
+                    }
+                }
+                crate::ui::toasts::ToastAction::CopyText { text, .. } => {
+                    ctx.copy_text(text);
+                }
+            }
+        }
         self.handle_drop(&ctx);
         self.typing = ctx.text_edit_focused();
 

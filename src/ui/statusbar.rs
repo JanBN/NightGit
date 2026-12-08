@@ -58,10 +58,10 @@ impl App {
                     {
                         if bar_button(
                             ui,
-                            Icon::Push,
+                            Icon::Publish,
                             "Publish",
                             p.accent,
-                            "Push and set upstream branch",
+                            "Publish branch (push and set upstream)",
                         )
                         .clicked()
                             && state.allows(&Op::Push)

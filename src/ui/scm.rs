@@ -166,12 +166,12 @@ impl App {
             let busy = running(|o| matches!(o, Op::Push));
             let enabled = state.allows(&Op::Push) && !status.detached && !status.head.is_empty();
             ui.add_enabled_ui(enabled || busy, |ui| {
-                let (label, tip) = if publish {
-                    ("Publish", "Push and set the upstream branch".to_owned())
+                let (icon, label, tip) = if publish {
+                    (Icon::Publish, "Publish", "Publish branch (push and set upstream)".to_owned())
                 } else {
-                    ("Push", format!("Push {} commit(s)", status.ahead))
+                    (Icon::Push, "Push", format!("Push {} commit(s)", status.ahead))
                 };
-                let r = widgets::tool_button(ui, width, Icon::Push, label, status.ahead, busy);
+                let r = widgets::tool_button(ui, width, icon, label, status.ahead, busy);
                 if r.on_hover_text(tip).clicked() && enabled {
                     action = Some(Action::Op(Op::Push));
                 }

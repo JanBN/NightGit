@@ -38,6 +38,13 @@ enum CmdKind {
     CloseTabsRight,
     CloseUnpinnedTabs,
     ReopenClosedTab,
+    JumpToHead,
+    NavBack,
+    NavForward,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    ToggleCompact,
 }
 
 struct CmdItem {
@@ -92,6 +99,13 @@ impl App {
             CmdItem { label: "Toggle Git Activity Console".into(), shortcut: Some(ShortcutAction::ToggleConsole), kind: CmdKind::ToggleConsole },
             CmdItem { label: "Cycle Theme (Auto / Dark / Light)".into(), shortcut: None, kind: CmdKind::CycleTheme },
             CmdItem { label: "Toggle Diff Side-by-Side".into(), shortcut: None, kind: CmdKind::ToggleDiffSplit },
+            CmdItem { label: "Jump to HEAD Commit".into(), shortcut: None, kind: CmdKind::JumpToHead },
+            CmdItem { label: "Navigation: Back".into(), shortcut: None, kind: CmdKind::NavBack },
+            CmdItem { label: "Navigation: Forward".into(), shortcut: None, kind: CmdKind::NavForward },
+            CmdItem { label: "UI: Zoom In".into(), shortcut: None, kind: CmdKind::ZoomIn },
+            CmdItem { label: "UI: Zoom Out".into(), shortcut: None, kind: CmdKind::ZoomOut },
+            CmdItem { label: "UI: Reset Zoom".into(), shortcut: None, kind: CmdKind::ZoomReset },
+            CmdItem { label: "UI: Toggle Compact Density".into(), shortcut: None, kind: CmdKind::ToggleCompact },
             CmdItem { label: "Open Settings…".into(), shortcut: Some(ShortcutAction::OpenSettings), kind: CmdKind::OpenSettings },
         ];
         if let Some(sel) = self.selected() {
@@ -339,6 +353,32 @@ impl App {
                 }
                 CmdKind::CloseUnpinnedTabs => self.close_unpinned_tabs(ctx),
                 CmdKind::ReopenClosedTab => self.reopen_closed_tab(ctx),
+                CmdKind::JumpToHead => {
+                    if let Some(hash) = self.view.graph.jump_to_head() {
+                        self.graph_action(ctx, crate::graph::GraphAction::SelectCommit(hash));
+                    }
+                }
+                CmdKind::NavBack => self.nav_back(),
+                CmdKind::NavForward => self.nav_forward(),
+                CmdKind::ZoomIn => {
+                    let next = (self.settings.ui_scale + 0.05).min(1.50);
+                    self.settings.set_ui_scale(next);
+                    self.apply_theme(ctx);
+                }
+                CmdKind::ZoomOut => {
+                    let next = (self.settings.ui_scale - 0.05).max(0.80);
+                    self.settings.set_ui_scale(next);
+                    self.apply_theme(ctx);
+                }
+                CmdKind::ZoomReset => {
+                    self.settings.set_ui_scale(1.0);
+                    self.apply_theme(ctx);
+                }
+                CmdKind::ToggleCompact => {
+                    let next = !self.settings.compact_mode;
+                    self.settings.set_compact_mode(next);
+                    self.apply_theme(ctx);
+                }
             }
         }
     }

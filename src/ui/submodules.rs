@@ -16,6 +16,7 @@ const ROW: f32 = 54.0;
 enum Action {
     OpenHere(PathBuf),
     Tool(Tool, PathBuf),
+    Reveal(PathBuf),
     Update { path: String, remote: bool, force: bool },
     Init(String),
     Sync(String),
@@ -80,6 +81,10 @@ fn menu(ui: &mut egui::Ui, s: &Submodule, abs: &PathBuf, out: &mut Option<Action
     ui.separator();
     if ui.button("Copy path").clicked() {
         ui.ctx().copy_text(abs.display().to_string());
+        ui.close();
+    }
+    if ui.button("Reveal in File Explorer").clicked() {
+        *out = Some(Action::Reveal(abs.to_path_buf()));
         ui.close();
     }
     if !s.url.is_empty() && ui.button("Copy URL").clicked() {
@@ -372,6 +377,7 @@ impl App {
         match action {
             Some(Action::OpenHere(path)) => self.open_path(path),
             Some(Action::Tool(tool, path)) => self.jobs.open_tool(tool, path),
+            Some(Action::Reveal(path)) => self.jobs.reveal_in_explorer(path),
             Some(Action::Init(path)) => self.run_op(repo, Op::SubmoduleInit(Some(path))),
             Some(Action::Update { path, remote, force }) => self.run_op(
                 repo,

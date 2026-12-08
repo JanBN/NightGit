@@ -195,6 +195,19 @@ impl GraphView {
         self.selected_row = None;
     }
 
+    pub fn jump_to_head(&mut self) -> Option<String> {
+        let head = self.head.clone();
+        if head.is_empty() {
+            return None;
+        }
+        let idx = self.commits.iter().position(|c| c.hash == head)?;
+        let row = idx + self.extra();
+        self.selection = Selection::Commit(head.clone());
+        self.selected_row = Some(row);
+        self.scroll_req = Some(ScrollReq::Reveal(row));
+        Some(head)
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,

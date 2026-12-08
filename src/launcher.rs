@@ -79,14 +79,29 @@ pub fn open_file(file: &Path) -> Result<(), String> {
     let editors = [Tool::VsCode, Tool::Cursor, Tool::AntigravityIde, Tool::VsCodeInsiders];
     match editors.into_iter().find_map(find) {
         Some(editor) => spawn(&editor, &[file.into_os_string()]),
-        None => {
-            let mut select = OsString::from("/select,");
-            select.push(&file);
-            let explorer = env_dir("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-            spawn(&explorer.join("explorer.exe"), &[select])
-        }
+        None => reveal_abs(&file),
     }
     .map_err(|e| format!("Cannot open the file: {e}"))
+}
+
+/// Reveal a file or folder in Windows File Explorer. If the target does not
+/// exist on disk (e.g. a deleted file), open its nearest existing ancestor folder.
+pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
+    let abs = std::path::absolute(path).map_err(|e| e.to_string())?;
+    if abs.exists() {
+        reveal_abs(&abs).map_err(|e| format!("Cannot open File Explorer: {e}"))
+    } else if let Some(dir) = abs.ancestors().skip(1).find(|p| p.is_dir()) {
+        shell_execute("explore", dir, dir).map_err(|e| format!("Cannot open File Explorer: {e}"))
+    } else {
+        Err(format!("Path not found: {}", abs.display()))
+    }
+}
+
+fn reveal_abs(path: &Path) -> std::io::Result<()> {
+    let mut select = OsString::from("/select,");
+    select.push(path);
+    let explorer = env_dir("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    spawn(&explorer.join("explorer.exe"), &[select])
 }
 
 /// What to start; separate from starting it so that it can be tested.

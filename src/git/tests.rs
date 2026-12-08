@@ -599,3 +599,22 @@ fn branches_and_tags_management() {
     let opts = LogOptions { branch: Some("--all".into()), ..Default::default() };
     assert!(log(&r, &opts).is_err());
 }
+
+#[test]
+fn add_to_gitignore_creates_appends_and_dedups() {
+    let dir = Temp::new("gitignore");
+    let r = &dir.0;
+
+    // Creates .gitignore when missing and skips ".gitignore" itself.
+    add_to_gitignore(r, &["azurko.db".into(), ".gitignore".into()]).unwrap();
+    assert_eq!(fs::read_to_string(r.join(".gitignore")).unwrap(), "azurko.db\n");
+
+    // Appends with a newline if existing file lacks a trailing newline, and dedups.
+    fs::write(r.join(".gitignore"), "target").unwrap();
+    add_to_gitignore(
+        r,
+        &["target".into(), "logs\\app.log".into(), "logs/app.log".into()],
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(r.join(".gitignore")).unwrap(), "target\nlogs/app.log\n");
+}

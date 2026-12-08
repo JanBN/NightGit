@@ -319,7 +319,9 @@ impl ReflogView {
         let Some((name, hash)) = &mut self.new_branch else { return };
         let mut create = false;
         let mut cancel = false;
-        let modal = egui::Modal::new(egui::Id::unique("reflog-branch")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("reflog-branch"))
+            .frame(crate::theme::modal_frame(ctx))
+            .show(ctx, |ui| {
             let p = Palette::of(ui);
             ui.set_width(380.0);
             ui.label(RichText::new("Create branch").font(semibold(16.0)));

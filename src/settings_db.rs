@@ -244,6 +244,8 @@ pub struct SettingsDb {
     path: Option<PathBuf>,
     pub theme_mode: ThemeMode,
     pub diff_side_by_side: bool,
+    pub ui_scale: f32,
+    pub compact_mode: bool,
     /// Only shortcuts that differ from their default are stored here and in SQLite.
     pub custom_shortcuts: HashMap<ShortcutAction, KeyBinding>,
     /// Favorite branches per repository (keyed by normalized `path_key`).
@@ -258,6 +260,8 @@ impl Default for SettingsDb {
             path: None,
             theme_mode: ThemeMode::System,
             diff_side_by_side: false,
+            ui_scale: 1.0,
+            compact_mode: false,
             custom_shortcuts: HashMap::new(),
             favorite_branches: HashMap::new(),
             azure_custom_hosts: Vec::new(),
@@ -288,6 +292,16 @@ impl SettingsDb {
                 }
                 "diff_side_by_side" => {
                     store.diff_side_by_side = v == "1" || v == "true";
+                }
+                "ui_scale" => {
+                    if let Ok(s) = v.parse::<f32>()
+                        && s.is_finite()
+                    {
+                        store.ui_scale = s.clamp(0.80, 1.50);
+                    }
+                }
+                "compact_mode" => {
+                    store.compact_mode = v == "1" || v == "true";
                 }
                 "azure_custom_hosts" => {
                     store.azure_custom_hosts = v
@@ -329,6 +343,17 @@ impl SettingsDb {
     pub fn set_diff_side_by_side(&mut self, split: bool) {
         self.diff_side_by_side = split;
         self.save_pref("diff_side_by_side", if split { "1" } else { "0" });
+    }
+
+    pub fn set_ui_scale(&mut self, scale: f32) {
+        let clamped = (scale.clamp(0.80, 1.50) * 200.0).round() / 200.0;
+        self.ui_scale = clamped;
+        self.save_pref("ui_scale", &format!("{clamped:.3}"));
+    }
+
+    pub fn set_compact_mode(&mut self, compact: bool) {
+        self.compact_mode = compact;
+        self.save_pref("compact_mode", if compact { "1" } else { "0" });
     }
 
     pub fn set_azure_custom_hosts(&mut self, hosts: Vec<String>) {
@@ -756,6 +781,7 @@ mod tests {
 
         db.set_theme_mode(ThemeMode::Dark);
         db.set_diff_side_by_side(true);
+        db.set_ui_scale(1.005);
         let custom = KeyBinding::new(Modifiers::COMMAND | Modifiers::ALT, Key::R);
         db.set_shortcut(ShortcutAction::Refresh, custom);
         // Setting back to default should remove it from SQLite.
@@ -764,6 +790,7 @@ mod tests {
         let reloaded = SettingsDb::load_from(&dir);
         assert_eq!(reloaded.theme_mode, ThemeMode::Dark);
         assert!(reloaded.diff_side_by_side);
+        assert!((reloaded.ui_scale - 1.005).abs() < 0.0001);
         assert_eq!(reloaded.custom_shortcuts.len(), 1);
         assert_eq!(reloaded.binding(ShortcutAction::Refresh), custom);
         assert_eq!(

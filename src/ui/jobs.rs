@@ -23,6 +23,7 @@ pub enum Op {
     Unstage(Vec<String>),
     UnstageAll,
     Discard(Vec<FileChange>),
+    AddToGitignore(Vec<String>),
     Commit { message: String, amend: bool, stage_all: bool, then: Then },
     /// Pull (if there is an upstream), then push.
     Sync,
@@ -130,7 +131,12 @@ impl Op {
     pub fn is_long(&self) -> bool {
         !matches!(
             self,
-            Op::Stage(_) | Op::StageAll | Op::Unstage(_) | Op::UnstageAll | Op::Discard(_)
+            Op::Stage(_)
+                | Op::StageAll
+                | Op::Unstage(_)
+                | Op::UnstageAll
+                | Op::Discard(_)
+                | Op::AddToGitignore(_)
         )
     }
 
@@ -167,6 +173,7 @@ impl Op {
             Op::Stage(_) | Op::StageAll => "Stage",
             Op::Unstage(_) | Op::UnstageAll => "Unstage",
             Op::Discard(_) => "Discard",
+            Op::AddToGitignore(_) => "Add to .gitignore",
             Op::Commit { .. } => "Commit",
             Op::Sync => "Sync",
             Op::UndoCommit => "Undo last commit",
@@ -226,6 +233,13 @@ impl Op {
         Some(match self {
             Op::Stage(_) | Op::StageAll | Op::Unstage(_) | Op::UnstageAll => return None,
             Op::Discard(c) => format!("Discarded changes in {} file(s)", c.len()),
+            Op::AddToGitignore(p) => {
+                if p.len() == 1 {
+                    format!("Added {} to .gitignore", p[0])
+                } else {
+                    format!("Added {} entries to .gitignore", p.len())
+                }
+            }
             Op::Commit { amend: true, .. } => "Commit amended".into(),
             Op::Commit { .. } => "Committed".into(),
             Op::UndoCommit => "Last commit undone".into(),
@@ -335,6 +349,7 @@ impl Op {
             Op::Unstage(p) => quiet(git::unstage(repo, p)),
             Op::UnstageAll => quiet(git::unstage_all(repo)),
             Op::Discard(c) => quiet(git::discard(repo, c)),
+            Op::AddToGitignore(p) => quiet(git::add_to_gitignore(repo, p)),
             Op::Commit { message, amend, stage_all, .. } => {
                 if *stage_all {
                     git::stage_all(repo)?;
@@ -969,6 +984,14 @@ impl Jobs {
     pub fn open_file(&self, file: PathBuf) {
         self.spawn(move |reply| {
             if let Err(e) = guard(|| crate::launcher::open_file(&file)) {
+                reply.send(Msg::FileFailed(e));
+            }
+        });
+    }
+
+    pub fn reveal_in_explorer(&self, path: PathBuf) {
+        self.spawn(move |reply| {
+            if let Err(e) = guard(|| crate::launcher::reveal_in_explorer(&path)) {
                 reply.send(Msg::FileFailed(e));
             }
         });

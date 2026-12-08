@@ -136,3 +136,28 @@ pub fn setup(ctx: &egui::Context) {
         });
     }
 }
+
+/// Adjust spacing and control density for both light and dark themes.
+pub fn apply_density(ctx: &egui::Context, compact: bool) {
+    use egui::{Theme, vec2};
+    for theme in [Theme::Light, Theme::Dark] {
+        ctx.style_mut_of(theme, |s| {
+            if compact {
+                s.spacing.item_spacing = vec2(5.0, 3.0);
+                s.spacing.button_padding = vec2(7.0, 2.5);
+                s.spacing.interact_size.y = 22.0;
+            } else {
+                s.spacing.item_spacing = vec2(6.0, 5.0);
+                s.spacing.button_padding = vec2(9.0, 4.0);
+                s.spacing.interact_size.y = 26.0;
+            }
+        });
+    }
+}
+
+/// Frame with comfortable inner padding for `egui::Modal` dialogs.
+pub fn modal_frame(ctx: &egui::Context) -> egui::Frame {
+    let mut frame = egui::Frame::window(&ctx.global_style());
+    frame.inner_margin = egui::Margin::same(20);
+    frame
+}

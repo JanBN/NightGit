@@ -85,8 +85,9 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .fixed_size(vec2(520.0, 455.0))
+            .fixed_size(vec2(520.0, 500.0))
             .show(ctx, |ui| {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 // Appearance section.
                 ui.label(RichText::new("APPEARANCE").font(semibold(11.5)).color(p.text_dim));
                 ui.add_space(4.0);
@@ -99,6 +100,56 @@ impl App {
                                 .fill(if active { p.selected } else { p.panel_bg });
                             if ui.add(btn).clicked() {
                                 self.settings.set_theme_mode(mode);
+                                self.apply_theme(ctx);
+                            }
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("UI Scale");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut scale = self.settings.ui_scale;
+                        if (scale - 1.0).abs() > 0.001 && ui.small_button("Reset").clicked() {
+                            scale = 1.0;
+                        }
+                        if ui.small_button("+").on_hover_text("Zoom in (Ctrl+=)").clicked() {
+                            scale = (scale + 0.05).min(1.50);
+                        }
+                        let pct = (scale * 200.0).round() / 2.0;
+                        let label = if pct.fract().abs() < 0.01 {
+                            format!("{pct:.0}%")
+                        } else {
+                            format!("{pct:.1}%")
+                        };
+                        ui.label(
+                            RichText::new(label)
+                                .monospace()
+                                .color(p.text),
+                        );
+                        if ui.small_button("−").on_hover_text("Zoom out (Ctrl+-)").clicked() {
+                            scale = (scale - 0.05).max(0.80);
+                        }
+                        let slider = egui::Slider::new(&mut scale, 0.80..=1.50)
+                            .step_by(0.005)
+                            .show_value(false);
+                        ui.add_sized(vec2(120.0, 18.0), slider);
+                        if (scale - self.settings.ui_scale).abs() > 0.001 {
+                            self.settings.set_ui_scale(scale);
+                            self.apply_theme(ctx);
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Density");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        for (label, compact) in [("Compact", true), ("Comfortable", false)] {
+                            let active = self.settings.compact_mode == compact;
+                            let btn = egui::Button::new(label)
+                                .fill(if active { p.selected } else { p.panel_bg });
+                            if ui.add(btn).clicked() {
+                                self.settings.set_compact_mode(compact);
                                 self.apply_theme(ctx);
                             }
                         }
@@ -263,6 +314,7 @@ impl App {
                             close = true;
                         }
                     });
+                });
                 });
             });
 

@@ -20,6 +20,7 @@ pub enum Icon {
     Fetch,
     Pull,
     Push,
+    Publish,
     Stash,
     More,
     ChevronDown,
@@ -109,6 +110,16 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(0.0, 6.0), (0.0, -2.5)]);
             line(&[(-3.5, 1.0), (0.0, -2.5), (3.5, 1.0)]);
             line(&[(-5.0, -5.5), (5.0, -5.5)]);
+        }
+        Icon::Publish => {
+            // Cloud outline with an upward arrow in the center.
+            arc(-3.8, 1.0, 2.2, 90.0, 285.0);
+            arc(0.0, -1.2, 3.2, 180.0, 360.0);
+            arc(3.8, 1.0, 2.2, 255.0, 450.0);
+            line(&[(-3.8, 3.2), (-2.2, 3.2)]);
+            line(&[(2.2, 3.2), (3.8, 3.2)]);
+            line(&[(0.0, 5.5), (0.0, -0.5)]);
+            line(&[(-2.5, 2.0), (0.0, -0.5), (2.5, 2.0)]);
         }
         Icon::More => {
             for x in [-5.0, 0.0, 5.0] {

@@ -447,6 +447,27 @@ fn diff_tool_handles_binary_files() {
     assert!(h.shows("Binary file"));
 }
 
+#[test]
+fn diff_tool_handles_ico_images() {
+    let encode_ico = |rgba: [u8; 4]| -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba(rgba));
+        let mut buf = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut buf, image::ImageFormat::Ico).unwrap();
+        buf.into_inner()
+    };
+    let repo = Repo::new();
+    std::fs::write(repo.path().join("icon.ico"), encode_ico([255, 0, 0, 255])).unwrap();
+    repo.git(&["add", "icon.ico"]);
+    repo.git(&["commit", "-qm", "first"]);
+    std::fs::write(repo.path().join("icon.ico"), encode_ico([0, 255, 0, 255])).unwrap();
+
+    let mut h = Harness::new();
+    let mut view = DiffTool::working(repo.path(), modified("icon.ico"), false, &h.ctx);
+    h.settle(&mut view, DiffTool::idle);
+    assert!(!h.shows("Binary file"));
+    assert!(h.shows("2×2"));
+}
+
 /// main and side change the same line.
 fn conflicted_repo() -> Repo {
     let repo = Repo::new();

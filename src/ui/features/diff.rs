@@ -156,6 +156,7 @@ pub(super) fn load(
     change: &FileChange,
     mode: &Mode,
     force: bool,
+    ignore_ws: bool,
 ) -> git::GitResult<Loaded> {
     let mut doc = Loaded::empty();
     let source = match mode {
@@ -198,24 +199,34 @@ pub(super) fn load(
     doc.new_lines = contents.new.as_deref().map(code::lines).unwrap_or_default();
 
     doc.patch = match mode {
-        Mode::Working { staged } => match git::file_patch(repo, change, *staged) {
-            Ok(patch) => patch,
-            // Not UTF-8 and the like: still show it, only without line actions.
-            Err(reason) => {
-                let text = git::diff_file(repo, change, *staged).map_err(|_| reason.clone())?;
-                doc.note = Some(reason);
+        Mode::Working { staged } => {
+            if ignore_ws {
+                let text = git::diff_file_opts(repo, change, *staged, true)?;
+                doc.note = Some("Whitespace changes hidden (disable Ignore ws to stage lines).".into());
                 git::parse_diff(&text)
+            } else {
+                match git::file_patch(repo, change, *staged) {
+                    Ok(patch) => patch,
+                    // Not UTF-8 and the like: still show it, only without line actions.
+                    Err(reason) => {
+                        let text = git::diff_file(repo, change, *staged).map_err(|_| reason.clone())?;
+                        doc.note = Some(reason);
+                        git::parse_diff(&text)
+                    }
+                }
             }
-        },
+        }
         Mode::Readonly(source) => {
             let text = match source {
-                DiffSource::WorkTree => git::diff_file(repo, change, false)?,
-                DiffSource::Staged => git::diff_file(repo, change, true)?,
+                DiffSource::WorkTree => git::diff_file_opts(repo, change, false, ignore_ws)?,
+                DiffSource::Staged => git::diff_file_opts(repo, change, true, ignore_ws)?,
                 DiffSource::Commit(hash) if change.kind == ChangeKind::Untracked => {
                     git::stash_diff(repo, hash, change)?
                 }
-                DiffSource::Commit(hash) => git::commit_diff(repo, hash, &change.path)?,
-                DiffSource::Range(from, to) => git::compare_diff(repo, from, to, false, change)?,
+                DiffSource::Commit(hash) => git::commit_diff_opts(repo, hash, &change.path, ignore_ws)?,
+                DiffSource::Range(from, to) => {
+                    git::compare_diff(repo, from, to, ignore_ws, change)?
+                }
             };
             git::parse_diff(&text)
         }
@@ -271,6 +282,7 @@ pub struct DiffTool {
     current: Option<usize>,
     split: bool,
     full: bool,
+    ignore_ws: bool,
     expanded: HashSet<usize>,
     selection: BTreeSet<LineId>,
     /// Selection kept while extending by dragging.
@@ -330,6 +342,7 @@ impl DiffTool {
             current: None,
             split: pref(ctx, "diff-split"),
             full: pref(ctx, "diff-full"),
+            ignore_ws: pref(ctx, "diff-ignore-ws"),
             expanded: HashSet::new(),
             selection: BTreeSet::new(),
             base: BTreeSet::new(),
@@ -356,9 +369,14 @@ impl DiffTool {
 
     fn reload(&mut self) {
         self.image_textures = None;
-        let (repo, change, mode, force) =
-            (self.repo.clone(), self.change.clone(), self.mode.clone(), self.force_large);
-        self.load.start(&self.ctx, move || load(&repo, &change, &mode, force));
+        let (repo, change, mode, force, ignore_ws) = (
+            self.repo.clone(),
+            self.change.clone(),
+            self.mode.clone(),
+            self.force_large,
+            self.ignore_ws,
+        );
+        self.load.start(&self.ctx, move || load(&repo, &change, &mode, force, ignore_ws));
     }
 
     fn rebuild(&mut self) {
@@ -564,7 +582,8 @@ impl DiffTool {
         let mut action = None;
         let mut open = None;
         let mut view_changed = false;
-        let (mut split, mut full) = (self.split, self.full);
+        let mut ws_changed = false;
+        let (mut split, mut full, mut ignore_ws) = (self.split, self.full, self.ignore_ws);
         let close = common::header(ui, name, &context, !self.embedded, |ui| {
             if !self.embedded {
                 if ui.button("Blame").clicked() {
@@ -607,6 +626,10 @@ impl DiffTool {
                         .toggle_value(&mut full, "Full file")
                         .on_hover_text("Show all unchanged lines")
                         .changed();
+                    ws_changed |= ui
+                        .toggle_value(&mut ignore_ws, "Ignore ws")
+                        .on_hover_text("Ignore whitespace changes (-w)")
+                        .changed();
                     ui.separator();
                     let some = !self.changes.is_empty();
                     let prev = common::button(ui, some, "Prev");
@@ -637,6 +660,12 @@ impl DiffTool {
             }
             self.current = None;
             self.rebuild();
+        }
+        if ws_changed {
+            self.ignore_ws = ignore_ws;
+            set_pref(ui.ctx(), "diff-ignore-ws", ignore_ws);
+            self.current = None;
+            self.reload();
         }
         if let Some(forward) = jump {
             self.jump(forward);
@@ -937,6 +966,17 @@ impl DiffTool {
                         );
                     }
                     i += 1;
+                }
+                // Click or drag on the marker strip to jump directly to that part of the diff.
+                let strip = Rect::from_min_max(pos2(bar_x0 - 3.0, track.top()), pos2(bar_x1, track.bottom()));
+                let strip_resp = ui
+                    .interact(strip, ui.scope_id().with("diff-minimap"), Sense::click_and_drag())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if (strip_resp.clicked() || strip_resp.dragged())
+                    && let Some(pos) = strip_resp.interact_pointer_pos()
+                {
+                    let frac = ((pos.y - track.top()) / h).clamp(0.0, 1.0);
+                    self.scroll_to = Some(((frac * total) as usize).min(self.rows.len().saturating_sub(1)));
                 }
             }
         }
