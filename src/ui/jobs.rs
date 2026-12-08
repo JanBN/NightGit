@@ -1,4 +1,8 @@
 //! Background execution. Every git call goes through here; results arrive as [`Msg`].
+use crate::azure::{
+    self, AzureRepo,
+    api::{AzureProjectRepo, CreatePrRequest, PrThread, PullRequest, RepoOverview, WorkItem},
+};
 use crate::git::{
     self, BranchInfo, BulkOp, BulkResult, CheckoutOutcome, Comparison, GitResult, MergeOptions,
     MergeOutcome, MergePreview, Remote, Stash, StashOptions, StashOutcome, Submodule, Worktree,
@@ -64,6 +68,7 @@ pub enum Op {
     ResetConflicts,
     WorktreeAdd { path: PathBuf, target: WorktreeTarget },
     WorktreeRemove { path: PathBuf, force: bool },
+    WorktreeRemoveBulk { paths: Vec<PathBuf>, force: bool },
     WorktreePrune,
     WorktreeLock { path: PathBuf, reason: String },
     WorktreeUnlock(PathBuf),
@@ -198,6 +203,7 @@ impl Op {
             Op::ResetConflicts => "Reset conflicts",
             Op::WorktreeAdd { .. } => "Add worktree",
             Op::WorktreeRemove { .. } => "Remove worktree",
+            Op::WorktreeRemoveBulk { .. } => "Remove worktrees",
             Op::WorktreePrune => "Prune worktrees",
             Op::WorktreeLock { .. } => "Lock worktree",
             Op::WorktreeUnlock(_) => "Unlock worktree",
@@ -263,6 +269,7 @@ impl Op {
             Op::ResetConflicts => "Conflicted state reset".into(),
             Op::WorktreeAdd { .. } => "Worktree added".into(),
             Op::WorktreeRemove { .. } => "Worktree removed".into(),
+            Op::WorktreeRemoveBulk { paths, .. } => format!("Removed {} worktree(s)", paths.len()),
             Op::WorktreePrune => "Worktrees pruned".into(),
             Op::WorktreeLock { .. } => "Worktree locked".into(),
             Op::WorktreeUnlock(_) => "Worktree unlocked".into(),
@@ -451,6 +458,17 @@ impl Op {
             Op::ResetConflicts => text(git::reset_conflicts(repo)),
             Op::WorktreeAdd { path, target } => text(git::add_worktree(repo, path, target)),
             Op::WorktreeRemove { path, force } => text(git::remove_worktree(repo, path, *force)),
+            Op::WorktreeRemoveBulk { paths, force } => {
+                let failed: Vec<String> = paths
+                    .iter()
+                    .filter_map(|path| git::remove_worktree(repo, path, *force).err())
+                    .collect();
+                if failed.is_empty() {
+                    Ok(Done::default())
+                } else {
+                    Err(failed.join("\n"))
+                }
+            }
             Op::WorktreePrune => text(git::prune_worktrees(repo)),
             Op::WorktreeLock { path, reason } => text(git::lock_worktree(repo, path, reason)),
             Op::WorktreeUnlock(path) => text(git::unlock_worktree(repo, path)),
@@ -524,6 +542,10 @@ pub enum Data {
     Submodules(GitResult<Vec<Submodule>>),
     Comparison(GitResult<Comparison>),
     MergePreview(GitResult<MergePreview>),
+    AzureOverview(GitResult<RepoOverview>),
+    AzurePrList(GitResult<Vec<PullRequest>>),
+    AzurePrThreads { pr_id: u64, result: GitResult<Vec<PrThread>> },
+    AzureWorkItems(GitResult<Vec<WorkItem>>),
 }
 
 pub enum Msg {
@@ -562,6 +584,10 @@ pub enum Msg {
     Tools(Vec<Tool>),
     ToolOpened(Tool, Result<(), String>),
     FileFailed(String),
+    AzureRepoDetected { repo: PathBuf, azure: Option<(String, AzureRepo)> },
+    AzurePrCreated(GitResult<PullRequest>),
+    AzureOrgRepos(GitResult<Vec<AzureProjectRepo>>),
+    AzureWorkItemLookup(GitResult<Vec<WorkItem>>),
 }
 
 /// Linked worktrees of a main working tree, read from its git folder (no process).
@@ -773,6 +799,66 @@ impl Jobs {
         self.on(&self.query, move || {
             let result = guard(|| git::commit_message(&repo, &head));
             Msg::HeadMessage { repo, result }
+        });
+    }
+
+    pub fn detect_azure_repo(&self, repo: PathBuf, custom_hosts: Vec<String>) {
+        self.on(&self.query, move || {
+            let remotes = git::remote_list(&repo).unwrap_or_default();
+            let detected = azure::detect_repo(
+                remotes.iter().map(|r| (r.name.as_str(), r.fetch_url.as_str())),
+                &custom_hosts,
+            );
+            Msg::AzureRepoDetected { repo, azure: detected }
+        });
+    }
+
+    pub fn create_azure_pr(&self, az: AzureRepo, req: CreatePrRequest) {
+        self.spawn(move |reply| {
+            let result = guard(|| {
+                let auth = azure::auth::resolve(&az);
+                azure::api::create_pull_request(&az, &auth, &req)
+            });
+            reply.send(Msg::AzurePrCreated(result));
+        });
+    }
+
+    pub fn list_azure_org_repos(&self, base_url: String) {
+        self.spawn(move |reply| {
+            let result = guard(|| {
+                // Parse host & org from org URL like https://dev.azure.com/myorg
+                let trimmed = base_url.trim().trim_end_matches('/');
+                let rest = trimmed
+                    .strip_prefix("https://")
+                    .or_else(|| trimmed.strip_prefix("http://"))
+                    .unwrap_or(trimmed);
+                let (host, org) = if let Some((h, o)) = rest.split_once('/') {
+                    (h.to_string(), o.split('/').next().unwrap_or("").to_string())
+                } else {
+                    (rest.to_string(), rest.split('.').next().unwrap_or("").to_string())
+                };
+                let dummy = AzureRepo {
+                    base_url: trimmed.to_string(),
+                    host,
+                    org,
+                    project: String::new(),
+                    repo: String::new(),
+                    is_cloud: trimmed.contains("dev.azure.com") || trimmed.contains("visualstudio.com"),
+                };
+                let auth = azure::auth::resolve(&dummy);
+                azure::api::list_org_repos(trimmed, &auth)
+            });
+            reply.send(Msg::AzureOrgRepos(result));
+        });
+    }
+
+    pub fn lookup_azure_work_items(&self, az: AzureRepo, ids: Vec<u64>) {
+        self.spawn(move |reply| {
+            let result = guard(|| {
+                let auth = azure::auth::resolve(&az);
+                azure::api::get_work_items(&az, &auth, &ids)
+            });
+            reply.send(Msg::AzureWorkItemLookup(result));
         });
     }
 

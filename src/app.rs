@@ -1,4 +1,8 @@
 //! Application state, background event handling and the top level layout.
+use crate::azure::{
+    self, AzureRepo,
+    api::{PrThread, PullRequest, RepoOverview, WorkItem},
+};
 use crate::config::{Config, RepoEntry};
 use crate::settings_db::{SettingsDb, ShortcutAction};
 use crate::ui::palette::CommandPalette;
@@ -8,6 +12,7 @@ use crate::launcher::Tool;
 use crate::git::{BranchInfo, Remote, Stash, Submodule, Worktree};
 use crate::model::*;
 use crate::theme::{self, Palette};
+use crate::ui::azure_page::{AzureSection, PrStatusFilter};
 use crate::ui::branches::{Scope, StatusFilter, Switcher};
 use crate::ui::bulk::Bulk;
 use crate::ui::changes::Changes;
@@ -106,6 +111,15 @@ pub(crate) struct View {
     pub signing_config: Option<SigningConfig>,
     pub commit_template: Option<Option<String>>,
     pub recent_messages: Option<Vec<String>>,
+    pub azure_repo: Option<(String, AzureRepo)>,
+    pub azure_overview: Slot<RepoOverview>,
+    pub azure_pr_list: Slot<Vec<PullRequest>>,
+    pub azure_pr_threads: Slot<Vec<PrThread>>,
+    pub azure_work_items: Slot<Vec<WorkItem>>,
+    pub azure_section: AzureSection,
+    pub azure_pr_filter: PrStatusFilter,
+    pub azure_pr_selected: Option<u64>,
+    pub azure_work_item_cache: HashMap<u64, WorkItem>,
 }
 
 pub struct App {
@@ -148,6 +162,7 @@ pub struct App {
     pub(crate) branch_scope: Scope,
     pub(crate) branch_status: StatusFilter,
     pub(crate) branch_selected: HashSet<(String, bool)>,
+    pub(crate) worktree_selected: HashSet<PathBuf>,
     pub(crate) bulk: Option<Bulk>,
     /// Running clones.
     pub(crate) cloning: usize,
@@ -227,6 +242,7 @@ impl App {
             branch_scope: Scope::default(),
             branch_status: StatusFilter::default(),
             branch_selected: HashSet::new(),
+            worktree_selected: HashSet::new(),
             bulk: None,
             cloning: 0,
             typing: false,
@@ -301,11 +317,14 @@ impl App {
         self.view.log_options.max_count = LOG_PAGE;
         self.switcher = None;
         self.branch_selected.clear();
+        self.worktree_selected.clear();
         self.watch = Some(RepoWatch::new(&path, ctx.clone()));
         self.watch_since = None;
         self.request_status(&path);
         self.request_log();
-        self.jobs.branches(path);
+        self.jobs.branches(path.clone());
+        self.jobs
+            .detect_azure_repo(path, self.settings.azure_custom_hosts.clone());
         // The page stays the same, which makes comparing repositories easy.
         if self.page != Page::Stashes {
             self.load_stashes();
@@ -538,7 +557,7 @@ impl App {
         }
     }
 
-    fn graph_action(&mut self, action: GraphAction) {
+    fn graph_action(&mut self, ctx: &egui::Context, action: GraphAction) {
         let Some(repo) = self.selected().cloned() else {
             return;
         };
@@ -579,6 +598,21 @@ impl App {
             GraphAction::Merge(rev) => return self.request_merge(rev),
             GraphAction::InteractiveRebase(base) => return self.open_rebase(base),
             GraphAction::Compare(hash) => return self.compare_with_current(hash),
+            GraphAction::OpenCommitOnAzure(hash) => {
+                if let Some((_, az)) = &self.view.azure_repo {
+                    let url = az.commit_url(&hash);
+                    self.open_azure_url(&url);
+                }
+                return;
+            }
+            GraphAction::CopyAzureCommitLink(hash) => {
+                if let Some((_, az)) = &self.view.azure_repo {
+                    let url = az.commit_url(&hash);
+                    ctx.copy_text(url);
+                    self.toasts.push(ToastKind::Info, "Copied Azure DevOps commit link", "");
+                }
+                return;
+            }
             GraphAction::Rebase(rev) => confirm(Op::Rebase(rev)),
             GraphAction::CherryPick(hash) => confirm(Op::CherryPick(hash)),
             GraphAction::Revert(hash) => confirm(Op::Revert(hash)),
@@ -827,6 +861,15 @@ impl App {
                     if signature.is_some() {
                         details.signature = signature;
                     }
+                    if let (Some((_, az)), Some(msg)) = (&self.view.azure_repo, &details.message) {
+                        let missing: Vec<u64> = azure::extract_work_item_ids(msg)
+                            .into_iter()
+                            .filter(|id| !self.view.azure_work_item_cache.contains_key(id))
+                            .collect();
+                        if !missing.is_empty() {
+                            self.jobs.lookup_azure_work_items(az.clone(), missing);
+                        }
+                    }
                 }
             }
             Msg::HeadMessage { repo, result } => {
@@ -864,6 +907,43 @@ impl App {
                         format!("Could not open {}", tool.label()),
                         e,
                     );
+                }
+            }
+            Msg::AzureRepoDetected { repo, azure } => {
+                if self.selected() == Some(&repo) {
+                    self.view.azure_repo = azure;
+                    self.view.graph.has_azure = self.view.azure_repo.is_some();
+                    if self.view.azure_repo.is_some() {
+                        self.refresh_azure();
+                    } else if self.page == Page::Azure {
+                        self.page = Page::Graph;
+                    }
+                }
+            }
+            Msg::AzurePrCreated(result) => match result {
+                Ok(pr) => {
+                    self.toasts.push(
+                        ToastKind::Success,
+                        format!("Created PR #{}", pr.id),
+                        pr.title.clone(),
+                    );
+                    self.refresh_azure();
+                    self.open_azure_url(&pr.url);
+                }
+                Err(e) => {
+                    self.toasts.push(ToastKind::Error, "Could not create Pull Request", e);
+                }
+            },
+            Msg::AzureOrgRepos(result) => {
+                if let Some(Dialog::Clone { azure_repos, .. }) = &mut self.dialog {
+                    *azure_repos = Some(result);
+                }
+            }
+            Msg::AzureWorkItemLookup(result) => {
+                if let Ok(items) = result {
+                    for wi in items {
+                        self.view.azure_work_item_cache.insert(wi.id, wi);
+                    }
                 }
             }
         }
@@ -922,6 +1002,19 @@ impl App {
                 self.reload_history();
                 self.reload_page();
             }
+            if matches!(
+                op,
+                Op::RemoteAdd { .. } | Op::RemoteRemove(_) | Op::RemoteEdit { .. }
+            ) {
+                self.jobs
+                    .detect_azure_repo(repo.clone(), self.settings.azure_custom_hosts.clone());
+            } else if matches!(
+                op,
+                Op::Fetch | Op::Push | Op::ForcePush | Op::Publish { .. }
+            ) && self.view.azure_repo.is_some()
+            {
+                self.refresh_azure();
+            }
             self.refresh_overlay();
             // Take the user straight to the resolution.
             if conflicts && self.dialog.is_none() && !self.has_unsaved_work() {
@@ -974,6 +1067,7 @@ impl App {
                     favorite: false,
                     group_id: None,
                     order: next_order,
+                    worktrees_collapsed: false,
                 });
                 added.push(path);
             }
@@ -1338,6 +1432,7 @@ impl App {
                     Page::Worktrees => self.worktrees_ui(ui),
                     Page::Remotes => self.remotes_ui(ui),
                     Page::Submodules => self.submodules_ui(ui),
+                    Page::Azure => self.azure_ui(ui),
                     Page::Graph => {
                         if let Some(error) = &self.view.log_error {
                             widgets::empty_state(ui, "Could not read the history", error);
@@ -1346,7 +1441,7 @@ impl App {
                         } else if let Some(action) =
                             self.view.graph.show(ui, &mut self.avatars, &self.view.signatures)
                         {
-                            self.graph_action(action);
+                            self.graph_action(ui.ctx(), action);
                         }
                     }
                 }

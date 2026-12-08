@@ -23,6 +23,7 @@ pub enum Page {
     Worktrees,
     Remotes,
     Submodules,
+    Azure,
 }
 
 /// What an open feature view shows; used to highlight rows and to follow file moves.
@@ -172,6 +173,11 @@ impl App {
                 self.jobs.load(id, move || Data::Remotes(git::remote_list(&repo)));
             }
             Page::Submodules => self.load_submodules(),
+            Page::Azure => {
+                if self.view.azure_overview.data.is_none() {
+                    self.refresh_azure();
+                }
+            }
         }
     }
 
@@ -223,6 +229,20 @@ impl App {
                 if let Some(dialog) = &mut self.dialog {
                     dialog.set_preview(generation, d);
                 }
+            }
+            Data::AzureOverview(d) => {
+                view.azure_overview.accept(generation, d);
+            }
+            Data::AzurePrList(d) => {
+                view.azure_pr_list.accept(generation, d);
+            }
+            Data::AzurePrThreads { pr_id, result } => {
+                if view.azure_pr_selected == Some(pr_id) {
+                    view.azure_pr_threads.accept(generation, result);
+                }
+            }
+            Data::AzureWorkItems(d) => {
+                view.azure_work_items.accept(generation, d);
             }
         }
     }
@@ -469,6 +489,16 @@ impl App {
             ] {
                 if widgets::tab(ui, label, count, self.page == page).clicked() {
                     target = Some(page);
+                }
+            }
+            if self.view.azure_repo.is_some() {
+                let pr_count = self
+                    .view
+                    .azure_overview
+                    .items()
+                    .map_or(0, |o| o.pull_requests.len());
+                if widgets::tab(ui, "Azure DevOps", pr_count, self.page == Page::Azure).clicked() {
+                    target = Some(Page::Azure);
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -1,5 +1,6 @@
 //! Branches page and the quick branch switcher.
 use crate::app::App;
+use crate::azure;
 use crate::git::{BranchInfo, Remote};
 use crate::theme::Palette;
 use crate::ui::dialogs::{Cleanup, Dialog};
@@ -54,6 +55,9 @@ enum Action {
     OpenWorktree(PathBuf),
     ShowInGraph(String),
     ToggleFavorite(String),
+    OpenOnAzure(String),
+    OpenPrOnAzure(u64),
+    CreatePr(String),
 }
 
 /// A local branch that is safe to offer for cleanup.
@@ -76,6 +80,8 @@ fn menu(
     is_fav: bool,
     remotes: &[Remote],
     upstreams: &[&str],
+    has_azure: bool,
+    pr_id: Option<u64>,
     out: &mut Option<Action>,
 ) {
     ui.set_min_width(230.0);
@@ -134,13 +140,36 @@ fn menu(
         }
     }
     ui.separator();
+    if has_azure {
+        if ui.button("Open branch in Azure DevOps ↗").clicked() {
+            *out = Some(Action::OpenOnAzure(name()));
+            ui.close();
+        }
+        if let Some(id) = pr_id {
+            if ui.button(format!("Open PR #{id} in Azure DevOps ↗")).clicked() {
+                *out = Some(Action::OpenPrOnAzure(id));
+                ui.close();
+            }
+        } else if ui.button("Create Pull Request…").clicked() {
+            *out = Some(Action::CreatePr(name()));
+            ui.close();
+        }
+        ui.separator();
+    }
     if ui.button("Copy name").clicked() {
         ui.ctx().copy_text(b.name.clone());
         ui.close();
     }
 }
 
-fn paint_row(ui: &egui::Ui, rect: Rect, b: &BranchInfo, right_reserved: f32) {
+fn paint_row(
+    ui: &egui::Ui,
+    rect: Rect,
+    b: &BranchInfo,
+    right_reserved: f32,
+    pr_badge: Option<(u64, bool, bool)>,
+    build_ok: Option<bool>,
+) {
     let p = Palette::of(ui);
     let painter = ui.painter();
     let (top, bottom) = (rect.top() + 15.0, rect.bottom() - 14.0);
@@ -173,6 +202,27 @@ fn paint_row(ui: &egui::Ui, rect: Rect, b: &BranchInfo, right_reserved: f32) {
     }
     if b.worktree.is_some() && !b.is_current {
         x += widgets::pill(painter, x, top, "worktree", p.conflict);
+    }
+    if let Some((pr_id, is_draft, has_conflicts)) = pr_badge {
+        let label = if is_draft {
+            format!("PR #{pr_id} (draft)")
+        } else if has_conflicts {
+            format!("PR #{pr_id} !")
+        } else {
+            format!("PR #{pr_id}")
+        };
+        let color = if has_conflicts {
+            p.deleted
+        } else if is_draft {
+            p.text_dim
+        } else {
+            p.accent
+        };
+        x += widgets::pill(painter, x, top, &label, color);
+    }
+    if let Some(ok) = build_ok {
+        let color = if ok { p.added } else { p.deleted };
+        painter.circle_filled(pos2(x + 4.0, top), 4.0, color);
     }
 
     // Sync state against the upstream.
@@ -411,7 +461,28 @@ impl App {
                     let key = (b.name.clone(), b.is_remote);
                     let is_checked = self.branch_selected.contains(&key);
                     let (rect, response) = widgets::list_row(ui, ROW, is_checked);
-                    paint_row(ui, rect, b, 44.0);
+                    let has_azure = self.view.azure_repo.is_some();
+                    let remote_names: Vec<&str> = remotes.iter().map(|r| r.name.as_str()).collect();
+                    let bare_branch = if b.is_remote {
+                        azure::strip_remote_prefix(&b.name, &remote_names)
+                    } else {
+                        b.name.as_str()
+                    };
+                    let ov = self.view.azure_overview.items();
+                    let matching_pr = ov.and_then(|o| {
+                        o.pull_requests
+                            .iter()
+                            .find(|pr| pr.source_branch == bare_branch)
+                    });
+                    let pr_badge = matching_pr.map(|pr| (pr.id, pr.is_draft, pr.has_conflicts()));
+                    let build_ok = ov.and_then(|o| {
+                        o.builds
+                            .iter()
+                            .find(|bld| bld.source_branch == bare_branch && bld.result.is_some())
+                            .map(|bld| bld.is_success())
+                    });
+                    let pr_id = matching_pr.map(|pr| pr.id);
+                    paint_row(ui, rect, b, 44.0, pr_badge, build_ok);
 
                     let cb_rect = Rect::from_min_size(
                         pos2(rect.left() + 8.0, rect.center().y - 10.0),
@@ -449,7 +520,7 @@ impl App {
                     widgets::row_actions(ui, rect, id, |ui| {
                         let more = widgets::icon_button(ui, Icon::More, "Branch actions");
                         egui::Popup::menu(&more)
-                            .show(|ui| menu(ui, b, is_fav, remotes, &upstreams, &mut action));
+                            .show(|ui| menu(ui, b, is_fav, remotes, &upstreams, has_azure, pr_id, &mut action));
                         if is_fav || row_hovered {
                             let p = Palette::of(ui);
                             let star = if is_fav { "★" } else { "☆" };
@@ -478,7 +549,7 @@ impl App {
                             None => Action::Checkout(b.name.clone()),
                         });
                     }
-                    response.context_menu(|ui| menu(ui, b, is_fav, remotes, &upstreams, &mut action));
+                    response.context_menu(|ui| menu(ui, b, is_fav, remotes, &upstreams, has_azure, pr_id, &mut action));
                 }
             });
 
@@ -569,6 +640,55 @@ impl App {
             }
             Action::ToggleFavorite(name) => {
                 self.settings.toggle_favorite_branch(&repo, &name);
+            }
+            Action::OpenOnAzure(name) => {
+                if let Some((_, az)) = &self.view.azure_repo {
+                    let remote_names: Vec<String> = self
+                        .view
+                        .remote_list
+                        .items()
+                        .map(|rs| rs.iter().map(|r| r.name.clone()).collect())
+                        .unwrap_or_default();
+                    let refs: Vec<&str> = remote_names.iter().map(String::as_str).collect();
+                    let branch = if name.contains('/') && refs.iter().any(|r| name.starts_with(&format!("{r}/"))) {
+                        azure::strip_remote_prefix(&name, &refs)
+                    } else {
+                        name.as_str()
+                    };
+                    let url = az.branch_url(branch);
+                    self.open_azure_url(&url);
+                }
+            }
+            Action::OpenPrOnAzure(id) => {
+                if let Some((_, az)) = &self.view.azure_repo {
+                    let url = az.pull_request_url(id);
+                    self.open_azure_url(&url);
+                }
+            }
+            Action::CreatePr(name) => {
+                if let Some((_, az)) = self.view.azure_repo.clone() {
+                    let target = self
+                        .view
+                        .azure_overview
+                        .items()
+                        .and_then(|o| o.default_branch.clone())
+                        .unwrap_or_else(|| "main".into());
+                    let title = name.rsplit('/').next().unwrap_or(&name).replace(['-', '_'], " ");
+                    let ids = azure::extract_work_item_ids(&format!("{name} {title}"))
+                        .into_iter()
+                        .map(|id| id.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.dialog = Some(Dialog::CreatePullRequest {
+                        az,
+                        source: name,
+                        target,
+                        title,
+                        description: String::new(),
+                        is_draft: false,
+                        work_items: ids,
+                    });
+                }
             }
         }
     }

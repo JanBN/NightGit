@@ -52,6 +52,8 @@ enum ListRow {
         depth: usize,
         child: bool,
         in_favorites: bool,
+        worktree_count: usize,
+        worktrees_collapsed: bool,
     },
 }
 
@@ -65,6 +67,10 @@ enum SidebarAction {
     CopyPath(PathBuf),
     RemoveRepo(PathBuf),
     PinWorktree(PathBuf),
+    ToggleWorktreesCollapse(PathBuf),
+    SetAllWorktreesCollapsed(bool),
+    NewWorktree(PathBuf),
+    RemoveWorktree(PathBuf),
     ToggleFavoritesCollapse,
     ToggleGroupCollapse(String),
     NewGroup(Option<String>),
@@ -255,6 +261,7 @@ impl App {
             rows.push(ListRow::FavoritesHeader { count: favs.len(), collapsed });
             if !collapsed {
                 for (entry, children) in favs {
+                    let wt_collapsed = entry.worktrees_collapsed && needle.is_empty();
                     rows.push(ListRow::Repo {
                         path: entry.path.clone(),
                         name: repo_name(&entry.path),
@@ -262,16 +269,22 @@ impl App {
                         depth: 0,
                         child: false,
                         in_favorites: true,
+                        worktree_count: children.len(),
+                        worktrees_collapsed: wt_collapsed,
                     });
-                    for child_path in children {
-                        rows.push(ListRow::Repo {
-                            path: child_path.clone(),
-                            name: repo_name(&child_path),
-                            favorite: false,
-                            depth: 0,
-                            child: true,
-                            in_favorites: true,
-                        });
+                    if !wt_collapsed {
+                        for child_path in children {
+                            rows.push(ListRow::Repo {
+                                path: child_path.clone(),
+                                name: repo_name(&child_path),
+                                favorite: false,
+                                depth: 0,
+                                child: true,
+                                in_favorites: true,
+                                worktree_count: 0,
+                                worktrees_collapsed: false,
+                            });
+                        }
                     }
                 }
             }
@@ -409,6 +422,7 @@ impl App {
             }
             if let Some(entries) = repos_by_group.get(&key) {
                 for (entry, children) in entries {
+                    let wt_collapsed = entry.worktrees_collapsed && needle.is_empty();
                     rows.push(ListRow::Repo {
                         path: entry.path.clone(),
                         name: repo_name(&entry.path),
@@ -416,16 +430,22 @@ impl App {
                         depth,
                         child: false,
                         in_favorites: false,
+                        worktree_count: children.len(),
+                        worktrees_collapsed: wt_collapsed,
                     });
-                    for child_path in children {
-                        rows.push(ListRow::Repo {
-                            path: child_path.clone(),
-                            name: repo_name(child_path),
-                            favorite: false,
-                            depth,
-                            child: true,
-                            in_favorites: false,
-                        });
+                    if !wt_collapsed {
+                        for child_path in children {
+                            rows.push(ListRow::Repo {
+                                path: child_path.clone(),
+                                name: repo_name(child_path),
+                                favorite: false,
+                                depth,
+                                child: true,
+                                in_favorites: false,
+                                worktree_count: 0,
+                                worktrees_collapsed: false,
+                            });
+                        }
                     }
                 }
             }
@@ -851,6 +871,23 @@ impl App {
                             ui.close();
                         }
                     }
+                    if self.repos.values().any(|s| !s.linked.is_empty()) {
+                        ui.separator();
+                        if ui.button("Expand all worktrees").clicked() {
+                            for entry in &mut self.config.repos {
+                                entry.worktrees_collapsed = false;
+                            }
+                            self.save_config();
+                            ui.close();
+                        }
+                        if ui.button("Collapse all worktrees").clicked() {
+                            for entry in &mut self.config.repos {
+                                entry.worktrees_collapsed = true;
+                            }
+                            self.save_config();
+                            ui.close();
+                        }
+                    }
                 });
                 let add = widgets::icon_button(ui, Icon::Plus, "Add, clone or create");
                 egui::Popup::menu(&add).show(|ui| {
@@ -1144,6 +1181,8 @@ impl App {
                             depth,
                             child,
                             in_favorites,
+                            worktree_count,
+                            worktrees_collapsed,
                         } => {
                             let sense = if *child { Sense::click() } else { Sense::click_and_drag() };
                             let (rect, response) = ui.allocate_exact_size(
@@ -1157,7 +1196,7 @@ impl App {
                             if (up || down) && active_row_index == Some(index) {
                                 ui.scroll_to_rect(rect, None);
                             }
-                            self.paint_repo_row(
+                            let wt_pill_rect = self.paint_repo_row(
                                 ui,
                                 rect,
                                 path,
@@ -1165,6 +1204,8 @@ impl App {
                                 *favorite,
                                 *depth,
                                 *child,
+                                *worktree_count,
+                                *worktrees_collapsed,
                                 selected,
                                 response.hovered() || highlighted,
                             );
@@ -1172,7 +1213,29 @@ impl App {
                             if !*child && response.drag_started() {
                                 self.repo_drag = Some(RepoDragItem::Repo(path.clone()));
                             }
-                            if response.clicked() {
+                            let mut wt_clicked = false;
+                            if let Some(wt_rect) = wt_pill_rect {
+                                let wt_resp = ui
+                                    .interact(
+                                        wt_rect,
+                                        ui.scope_id().with(("wt-toggle", path)),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_text(if *worktrees_collapsed {
+                                        format!("Show {worktree_count} worktree(s)")
+                                    } else {
+                                        format!("Hide {worktree_count} worktree(s)")
+                                    });
+                                if wt_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if wt_resp.clicked() {
+                                    wt_clicked = true;
+                                    action =
+                                        Some(SidebarAction::ToggleWorktreesCollapse(path.clone()));
+                                }
+                            }
+                            if !wt_clicked && response.clicked() {
                                 action = Some(SidebarAction::Select(path.clone()));
                             }
                             if !*child
@@ -1205,6 +1268,15 @@ impl App {
                                 }
                                 ui.separator();
                                 if *child {
+                                    if ui.button("New worktree…").clicked() {
+                                        action = Some(SidebarAction::NewWorktree(path.clone()));
+                                        ui.close();
+                                    }
+                                    if ui.button("Remove worktree…").clicked() {
+                                        action = Some(SidebarAction::RemoveWorktree(path.clone()));
+                                        ui.close();
+                                    }
+                                    ui.separator();
                                     if ui.button("Add to sidebar").clicked() {
                                         action = Some(SidebarAction::PinWorktree(path.clone()));
                                         ui.close();
@@ -1215,6 +1287,24 @@ impl App {
                                     }
                                     return;
                                 }
+                                if ui.button("New worktree…").clicked() {
+                                    action = Some(SidebarAction::NewWorktree(path.clone()));
+                                    ui.close();
+                                }
+                                if *worktree_count > 0 {
+                                    let wt_label = if *worktrees_collapsed {
+                                        format!("Expand worktrees ({worktree_count})")
+                                    } else {
+                                        format!("Collapse worktrees ({worktree_count})")
+                                    };
+                                    if ui.button(wt_label).clicked() {
+                                        action = Some(SidebarAction::ToggleWorktreesCollapse(
+                                            path.clone(),
+                                        ));
+                                        ui.close();
+                                    }
+                                }
+                                ui.separator();
                                 let fav_label = if *favorite {
                                     "Remove from favorites"
                                 } else {
@@ -1312,6 +1402,17 @@ impl App {
                         }
                         if ui.button("Collapse all groups").clicked() {
                             action = Some(SidebarAction::SetAllGroupsCollapsed(true));
+                            ui.close();
+                        }
+                    }
+                    if self.repos.values().any(|s| !s.linked.is_empty()) {
+                        ui.separator();
+                        if ui.button("Expand all worktrees").clicked() {
+                            action = Some(SidebarAction::SetAllWorktreesCollapsed(false));
+                            ui.close();
+                        }
+                        if ui.button("Collapse all worktrees").clicked() {
+                            action = Some(SidebarAction::SetAllWorktreesCollapsed(true));
                             ui.close();
                         }
                     }
@@ -1430,6 +1531,42 @@ impl App {
                 SidebarAction::NudgeRepo(path, delta) => self.nudge_repo(&path, delta),
                 SidebarAction::CopyPath(path) => ui.ctx().copy_text(path.display().to_string()),
                 SidebarAction::PinWorktree(path) => self.jobs.add_repo(path, false),
+                SidebarAction::ToggleWorktreesCollapse(path) => {
+                    if let Some(entry) = self.config.repos.iter_mut().find(|r| r.path == path) {
+                        entry.worktrees_collapsed = !entry.worktrees_collapsed;
+                        self.save_config();
+                    }
+                }
+                SidebarAction::SetAllWorktreesCollapsed(collapsed) => {
+                    for entry in &mut self.config.repos {
+                        entry.worktrees_collapsed = collapsed;
+                    }
+                    self.save_config();
+                }
+                SidebarAction::NewWorktree(path) => {
+                    let main = self.main_tree_of(&path);
+                    self.new_worktree_for(main, None);
+                }
+                SidebarAction::RemoveWorktree(path) => {
+                    let main = self.main_tree_of(&path);
+                    let dirty = self
+                        .repos
+                        .get(&path)
+                        .and_then(|s| s.status.as_ref())
+                        .map_or(0, |st| st.change_count());
+                    let locked = self
+                        .view
+                        .worktree_list
+                        .items()
+                        .is_some_and(|list| list.iter().any(|w| w.path == path && w.locked.is_some()));
+                    self.dialog = Some(Dialog::WorktreeRemove {
+                        repo: main,
+                        path,
+                        dirty,
+                        locked,
+                        force: false,
+                    });
+                }
                 SidebarAction::RemoveRepo(path) => {
                     let ctx = ui.ctx().clone();
                     self.remove_repo(&ctx, &path);
@@ -1488,9 +1625,11 @@ impl App {
         favorite: bool,
         depth: usize,
         child: bool,
+        worktree_count: usize,
+        worktrees_collapsed: bool,
         selected: bool,
         hover: bool,
-    ) {
+    ) -> Option<Rect> {
         let p = Palette::of(ui);
         let painter = ui.painter();
         let mut rect = rect;
@@ -1515,7 +1654,7 @@ impl App {
             painter.rect_filled(card, 7.0, p.hover);
         }
         let Some(state) = self.repos.get(path) else {
-            return;
+            return None;
         };
 
         let top = rect.top() + 15.0;
@@ -1558,6 +1697,35 @@ impl App {
             egui::Spinner::new().paint_at(ui, spot);
             right -= 20.0;
         }
+        let mut wt_pill_rect = None;
+        if !child && worktree_count > 0 {
+            let text = worktree_count.to_string();
+            let galley = painter.layout_no_wrap(text, semibold(11.0), p.accent);
+            let pill_w = 14.0 + galley.size().x + 10.0;
+            let pill_h = 18.0;
+            let pill_rect = Rect::from_min_size(
+                pos2(right - pill_w, top - pill_h / 2.0),
+                vec2(pill_w, pill_h),
+            );
+            painter.rect_filled(pill_rect, 9.0, p.accent.gamma_multiply(0.14));
+            let chevron = if worktrees_collapsed {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronDown
+            };
+            let icon_rect = Rect::from_center_size(
+                pos2(pill_rect.left() + 9.0, pill_rect.center().y),
+                vec2(10.0, 10.0),
+            );
+            widgets::paint_icon(painter, icon_rect, chevron, p.accent);
+            painter.galley(
+                pos2(pill_rect.left() + 16.0, pill_rect.center().y - galley.size().y / 2.0),
+                galley,
+                p.accent,
+            );
+            right -= pill_w + 6.0;
+            wt_pill_rect = Some(pill_rect);
+        }
 
         let mut left = rect.left() + 11.0;
         if favorite {
@@ -1588,6 +1756,7 @@ impl App {
             right_bottom - left,
             &[(&line, FontId::proportional(11.5), color)],
         );
+        wt_pill_rect
     }
 
     /// Clone dialog, defaulting to the folder the current repository lives in.
@@ -1603,6 +1772,10 @@ impl App {
             name: String::new(),
             name_edited: false,
             recurse_submodules: true,
+            azure_org: String::new(),
+            azure_filter: String::new(),
+            azure_loading: false,
+            azure_repos: None,
         });
     }
 }
@@ -1711,6 +1884,7 @@ mod tests {
             favorite,
             group_id: group_id.map(str::to_owned),
             order,
+            worktrees_collapsed: false,
         }
     }
 

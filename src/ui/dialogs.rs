@@ -1,5 +1,9 @@
 //! Modal confirmations and input dialogs.
 use crate::app::App;
+use crate::azure::{
+    AzureRepo,
+    api::{AzureProjectRepo, CreatePrRequest},
+};
 use crate::git::{
     self, GitResult, MergeMode, MergeOptions, MergePreview, Remote, StashOptions, WorktreeTarget,
 };
@@ -25,6 +29,12 @@ pub enum TreeMode {
     Branch,
     NewBranch,
     Detached,
+}
+
+pub struct WorktreeRemoveTarget {
+    pub path: PathBuf,
+    pub dirty: usize,
+    pub locked: bool,
 }
 
 pub enum Dialog {
@@ -84,6 +94,7 @@ pub enum Dialog {
         path_edited: bool,
     },
     WorktreeRemove { repo: PathBuf, path: PathBuf, dirty: usize, locked: bool, force: bool },
+    BulkRemoveWorktrees { repo: PathBuf, targets: Vec<WorktreeRemoveTarget>, force: bool },
     WorktreeLock { repo: PathBuf, path: PathBuf, reason: String },
     Remote { repo: PathBuf, existing: Option<Remote>, name: String, url: String },
     SubmoduleAdd { repo: PathBuf, url: String, path: String, path_edited: bool, branch: String },
@@ -102,6 +113,19 @@ pub enum Dialog {
         name: String,
         name_edited: bool,
         recurse_submodules: bool,
+        azure_org: String,
+        azure_filter: String,
+        azure_loading: bool,
+        azure_repos: Option<GitResult<Vec<AzureProjectRepo>>>,
+    },
+    CreatePullRequest {
+        az: AzureRepo,
+        source: String,
+        target: String,
+        title: String,
+        description: String,
+        is_draft: bool,
+        work_items: String,
     },
     Init { path: String },
     NewRepoGroup { parent_id: Option<String>, name: String, repo_to_assign: Option<PathBuf> },
@@ -289,12 +313,14 @@ impl Dialog {
             Dialog::StashBranch { .. } => ("Branch from stash", "Create branch", false),
             Dialog::WorktreeAdd { .. } => ("Add worktree", "Add worktree", false),
             Dialog::WorktreeRemove { .. } => ("Remove worktree", "Remove", true),
+            Dialog::BulkRemoveWorktrees { .. } => ("Remove selected worktrees", "Remove all", true),
             Dialog::WorktreeLock { .. } => ("Lock worktree", "Lock", false),
             Dialog::Remote { existing: None, .. } => ("Add remote", "Add", false),
             Dialog::Remote { .. } => ("Edit remote", "Save", false),
             Dialog::SubmoduleAdd { .. } => ("Add submodule", "Add", false),
             Dialog::SubmoduleEdit { .. } => ("Edit submodule", "Save", false),
             Dialog::Clone { .. } => ("Clone repository", "Clone", false),
+            Dialog::CreatePullRequest { .. } => ("Create Pull Request", "Create PR", false),
             Dialog::Init { .. } => ("New repository", "Initialize", false),
             Dialog::NewRepoGroup { parent_id: Some(_), .. } => ("New subgroup", "Create", false),
             Dialog::NewRepoGroup { parent_id: None, .. } => ("New group", "Create", false),
@@ -472,6 +498,8 @@ impl App {
         let mut confirmed = false;
         let mut cancelled = false;
         let mut browse = false;
+        let mut load_az_org: Option<String> = None;
+        let mut open_az_browser: Option<String> = None;
         let dirty = self.selected_status().is_some_and(|s| s.change_count() > 0);
         let current = self.selected_status().map(|s| s.branch.clone()).unwrap_or_default();
         let branches = &self.view.branches;
@@ -778,6 +806,41 @@ impl App {
                         can_confirm = *force;
                     }
                 }
+                Dialog::BulkRemoveWorktrees { targets, force, .. } => {
+                    note(
+                        ui,
+                        format!("Delete {} worktree folder(s)?", targets.len()),
+                        p.text,
+                    );
+                    note(ui, "The branches and their commits stay in the repository.", p.text_dim);
+                    egui::ScrollArea::vertical()
+                        .id_salt("bulk-del-worktrees")
+                        .max_height(150.0)
+                        .show(ui, |ui| {
+                            for t in targets.iter() {
+                                ui.horizontal(|ui| {
+                                    ui.label(t.path.display().to_string());
+                                    if t.locked {
+                                        ui.label(RichText::new("locked").small().color(p.deleted));
+                                    } else if t.dirty > 0 {
+                                        ui.label(
+                                            RichText::new(format!("{} changed", t.dirty))
+                                                .small()
+                                                .color(p.modified),
+                                        );
+                                    }
+                                });
+                            }
+                        });
+                    if targets.iter().any(|t| t.locked) {
+                        note(ui, "Unlock locked worktree(s) first.", p.deleted);
+                        can_confirm = false;
+                    } else if targets.iter().any(|t| t.dirty > 0) {
+                        ui.add_space(4.0);
+                        ui.checkbox(force, "Remove anyway and lose uncommitted changes");
+                        can_confirm = *force;
+                    }
+                }
                 Dialog::WorktreeLock { path, reason, .. } => {
                     note(ui, path.display().to_string(), p.text_dim);
                     text_input(ui, reason, "Reason (optional)");
@@ -791,7 +854,76 @@ impl App {
                     can_confirm = valid && !url.trim().is_empty();
                     enter_confirms = true;
                 }
-                Dialog::Clone { url, parent, name, name_edited, recurse_submodules } => {
+                Dialog::Clone {
+                    url,
+                    parent,
+                    name,
+                    name_edited,
+                    recurse_submodules,
+                    azure_org,
+                    azure_filter,
+                    azure_loading,
+                    azure_repos,
+                } => {
+                    egui::CollapsingHeader::new("Pick from Azure DevOps…")
+                        .default_open(false)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(azure_org)
+                                        .hint_text("https://dev.azure.com/myorg")
+                                        .desired_width(290.0),
+                                );
+                                if ui
+                                    .add_enabled(
+                                        !*azure_loading && !azure_org.trim().is_empty(),
+                                        egui::Button::new("Load repos"),
+                                    )
+                                    .clicked()
+                                {
+                                    *azure_loading = true;
+                                    *azure_repos = None;
+                                    load_az_org = Some(azure_org.trim().to_string());
+                                }
+                            });
+                            if *azure_loading && azure_repos.is_none() {
+                                ui.spinner();
+                            } else if let Some(res) = azure_repos {
+                                *azure_loading = false;
+                                match res {
+                                    Ok(list) => {
+                                        ui.add(
+                                            egui::TextEdit::singleline(azure_filter)
+                                                .hint_text("Filter repositories…")
+                                                .desired_width(f32::INFINITY),
+                                        );
+                                        let needle = azure_filter.trim().to_lowercase();
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("clone-az-repos")
+                                            .max_height(140.0)
+                                            .show(ui, |ui| {
+                                                for r in list.iter().filter(|r| {
+                                                    needle.is_empty()
+                                                        || r.name.to_lowercase().contains(&needle)
+                                                        || r.project.to_lowercase().contains(&needle)
+                                                }) {
+                                                    let label = format!("{} / {}", r.project, r.name);
+                                                    if ui.selectable_label(url == &r.remote_url, label).clicked() {
+                                                        *url = r.remote_url.clone();
+                                                        if !*name_edited {
+                                                            *name = clone_name(url);
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                    }
+                                    Err(e) => {
+                                        note(ui, e.as_str(), p.deleted);
+                                    }
+                                }
+                            }
+                        });
+                    ui.add_space(4.0);
                     field(ui, "Repository URL or path");
                     if text_input(ui, url, "https://… or git@…").changed() && !*name_edited {
                         *name = clone_name(url);
@@ -806,6 +938,45 @@ impl App {
                         && !name.trim().is_empty()
                         && Path::new(parent.trim()).is_absolute();
                     enter_confirms = true;
+                }
+                Dialog::CreatePullRequest {
+                    az,
+                    source,
+                    target,
+                    title,
+                    description,
+                    is_draft,
+                    work_items,
+                } => {
+                    note(ui, format!("{} · {} → {}", az.display_slug(), source, target), p.text_dim);
+                    field(ui, "Source branch");
+                    ref_combo(ui, "pr-source", source, false, branches);
+                    field(ui, "Target branch");
+                    ref_combo(ui, "pr-target", target, false, branches);
+                    field(ui, "Title");
+                    text_input(ui, title, "Pull request title");
+                    field(ui, "Description");
+                    ui.add(
+                        egui::TextEdit::multiline(description)
+                            .desired_rows(4)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Optional description…"),
+                    );
+                    field(ui, "Work Item IDs (comma-separated, optional)");
+                    text_input(ui, work_items, "e.g. 12345, 12346");
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.checkbox(is_draft, "Create as Draft");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Open in Browser instead ↗").clicked() {
+                                open_az_browser = Some(az.create_pr_url(source, Some(target)));
+                            }
+                        });
+                    });
+                    can_confirm = !source.trim().is_empty()
+                        && !target.trim().is_empty()
+                        && source.trim() != target.trim()
+                        && !title.trim().is_empty();
                 }
                 Dialog::Leave(_) => {
                     note(
@@ -892,6 +1063,13 @@ impl App {
 
         if browse {
             self.browse = true;
+        }
+        if let Some(org_url) = load_az_org {
+            self.jobs.list_azure_org_repos(org_url);
+        }
+        if let Some(url) = open_az_browser {
+            self.open_azure_url(&url);
+            cancelled = true;
         }
         if confirmed {
             self.apply_dialog(dialog);
@@ -991,6 +1169,11 @@ impl App {
             Dialog::WorktreeRemove { repo, path, force, .. } => {
                 self.run_op(repo, Op::WorktreeRemove { path, force })
             }
+            Dialog::BulkRemoveWorktrees { repo, targets, force } => {
+                let paths = targets.into_iter().map(|t| t.path).collect();
+                self.worktree_selected.clear();
+                self.run_op(repo, Op::WorktreeRemoveBulk { paths, force })
+            }
             Dialog::WorktreeLock { repo, path, reason } => {
                 let reason = reason.trim().to_owned();
                 self.run_op(repo, Op::WorktreeLock { path, reason })
@@ -1012,6 +1195,32 @@ impl App {
                 self.cloning += 1;
                 self.toasts.push(ToastKind::Info, format!("Cloning into {}", name.trim()), "");
                 self.jobs.clone_repo(url.trim().to_owned(), dest, recurse_submodules);
+            }
+            Dialog::CreatePullRequest {
+                az,
+                source,
+                target,
+                title,
+                description,
+                is_draft,
+                work_items,
+            } => {
+                let work_item_ids: Vec<u64> = work_items
+                    .split([',', ' ', '#'])
+                    .filter_map(|s| s.trim().parse::<u64>().ok())
+                    .collect();
+                self.toasts.push(ToastKind::Info, "Creating Pull Request…", title.trim());
+                self.jobs.create_azure_pr(
+                    az,
+                    CreatePrRequest {
+                        source_branch: source.trim().to_string(),
+                        target_branch: target.trim().to_string(),
+                        title: title.trim().to_string(),
+                        description: description.trim().to_string(),
+                        is_draft,
+                        work_item_ids,
+                    },
+                );
             }
             Dialog::Init { path } => self.jobs.init_repo(PathBuf::from(path.trim())),
             Dialog::SubmoduleAdd { repo, url, path, branch, .. } => {

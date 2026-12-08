@@ -115,7 +115,15 @@ impl App {
         let mut action: Option<(Action, Stash)> = None;
         let mut open: Option<(Vec<crate::model::FileChange>, usize, String)> = None;
         let height = ui.available_height();
-        let width = (ui.available_width() * 0.45).clamp(260.0, 520.0);
+        let avail_w = ui.available_width();
+        let splitter_w = 8.0;
+        let min_left = 200.0_f32;
+        let min_right = 220.0_f32;
+        let max_left =
+            (avail_w - splitter_w - 2.0 * ui.spacing().item_spacing.x - min_right).max(min_left);
+        let default_width = (avail_w * 0.45).clamp(260.0, 520.0);
+        let width = self.stash_split_width.unwrap_or(default_width).clamp(min_left, max_left);
+        let mut next_split = self.stash_split_width;
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(
                 vec2(width, height),
@@ -158,7 +166,26 @@ impl App {
                         });
                 },
             );
-            ui.separator();
+            let (split_rect, split_resp) =
+                ui.allocate_exact_size(vec2(splitter_w, height), Sense::click_and_drag());
+            let active = split_resp.hovered() || split_resp.dragged();
+            if active {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            let stroke = if active {
+                egui::Stroke::new(2.0, p.accent)
+            } else {
+                egui::Stroke::new(1.0, p.border)
+            };
+            ui.painter().vline(split_rect.center().x, split_rect.y_range(), stroke);
+            if split_resp.double_clicked() {
+                next_split = None;
+            } else {
+                let dx = split_resp.drag_delta().x;
+                if dx != 0.0 {
+                    next_split = Some((width + dx).clamp(min_left, max_left));
+                }
+            }
             ui.vertical(|ui| {
                 let Some(stash) = list.iter().find(|s| selected.as_ref() == Some(&s.hash)) else {
                     return;
@@ -219,6 +246,7 @@ impl App {
                     });
             });
         });
+        self.stash_split_width = next_split;
 
         if let Some(hash) = pick
             && selected.as_ref() != Some(&hash)

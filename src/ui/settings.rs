@@ -1,19 +1,44 @@
 //! Settings modal: Theme (System/Dark/Light), Diff layout (Inline/Side-by-Side),
 //! and customizable keyboard shortcuts persisted in SQLite (`settings.db`).
 use crate::app::App;
+use crate::azure;
 use crate::settings_db::{ShortcutAction, ThemeMode, capture_key_press};
 use crate::ui::fonts::semibold;
 use crate::ui::widgets;
 use egui::{Align2, Color32, FontId, Id, Key, RichText, vec2};
 
 #[derive(Default)]
-pub struct SettingsModal {
+pub struct KeybindingsModal {
     pub recording: Option<ShortcutAction>,
+    pub filter: String,
+}
+
+#[derive(Default)]
+pub struct SettingsModal {
+    pub keybindings: Option<KeybindingsModal>,
+    pub azure_host: String,
+    pub azure_org: String,
+    pub azure_pat: String,
+    pub azure_custom_hosts: String,
+    pub azure_msg: Option<(bool, String)>,
 }
 
 impl App {
     pub(crate) fn open_settings(&mut self) {
-        self.settings_modal = Some(SettingsModal::default());
+        let (host, org) = self
+            .view
+            .azure_repo
+            .as_ref()
+            .map(|(_, a)| (a.host.clone(), a.org.clone()))
+            .unwrap_or_else(|| ("dev.azure.com".into(), String::new()));
+        self.settings_modal = Some(SettingsModal {
+            keybindings: None,
+            azure_host: host,
+            azure_org: org,
+            azure_pat: String::new(),
+            azure_custom_hosts: self.settings.azure_custom_hosts.join(", "),
+            azure_msg: None,
+        });
     }
 
     pub(crate) fn settings_ui(&mut self, ctx: &egui::Context) {
@@ -25,17 +50,20 @@ impl App {
         } else {
             crate::theme::LIGHT
         };
+
+        if let Some(mut kb) = modal.keybindings.take() {
+            let keep_kb = self.keybindings_ui(ctx, &p, &mut kb);
+            if keep_kb {
+                modal.keybindings = Some(kb);
+            }
+            self.settings_modal = Some(modal);
+            return;
+        }
+
         let mut open = true;
         let mut close = false;
 
-        if let Some(action) = modal.recording {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-                modal.recording = None;
-            } else if let Some(binding) = capture_key_press(ctx) {
-                self.settings.set_shortcut(action, binding);
-                modal.recording = None;
-            }
-        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             close = true;
         }
 
@@ -46,7 +74,7 @@ impl App {
             .show(ctx, |ui| {
                 let r = ui.allocate_response(rect.size(), egui::Sense::click());
                 ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(120));
-                if r.clicked() && modal.recording.is_none() {
+                if r.clicked() {
                     close = true;
                 }
             });
@@ -57,7 +85,7 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .fixed_size(vec2(560.0, 500.0))
+            .fixed_size(vec2(520.0, 455.0))
             .show(ctx, |ui| {
                 // Appearance section.
                 ui.label(RichText::new("APPEARANCE").font(semibold(11.5)).color(p.text_dim));
@@ -106,86 +134,124 @@ impl App {
                 ui.add_space(8.0);
 
                 // Keyboard shortcuts section.
+                ui.label(
+                    RichText::new("KEYBOARD SHORTCUTS")
+                        .font(semibold(11.5))
+                        .color(p.text_dim),
+                );
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("KEYBOARD SHORTCUTS")
-                            .font(semibold(11.5))
-                            .color(p.text_dim),
-                    );
+                    ui.label("Keybindings");
+                    let custom_count = self.settings.custom_shortcuts.len();
+                    if custom_count > 0 {
+                        ui.label(
+                            RichText::new(format!("{custom_count} customized"))
+                                .font(FontId::proportional(11.0))
+                                .color(p.accent),
+                        );
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let any_custom = !self.settings.custom_shortcuts.is_empty();
                         if ui
-                            .add_enabled(any_custom, egui::Button::new("Reset all"))
+                            .add(egui::Button::new("Keybindings…").min_size(vec2(120.0, 24.0)))
                             .clicked()
                         {
-                            self.settings.reset_all_shortcuts();
-                            modal.recording = None;
+                            modal.keybindings = Some(KeybindingsModal::default());
                         }
                     });
                 });
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(8.0);
+
+                // Azure DevOps section.
+                ui.label(
+                    RichText::new("AZURE DEVOPS")
+                        .font(semibold(11.5))
+                        .color(p.text_dim),
+                );
                 ui.add_space(4.0);
-
-                let list_h = (ui.available_height() - 42.0).max(160.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("settings-shortcuts")
-                    .max_height(list_h)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        for action in ShortcutAction::ALL {
-                            let is_rec = modal.recording == Some(action);
-                            let custom = self.settings.is_customized(action);
-                            let binding = self.settings.binding(action);
-                            ui.horizontal(|ui| {
-                                ui.set_height(28.0);
-                                ui.label(action.label());
-                                if custom {
-                                    ui.label(
-                                        RichText::new("modified")
-                                            .font(FontId::proportional(10.5))
-                                            .color(p.accent),
-                                    );
-                                }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .add_enabled(custom, egui::Button::new("Reset"))
-                                            .clicked()
-                                        {
-                                            self.settings.reset_shortcut(action);
-                                            if is_rec {
-                                                modal.recording = None;
-                                            }
-                                        }
-                                        let label = if is_rec {
-                                            "Press shortcut…".to_string()
-                                        } else {
-                                            binding.format()
-                                        };
-                                        let btn = egui::Button::new(
-                                            RichText::new(label).monospace().color(if is_rec {
-                                                p.accent
-                                            } else {
-                                                p.text
-                                            }),
-                                        )
-                                        .min_size(vec2(128.0, 22.0));
-                                        if ui
-                                            .add(btn)
-                                            .on_hover_text("Click and press a new key combination")
-                                            .clicked()
-                                        {
-                                            modal.recording =
-                                                if is_rec { None } else { Some(action) };
-                                        }
-                                    },
-                                );
-                            });
-                            ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Host");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut modal.azure_host)
+                            .hint_text("dev.azure.com")
+                            .desired_width(145.0),
+                    );
+                    ui.label("Org");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut modal.azure_org)
+                            .hint_text("organization")
+                            .desired_width(145.0),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("PAT");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut modal.azure_pat)
+                            .password(true)
+                            .hint_text("Personal Access Token (stored in Windows Credential Manager)")
+                            .desired_width(250.0),
+                    );
+                    let has_org = !modal.azure_host.trim().is_empty() && !modal.azure_org.trim().is_empty();
+                    if ui
+                        .add_enabled(has_org && !modal.azure_pat.trim().is_empty(), egui::Button::new("Save PAT"))
+                        .clicked()
+                    {
+                        match azure::auth::save_pat(&modal.azure_host, &modal.azure_org, &modal.azure_pat) {
+                            Ok(()) => {
+                                modal.azure_pat.clear();
+                                modal.azure_msg = Some((false, "PAT saved to Windows Credential Manager.".into()));
+                                self.refresh_azure();
+                            }
+                            Err(e) => modal.azure_msg = Some((true, e)),
                         }
-                    });
+                    }
+                    if has_org
+                        && azure::auth::has_saved_pat(&modal.azure_host, &modal.azure_org)
+                        && ui.button("Clear").clicked()
+                    {
+                        match azure::auth::delete_pat(&modal.azure_host, &modal.azure_org) {
+                            Ok(()) => {
+                                modal.azure_msg = Some((false, "Saved PAT removed.".into()));
+                                self.refresh_azure();
+                            }
+                            Err(e) => modal.azure_msg = Some((true, e)),
+                        }
+                    }
+                });
+                if let Some((err, msg)) = &modal.azure_msg {
+                    ui.label(
+                        RichText::new(msg)
+                            .font(FontId::proportional(11.0))
+                            .color(if *err { p.deleted } else { p.added }),
+                    );
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("On-prem hosts");
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut modal.azure_custom_hosts)
+                            .hint_text("devops.company.local, tfs.internal")
+                            .desired_width(290.0),
+                    );
+                    if resp.lost_focus() || ui.button("Apply").clicked() {
+                        let hosts = modal
+                            .azure_custom_hosts
+                            .split([',', ';'])
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        self.settings.set_azure_custom_hosts(hosts);
+                        if let Some(repo) = self.selected().cloned() {
+                            self.jobs
+                                .detect_azure_repo(repo, self.settings.azure_custom_hosts.clone());
+                        }
+                    }
+                });
 
-                ui.add_space(6.0);
+                ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Saved to SQLite (settings.db)")
@@ -203,5 +269,160 @@ impl App {
         if open && !close {
             self.settings_modal = Some(modal);
         }
+    }
+
+    fn keybindings_ui(
+        &mut self,
+        ctx: &egui::Context,
+        p: &crate::theme::Palette,
+        kb: &mut KeybindingsModal,
+    ) -> bool {
+        let mut open = true;
+        let mut close = false;
+
+        if let Some(action) = kb.recording {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+                kb.recording = None;
+            } else if let Some(binding) = capture_key_press(ctx) {
+                self.settings.set_shortcut(action, binding);
+                kb.recording = None;
+            }
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            close = true;
+        }
+
+        let rect = ctx.content_rect();
+        egui::Area::new(Id::unique("keybindings-backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                let r = ui.allocate_response(rect.size(), egui::Sense::click());
+                ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(150));
+                if r.clicked() && kb.recording.is_none() {
+                    close = true;
+                }
+            });
+
+        let modal_size = (rect.size() - vec2(32.0, 32.0)).max(vec2(560.0, 400.0));
+        egui::Window::new("Keybindings")
+            .id(Id::unique("keybindings-window"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .fixed_size(modal_size)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut kb.filter)
+                            .hint_text("Filter keybindings…")
+                            .desired_width(280.0),
+                    );
+                    if !kb.filter.is_empty() && ui.button("Clear").clicked() {
+                        kb.filter.clear();
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let any_custom = !self.settings.custom_shortcuts.is_empty();
+                        if ui
+                            .add_enabled(any_custom, egui::Button::new("Reset all"))
+                            .clicked()
+                        {
+                            self.settings.reset_all_shortcuts();
+                            kb.recording = None;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+
+                let needle = kb.filter.trim().to_lowercase();
+                let list_h = (ui.available_height() - 42.0).max(200.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("fullscreen-keybindings")
+                    .max_height(list_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for action in ShortcutAction::ALL {
+                            let binding = self.settings.binding(action);
+                            if !needle.is_empty()
+                                && !action.label().to_lowercase().contains(&needle)
+                                && !binding.format().to_lowercase().contains(&needle)
+                            {
+                                continue;
+                            }
+                            let is_rec = kb.recording == Some(action);
+                            let custom = self.settings.is_customized(action);
+                            ui.horizontal(|ui| {
+                                ui.set_height(32.0);
+                                ui.label(action.label());
+                                if custom {
+                                    ui.label(
+                                        RichText::new("modified")
+                                            .font(FontId::proportional(10.5))
+                                            .color(p.accent),
+                                    );
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add_enabled(custom, egui::Button::new("Reset"))
+                                            .clicked()
+                                        {
+                                            self.settings.reset_shortcut(action);
+                                            if is_rec {
+                                                kb.recording = None;
+                                            }
+                                        }
+                                        let label = if is_rec {
+                                            "Press shortcut…".to_string()
+                                        } else {
+                                            binding.format()
+                                        };
+                                        let btn = egui::Button::new(
+                                            RichText::new(label).monospace().color(if is_rec {
+                                                p.accent
+                                            } else {
+                                                p.text
+                                            }),
+                                        )
+                                        .min_size(vec2(148.0, 24.0));
+                                        if ui
+                                            .add(btn)
+                                            .on_hover_text("Click and press a new key combination")
+                                            .clicked()
+                                        {
+                                            kb.recording =
+                                                if is_rec { None } else { Some(action) };
+                                        }
+                                    },
+                                );
+                            });
+                            ui.separator();
+                        }
+                    });
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let hint = if kb.recording.is_some() {
+                        "Press a new key combination · Esc to cancel"
+                    } else {
+                        "Saved to SQLite (settings.db)"
+                    };
+                    ui.label(
+                        RichText::new(hint)
+                            .font(FontId::proportional(11.0))
+                            .color(p.text_dim),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::primary_button(ui, "Done", 76.0).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+            });
+
+        open && !close
     }
 }

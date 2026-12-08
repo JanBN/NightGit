@@ -1,6 +1,7 @@
 //! Bottom panel with the selected commit: message, metadata and changed files.
 use crate::app::App;
-use crate::model::{ChangeKind, FileChange};
+use crate::azure::{self, FileVersion};
+use crate::model::{ChangeKind, CommitSignature, FileChange, SignatureKind};
 use crate::theme::Palette;
 use crate::ui::fonts::semibold;
 use crate::ui::nav::OverlayKind;
@@ -11,6 +12,7 @@ pub struct Details {
     pub hash: String,
     pub files: Option<Result<Vec<FileChange>, String>>,
     pub message: Option<String>,
+    pub signature: Option<CommitSignature>,
 }
 
 impl App {
@@ -26,6 +28,8 @@ impl App {
         let mut new_tag = false;
         let mut cherry_pick = false;
         let mut revert = false;
+        let mut open_az_url: Option<String> = None;
+        let az_repo = self.view.azure_repo.as_ref().map(|(_, a)| a.clone());
 
         let left_width = (ui.available_width() * 0.5).clamp(220.0, 640.0);
         let height = ui.available_height();
@@ -52,6 +56,16 @@ impl App {
                             ui.add_space(4.0);
                             if let Some(c) = commit {
                                 ui.horizontal_wrapped(|ui| {
+                                    let (av_rect, _) =
+                                        ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                                    self.avatars.draw(
+                                        ui.painter(),
+                                        ui.ctx(),
+                                        &c.author,
+                                        &c.email,
+                                        av_rect.center(),
+                                        8.5,
+                                    );
                                     ui.label(&c.author);
                                     ui.label(RichText::new(&c.email).color(p.text_dim));
                                     ui.label(
@@ -62,6 +76,38 @@ impl App {
                             ui.horizontal(|ui| {
                                 let short = details.hash.get(..10).unwrap_or(&details.hash);
                                 ui.label(RichText::new(short).monospace().color(p.text_dim));
+                                if let Some(sig) = &details.signature
+                                    && sig.kind.is_signed()
+                                {
+                                    let col = match sig.kind {
+                                        SignatureKind::Good => p.added,
+                                        SignatureKind::Unknown | SignatureKind::Expired => {
+                                            p.modified
+                                        }
+                                        SignatureKind::Bad
+                                        | SignatureKind::Revoked
+                                        | SignatureKind::Error => p.deleted,
+                                        SignatureKind::None => p.text_dim,
+                                    };
+                                    let fmt = if sig.format.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" ({})", sig.format.to_ascii_uppercase())
+                                    };
+                                    let badge_text = format!("{}{}", sig.kind.label(), fmt);
+                                    let tip = format!(
+                                        "Signer: {}\nKey: {}\nFormat: {}",
+                                        if sig.signer.is_empty() { "—" } else { &sig.signer },
+                                        if sig.key_id.is_empty() {
+                                            &sig.fingerprint
+                                        } else {
+                                            &sig.key_id
+                                        },
+                                        if sig.format.is_empty() { "unknown" } else { &sig.format }
+                                    );
+                                    ui.label(RichText::new(badge_text).small().color(col))
+                                        .on_hover_text(tip);
+                                }
                                 if ui.small_button("Copy hash").clicked() {
                                     ui.ctx().copy_text(details.hash.clone());
                                 }
@@ -77,7 +123,38 @@ impl App {
                                 if ui.small_button("Revert").clicked() {
                                     revert = true;
                                 }
+                                if let Some(az) = &az_repo {
+                                    if ui.small_button("Azure ↗").on_hover_text("Open commit in Azure DevOps").clicked() {
+                                        open_az_url = Some(az.commit_url(&details.hash));
+                                    }
+                                    if ui.small_button("Copy link").clicked() {
+                                        ui.ctx().copy_text(az.commit_url(&details.hash));
+                                    }
+                                }
                             });
+                            if let Some(az) = &az_repo {
+                                let wi_ids = azure::extract_work_item_ids(message);
+                                if !wi_ids.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label(RichText::new("Work items:").small().color(p.text_dim));
+                                        for id in wi_ids {
+                                            let label = if let Some(wi) = self.view.azure_work_item_cache.get(&id) {
+                                                format!("#{id} · {} ↗", wi.title)
+                                            } else {
+                                                format!("#{id} ↗")
+                                            };
+                                            let mut btn = ui.small_button(RichText::new(label).color(p.accent));
+                                            if let Some(wi) = self.view.azure_work_item_cache.get(&id) {
+                                                btn = btn.on_hover_text(format!("[{} · {}] {}", wi.work_item_type, wi.state, wi.title));
+                                            }
+                                            if btn.clicked() {
+                                                open_az_url = Some(az.work_item_url(id));
+                                            }
+                                        }
+                                    });
+                                }
+                            }
                             if !body.trim().is_empty() {
                                 ui.add_space(6.0);
                                 selectable(ui, RichText::new(body.trim()));
@@ -157,6 +234,16 @@ impl App {
                                             ui.ctx().copy_text(file.path.clone());
                                             ui.close();
                                         }
+                                        if let Some(az) = &az_repo {
+                                            if ui.button("Open on Azure DevOps ↗").clicked() {
+                                                open_az_url = Some(az.file_url(
+                                                    &file.path,
+                                                    FileVersion::Commit(&details.hash),
+                                                    None,
+                                                ));
+                                                ui.close();
+                                            }
+                                        }
                                     });
                                 }
                             });
@@ -207,6 +294,9 @@ impl App {
         }
         if let Some(path) = blame {
             self.open_blame(path, Some(hash));
+        }
+        if let Some(url) = open_az_url {
+            self.open_azure_url(&url);
         }
     }
 }

@@ -3,12 +3,12 @@ use crate::app::{App, repo_name};
 use crate::git::Worktree;
 use crate::launcher::Tool;
 use crate::theme::Palette;
-use crate::ui::dialogs::{Dialog, TreeMode};
+use crate::ui::dialogs::{Dialog, TreeMode, WorktreeRemoveTarget};
 use crate::ui::fonts::semibold;
 use crate::ui::jobs::Op;
 use crate::ui::nav::slot_content;
 use crate::ui::widgets::{self, Icon};
-use egui::{FontId, RichText, pos2};
+use egui::{FontId, Rect, RichText, pos2, vec2};
 use std::path::{Path, PathBuf};
 
 const ROW: f32 = 52.0;
@@ -67,6 +67,11 @@ impl App {
         let Some(repo) = self.selected().cloned() else {
             return;
         };
+        self.new_worktree_for(repo, branch);
+    }
+
+    /// Dialog to add a worktree for a specific repository.
+    pub(crate) fn new_worktree_for(&mut self, repo: PathBuf, branch: Option<String>) {
         let main = self.main_tree_of(&repo);
         let mode = if branch.is_some() { TreeMode::Branch } else { TreeMode::NewBranch };
         let branch = branch.unwrap_or_default();
@@ -123,22 +128,85 @@ impl App {
         }
 
         let mut action = None;
+        let mut bulk_dialog = None;
         let tools = &self.tools;
         let Some(list) = slot_content(ui, &self.view.worktree_list) else {
             return;
         };
+        let selectable_paths: Vec<PathBuf> = list
+            .iter()
+            .filter(|t| !t.is_main && !t.is_current)
+            .map(|t| t.path.clone())
+            .collect();
+        self.worktree_selected.retain(|p| selectable_paths.contains(p));
+
+        if !selectable_paths.is_empty() {
+            let mut all_selected =
+                selectable_paths.iter().all(|p| self.worktree_selected.contains(p));
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                if ui.checkbox(&mut all_selected, "Select all").changed() {
+                    if all_selected {
+                        self.worktree_selected.extend(selectable_paths.iter().cloned());
+                    } else {
+                        for p in &selectable_paths {
+                            self.worktree_selected.remove(p);
+                        }
+                    }
+                }
+                if !self.worktree_selected.is_empty() {
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!("{} selected", self.worktree_selected.len()))
+                            .strong(),
+                    );
+                    if ui.button("Clear").clicked() {
+                        self.worktree_selected.clear();
+                    }
+                    if ui
+                        .add_enabled(
+                            idle,
+                            egui::Button::new(format!(
+                                "Remove selected ({})…",
+                                self.worktree_selected.len()
+                            )),
+                        )
+                        .clicked()
+                    {
+                        let targets = list
+                            .iter()
+                            .filter(|t| self.worktree_selected.contains(&t.path))
+                            .map(|t| WorktreeRemoveTarget {
+                                path: t.path.clone(),
+                                dirty: t.dirty.unwrap_or(0),
+                                locked: t.locked.is_some(),
+                            })
+                            .collect();
+                        bulk_dialog = Some(Dialog::BulkRemoveWorktrees {
+                            repo: repo.clone(),
+                            targets,
+                            force: false,
+                        });
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        }
+
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical()
             .id_salt("worktree-list")
             .auto_shrink([false, false])
             .show_rows(ui, ROW, list.len(), |ui, range| {
                 for t in &list[range] {
-                    let (rect, response) = widgets::list_row(ui, ROW, t.is_current);
+                    let can_select = !t.is_main && !t.is_current;
+                    let is_checked = self.worktree_selected.contains(&t.path);
+                    let (rect, response) = widgets::list_row(ui, ROW, t.is_current || is_checked);
                     let (top, bottom) = (rect.top() + 17.0, rect.bottom() - 15.0);
-                    let left = rect.left() + 12.0;
+                    let left = rect.left() + 36.0;
                     let painter = ui.painter().clone();
                     // Leave room for the buttons on the right.
-                    let right = rect.right() - 190.0;
+                    let right = rect.right() - 120.0;
                     let name = repo_name(&t.path);
                     let galley = painter.layout_job(widgets::elided(
                         (right - left) * 0.5,
@@ -178,10 +246,35 @@ impl App {
                         &[(&path, FontId::proportional(11.5), p.text_dim)],
                     );
 
+                    let cb_rect = Rect::from_min_size(
+                        pos2(rect.left() + 8.0, rect.center().y - 10.0),
+                        vec2(20.0, 20.0),
+                    );
+                    let mut cb_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .id_salt(("wt-cb", &t.path))
+                            .max_rect(cb_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    let mut checked = is_checked;
+                    let mut cb = cb_ui
+                        .add_enabled(can_select, egui::Checkbox::without_text(&mut checked));
+                    if !can_select {
+                        let reason = if t.is_main { "Main worktree" } else { "Current worktree" };
+                        cb = cb.on_disabled_hover_text(reason);
+                    }
+                    if cb.changed() {
+                        if checked {
+                            self.worktree_selected.insert(t.path.clone());
+                        } else {
+                            self.worktree_selected.remove(&t.path);
+                        }
+                    }
+
+                    let exists = t.prunable.is_none() && !t.bare;
                     widgets::row_actions(ui, rect, ("tree", &t.path), |ui| {
                         let more = widgets::icon_button(ui, Icon::More, "Worktree actions");
                         egui::Popup::menu(&more).show(|ui| menu(ui, t, &mut action));
-                        let exists = t.prunable.is_none() && !t.bare;
                         ui.add_enabled_ui(exists, |ui| {
                             ui.menu_button("Open in", |ui| {
                                 for &tool in tools {
@@ -192,16 +285,14 @@ impl App {
                                 }
                             });
                         });
-                        if ui
-                            .add_enabled(exists && !t.is_current, egui::Button::new("Switch"))
-                            .on_hover_text("Work with this worktree in RustGit")
-                            .clicked()
-                        {
+                    });
+                    if exists && !t.is_current {
+                        if response.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if response.clicked() {
                             action = Some(Action::Open(t.path.clone()));
                         }
-                    });
-                    if response.double_clicked() && t.prunable.is_none() && !t.is_current {
-                        action = Some(Action::Open(t.path.clone()));
                     }
                     response.context_menu(|ui| menu(ui, t, &mut action));
                 }
@@ -214,6 +305,10 @@ impl App {
                         .color(p.text_dim),
                 );
             });
+        }
+
+        if let Some(dialog) = bulk_dialog {
+            self.dialog = Some(dialog);
         }
 
         match action {

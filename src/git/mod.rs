@@ -26,6 +26,8 @@ pub type GitResult<T> = Result<T, String>;
 #[allow(unused_imports)]
 pub use branch::*;
 #[allow(unused_imports)]
+pub use cmd::{GitCommandEntry, clear_command_log, command_log, command_log_seq};
+#[allow(unused_imports)]
 pub use contents::*;
 #[allow(unused_imports)]
 pub use conflict::*;
@@ -717,4 +719,107 @@ pub fn operation_in_progress(repo: &Path) -> Option<&'static str> {
 pub fn abort_operation(repo: &Path) -> GitResult<String> {
     let operation = operation_in_progress(repo).ok_or("There is nothing to abort.")?;
     Ok(write(repo, &[operation, "--abort"]).run()?.message())
+}
+
+/// Signature verification status and signer metadata for a single commit.
+pub fn commit_signature(repo: &Path, hash: &str) -> GitResult<CommitSignature> {
+    check_name(hash)?;
+    let out = read(repo, &["show", "-s", "--format=%G?%x00%GS%x00%GK%x00%GF", hash]).run()?;
+    let text = out.text();
+    let mut parts = text.trim_end_matches(&['\r', '\n'][..]).split('\0');
+    let code = parts.next().unwrap_or("N");
+    let kind = match code {
+        "G" => SignatureKind::Good,
+        "B" => SignatureKind::Bad,
+        "U" => SignatureKind::Unknown,
+        "X" | "Y" => SignatureKind::Expired,
+        "R" => SignatureKind::Revoked,
+        "E" => SignatureKind::Error,
+        _ => SignatureKind::None,
+    };
+    let signer = parts.next().unwrap_or("").trim().to_string();
+    let key_id = parts.next().unwrap_or("").trim().to_string();
+    let fingerprint = parts.next().unwrap_or("").trim().to_string();
+    let format = if kind.is_signed() {
+        if key_id.starts_with("SHA256:") || fingerprint.starts_with("SHA256:") {
+            "ssh".to_string()
+        } else {
+            let cfg = read(repo, &["config", "--get", "gpg.format"]).output();
+            cfg.ok()
+                .filter(|o| o.code == 0)
+                .map(|o| o.text().trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "openpgp".to_string())
+        }
+    } else {
+        String::new()
+    };
+    Ok(CommitSignature { kind, signer, key_id, fingerprint, format })
+}
+
+/// Read git signing configuration (`commit.gpgsign`, `gpg.format`, `user.signingkey`).
+pub fn commit_signing_info(repo: &Path) -> SigningConfig {
+    let get = |key: &str| -> String {
+        read(repo, &["config", "--get", key])
+            .output()
+            .ok()
+            .filter(|o| o.code == 0)
+            .map(|o| o.text().trim().to_string())
+            .unwrap_or_default()
+    };
+    let gpgsign = matches!(get("commit.gpgsign").to_ascii_lowercase().as_str(), "true" | "1" | "yes");
+    let format = {
+        let f = get("gpg.format");
+        if f.is_empty() { "openpgp".to_string() } else { f }
+    };
+    let signing_key = get("user.signingkey");
+    SigningConfig { gpgsign, format, signing_key }
+}
+
+/// Toggle `commit.gpgsign` in the repository's local git config.
+pub fn set_commit_gpgsign(repo: &Path, enabled: bool) -> GitResult<()> {
+    write(repo, &["config", "commit.gpgsign", if enabled { "true" } else { "false" }]).run()?;
+    Ok(())
+}
+
+/// Read configured `commit.template` (or `.gitmessage` in the repo root), stripping `#` comment lines.
+pub fn commit_template(repo: &Path) -> Option<String> {
+    let path_str = read(repo, &["config", "--path", "--get", "commit.template"])
+        .output()
+        .ok()
+        .filter(|o| o.code == 0)
+        .map(|o| o.text().trim().to_string())
+        .filter(|s| !s.is_empty());
+    let path = match path_str {
+        Some(p) => {
+            let pb = PathBuf::from(&p);
+            if pb.is_absolute() { pb } else { repo.join(pb) }
+        }
+        None => {
+            let local = repo.join(".gitmessage");
+            if local.is_file() { local } else { return None; }
+        }
+    };
+    let raw = std::fs::read_to_string(path).ok()?;
+    let cleaned: Vec<&str> = raw.lines().filter(|l| !l.trim_start().starts_with('#')).collect();
+    let text = cleaned.join("\n").trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// Recent commit messages (full subject + body) for quick recall in the commit box.
+pub fn recent_commit_messages(repo: &Path, count: usize) -> Vec<String> {
+    let max = format!("--max-count={count}");
+    let Ok(out) = read(repo, &["log", "-z", "--no-show-signature", "--encoding=UTF-8", "--format=%B", &max])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if out.code != 0 {
+        return Vec::new();
+    }
+    out.text()
+        .split('\0')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }

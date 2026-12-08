@@ -1,5 +1,6 @@
 //! Source control sidebar: branch header, sync buttons and the commit box.
 use crate::app::App;
+use crate::git;
 use crate::theme::Palette;
 use crate::ui::dialogs::Dialog;
 use crate::ui::fonts::semibold;
@@ -211,12 +212,220 @@ impl App {
         let mut commit = (ui.memory(|m| m.has_focus(message_id))
             && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)))
         .then_some(Then::Nothing);
+        let recall_last = !committing
+            && state.draft.trim().is_empty()
+            && !status.head.is_empty()
+            && ui.memory(|m| m.has_focus(message_id))
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp));
 
         let staged_count = status.staged.len();
         let unstaged_count = status.unstaged.len();
         let subject_len = state.draft.lines().next().map_or(0, |l| l.chars().count());
 
+        // Lazy-load signing config, commit template, and recent messages once per repo view.
+        if self.view.signing_config.is_none() {
+            self.view.signing_config = Some(git::commit_signing_info(&repo));
+        }
+        if self.view.commit_template.is_none() {
+            self.view.commit_template = Some(git::commit_template(&repo));
+        }
+
+        const CONV_TYPES: [(&str, &str); 10] = [
+            ("feat", "New feature"),
+            ("fix", "Bug fix"),
+            ("refactor", "Code refactoring"),
+            ("docs", "Documentation"),
+            ("test", "Tests"),
+            ("perf", "Performance"),
+            ("style", "Formatting / style"),
+            ("build", "Build system / deps"),
+            ("ci", "CI/CD"),
+            ("chore", "Maintenance"),
+        ];
+
+        let mut apply_prefix: Option<&'static str> = None;
+        let mut insert_template = false;
+        let mut set_draft: Option<String> = None;
+        let mut toggle_signing: Option<bool> = None;
+        let mut insert_wi: Option<u64> = None;
+        let mut load_wi = false;
+
+        // Compact commit helper toolbar: Conventional type, Template, History, Signing.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let type_btn = ui.small_button("Type ▾").on_hover_text("Insert Conventional Commit prefix");
+            egui::Popup::menu(&type_btn).show(|ui| {
+                ui.set_min_width(210.0);
+                for (ty, desc) in CONV_TYPES {
+                    if ui.button(format!("{ty}:  —  {desc}")).clicked() {
+                        apply_prefix = Some(ty);
+                        ui.close();
+                    }
+                }
+            });
+
+            if let Some(Some(_)) = &self.view.commit_template
+                && ui.small_button("Template").on_hover_text("Insert repo commit.template / .gitmessage").clicked()
+            {
+                insert_template = true;
+            }
+
+            let hist_btn = ui.small_button("History ▾").on_hover_text("Recall a recent commit message");
+            egui::Popup::menu(&hist_btn).show(|ui| {
+                ui.set_min_width(260.0);
+                let msgs = self
+                    .view
+                    .recent_messages
+                    .get_or_insert_with(|| git::recent_commit_messages(&repo, 10));
+                if msgs.is_empty() {
+                    ui.label(RichText::new("No recent commits").color(p.text_dim));
+                } else {
+                    for msg in msgs.iter() {
+                        let first_line = msg.lines().next().unwrap_or("").trim();
+                        let preview: String = first_line.chars().take(46).collect();
+                        let label = if first_line.chars().count() > 46 {
+                            format!("{preview}…")
+                        } else {
+                            preview
+                        };
+                        if ui.button(label).on_hover_text(msg).clicked() {
+                            set_draft = Some(msg.clone());
+                            ui.close();
+                        }
+                    }
+                }
+            });
+
+            if self.view.azure_repo.is_some() {
+                let wi_btn = ui
+                    .small_button("# Work Item ▾")
+                    .on_hover_text("Link an Azure DevOps Work Item (#ID)");
+                egui::Popup::menu(&wi_btn).show(|ui| {
+                    ui.set_min_width(270.0);
+                    if self.view.azure_work_items.data.is_none() && !self.view.azure_work_items.loading {
+                        load_wi = true;
+                    }
+                    if self.view.azure_work_items.loading {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Loading assigned work items…");
+                        });
+                    } else if let Some(Ok(items)) = &self.view.azure_work_items.data {
+                        if items.is_empty() {
+                            ui.label(RichText::new("No active work items assigned to you").color(p.text_dim));
+                        } else {
+                            egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                                for wi in items {
+                                    let label = format!("#{} [{}] {}", wi.id, wi.work_item_type, wi.title);
+                                    if ui.button(label).clicked() {
+                                        insert_wi = Some(wi.id);
+                                        ui.close();
+                                    }
+                                }
+                            });
+                        }
+                    } else if let Some(Err(e)) = &self.view.azure_work_items.data {
+                        ui.label(RichText::new(e).small().color(p.deleted));
+                    }
+                    ui.separator();
+                    if ui.button("Refresh work items").clicked() {
+                        load_wi = true;
+                    }
+                });
+            }
+
+            if let Some(sig) = &self.view.signing_config {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let fmt = sig.format.to_ascii_uppercase();
+                    let (label, col, tip) = if sig.gpgsign {
+                        (
+                            format!("Signed ({fmt})"),
+                            p.added,
+                            format!("Commit signing enabled ({})\nKey: {}\nClick to disable", sig.format, if sig.signing_key.is_empty() { "default" } else { &sig.signing_key }),
+                        )
+                    } else {
+                        (
+                            "Unsigned".to_string(),
+                            p.text_dim,
+                            format!("Commit signing disabled ({})\nClick to enable commit.gpgsign", sig.format),
+                        )
+                    };
+                    if ui
+                        .add(egui::Button::new(RichText::new(label).small().color(col)).frame_when_inactive(false))
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        toggle_signing = Some(!sig.gpgsign);
+                    }
+                });
+            }
+        });
+
+        // Live Conventional Commits prefix suggestions when typing the start of a subject.
+        let first_line = state.draft.lines().next().unwrap_or("");
+        let typing_prefix = !first_line.is_empty()
+            && !first_line.contains(':')
+            && !first_line.contains(' ')
+            && first_line.len() <= 8;
+        if typing_prefix && ui.memory(|m| m.has_focus(message_id)) {
+            let low = first_line.to_ascii_lowercase();
+            let matches: Vec<&str> = CONV_TYPES
+                .iter()
+                .map(|(t, _)| *t)
+                .filter(|t| t.starts_with(&low) && *t != low)
+                .take(4)
+                .collect();
+            if !matches.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for ty in matches {
+                        if ui.small_button(format!("{ty}:")).clicked() {
+                            apply_prefix = Some(ty);
+                        }
+                    }
+                });
+            }
+        }
+
         if let Some(state) = self.repos.get_mut(&repo) {
+            if let Some(ty) = apply_prefix {
+                let prefix = format!("{ty}: ");
+                if let Some((first, rest)) = state.draft.split_once('\n') {
+                    let stripped = first
+                        .split_once(": ")
+                        .map(|(p, r)| if CONV_TYPES.iter().any(|(t, _)| p.starts_with(t)) { r } else { first })
+                        .unwrap_or(if typing_prefix { "" } else { first });
+                    state.draft = format!("{prefix}{stripped}\n{rest}");
+                } else {
+                    let first = state.draft.as_str();
+                    let stripped = first
+                        .split_once(": ")
+                        .map(|(p, r)| if CONV_TYPES.iter().any(|(t, _)| p.starts_with(t)) { r } else { first })
+                        .unwrap_or(if typing_prefix { "" } else { first });
+                    state.draft = format!("{prefix}{stripped}");
+                }
+            }
+            if insert_template && let Some(Some(tmpl)) = &self.view.commit_template {
+                if state.draft.trim().is_empty() {
+                    state.draft = tmpl.clone();
+                } else {
+                    state.draft.push_str("\n\n");
+                    state.draft.push_str(tmpl);
+                }
+            }
+            if let Some(id) = insert_wi {
+                let tag = format!("#{id}");
+                if !state.draft.contains(&tag) {
+                    if state.draft.is_empty() || state.draft.ends_with([' ', '\n']) {
+                        state.draft.push_str(&format!("{tag} "));
+                    } else {
+                        state.draft.push_str(&format!(" {tag}"));
+                    }
+                }
+            }
+            if let Some(msg) = set_draft {
+                state.draft = msg;
+            }
             egui::ScrollArea::vertical()
                 .id_salt("commit-message-scroll")
                 .max_height(150.0)
@@ -303,8 +512,26 @@ impl App {
         }
         ui.add_space(6.0);
 
+        if load_wi
+            && let Some((_, az)) = self.view.azure_repo.clone()
+        {
+            self.load_azure_work_items(&az);
+        }
         if amend != was_amend {
             self.set_amend(&repo, amend);
+        }
+        if let Some(enabled) = toggle_signing {
+            match git::set_commit_gpgsign(&repo, enabled) {
+                Ok(()) => {
+                    self.view.signing_config = Some(git::commit_signing_info(&repo));
+                }
+                Err(e) => {
+                    self.toasts.push(crate::ui::toasts::ToastKind::Error, "Signing config failed", e);
+                }
+            }
+        }
+        if recall_last {
+            self.fill_head_message(&repo);
         }
         match action {
             Some(Action::Op(op)) => self.run_op(repo.clone(), op),
@@ -321,9 +548,11 @@ impl App {
         {
             self.request_commit(then);
         }
+        ui.spacing_mut().item_spacing.y = 0.0;
         let avail_h = ui.available_height();
+        let divider_h = 10.0;
         let stashes_h = self.scm_stashes_height(avail_h);
-        let changes_h = (avail_h - stashes_h - 6.0).max(80.0);
+        let changes_h = (avail_h - stashes_h - divider_h).max(80.0);
         let width = ui.available_width();
         ui.allocate_ui_with_layout(
             vec2(width, changes_h),
@@ -334,7 +563,7 @@ impl App {
             },
         );
         ui.add_space(2.0);
-        ui.separator();
+        ui.add(egui::Separator::default().spacing(6.0));
         ui.add_space(2.0);
         self.scm_stashes_ui(ui, &repo);
     }

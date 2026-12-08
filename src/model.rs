@@ -115,3 +115,50 @@ pub enum ResetMode {
     Mixed,
     Hard,
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SignatureKind {
+    #[default]
+    None,
+    Good,
+    Bad,
+    Unknown,
+    Expired,
+    Revoked,
+    Error,
+}
+
+impl SignatureKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Unsigned",
+            Self::Good => "Verified",
+            Self::Bad => "Bad signature",
+            Self::Unknown => "Unverified (unknown trust)",
+            Self::Expired => "Expired signature",
+            Self::Revoked => "Revoked key",
+            Self::Error => "Cannot verify",
+        }
+    }
+
+    pub fn is_signed(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitSignature {
+    pub kind: SignatureKind,
+    pub signer: String,
+    pub key_id: String,
+    pub fingerprint: String,
+    /// "ssh", "openpgp", or empty when unknown.
+    pub format: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SigningConfig {
+    pub gpgsign: bool,
+    pub format: String,
+    pub signing_key: String,
+}

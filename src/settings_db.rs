@@ -130,10 +130,11 @@ pub enum ShortcutAction {
     TabRemotes,
     DiffPrevFile,
     DiffNextFile,
+    ToggleConsole,
 }
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 19] = [
+    pub const ALL: [ShortcutAction; 20] = [
         ShortcutAction::CommandPalette,
         ShortcutAction::OpenSettings,
         ShortcutAction::QuickSwitchRepo,
@@ -153,6 +154,7 @@ impl ShortcutAction {
         ShortcutAction::TabRemotes,
         ShortcutAction::DiffPrevFile,
         ShortcutAction::DiffNextFile,
+        ShortcutAction::ToggleConsole,
     ];
 
     pub fn id(self) -> &'static str {
@@ -176,6 +178,7 @@ impl ShortcutAction {
             Self::TabRemotes => "tab_remotes",
             Self::DiffPrevFile => "diff_prev_file",
             Self::DiffNextFile => "diff_next_file",
+            Self::ToggleConsole => "toggle_console",
         }
     }
 
@@ -204,6 +207,7 @@ impl ShortcutAction {
             Self::TabRemotes => "Go to Remotes",
             Self::DiffPrevFile => "Previous File in Diff",
             Self::DiffNextFile => "Next File in Diff",
+            Self::ToggleConsole => "Toggle Git Activity Console",
         }
     }
 
@@ -231,6 +235,7 @@ impl ShortcutAction {
             Self::TabRemotes => KeyBinding::new(ALT, Key::Num5),
             Self::DiffPrevFile => KeyBinding::new(ALT, Key::ArrowUp),
             Self::DiffNextFile => KeyBinding::new(ALT, Key::ArrowDown),
+            Self::ToggleConsole => KeyBinding::new(CMD, Key::J),
         }
     }
 }
@@ -243,6 +248,8 @@ pub struct SettingsDb {
     pub custom_shortcuts: HashMap<ShortcutAction, KeyBinding>,
     /// Favorite branches per repository (keyed by normalized `path_key`).
     pub favorite_branches: HashMap<String, HashSet<String>>,
+    /// Custom on-prem Azure DevOps Server hostnames (e.g. "devops.company.local").
+    pub azure_custom_hosts: Vec<String>,
 }
 
 impl Default for SettingsDb {
@@ -253,6 +260,7 @@ impl Default for SettingsDb {
             diff_side_by_side: false,
             custom_shortcuts: HashMap::new(),
             favorite_branches: HashMap::new(),
+            azure_custom_hosts: Vec::new(),
         }
     }
 }
@@ -280,6 +288,13 @@ impl SettingsDb {
                 }
                 "diff_side_by_side" => {
                     store.diff_side_by_side = v == "1" || v == "true";
+                }
+                "azure_custom_hosts" => {
+                    store.azure_custom_hosts = v
+                        .split([',', '\n', ';'])
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
                 }
                 _ => {}
             }
@@ -314,6 +329,15 @@ impl SettingsDb {
     pub fn set_diff_side_by_side(&mut self, split: bool) {
         self.diff_side_by_side = split;
         self.save_pref("diff_side_by_side", if split { "1" } else { "0" });
+    }
+
+    pub fn set_azure_custom_hosts(&mut self, hosts: Vec<String>) {
+        self.azure_custom_hosts = hosts
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.save_pref("azure_custom_hosts", &self.azure_custom_hosts.join(","));
     }
 
     pub fn set_shortcut(&mut self, action: ShortcutAction, binding: KeyBinding) {

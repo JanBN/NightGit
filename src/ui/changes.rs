@@ -62,6 +62,7 @@ pub struct Changes {
     anchor: Option<(Section, String)>,
     /// The last click was in the list, so Space belongs to it.
     active: bool,
+    drag: Option<(Section, Vec<FileChange>)>,
 }
 
 /// Paths git needs to (un)stage a change; renames involve both sides.
@@ -295,6 +296,9 @@ impl App {
             _ => None,
         };
         let list = &self.view.changes;
+        let active_drag = list.drag.clone();
+        let mut start_drag: Option<(Section, Vec<FileChange>)> = None;
+        let mut drop_target: Option<Section> = None;
         let mut action = None;
         let mut clicked = None;
         let area = ui.available_rect_before_wrap();
@@ -309,8 +313,21 @@ impl App {
                     let row = &list.rows[index];
                     let section = row.section;
                     let (rect, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                        ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
                     let hovered = ui.rect_contains_pointer(rect);
+                    if let Some((src_sec, _)) = &active_drag {
+                        let valid_drop = (*src_sec == Section::Changes && section == Section::Staged)
+                            || (*src_sec == Section::Staged && section == Section::Changes);
+                        if valid_drop && hovered {
+                            drop_target = Some(section);
+                            ui.painter().rect_stroke(
+                                rect,
+                                4.0,
+                                Stroke::new(1.5, p.accent),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                    }
                     let y = rect.center().y;
                     let indent = rect.left() + 4.0 + row.depth as f32 * INDENT;
                     let id = ui.scope_id().with(("change", section, index));
@@ -525,6 +542,9 @@ impl App {
                             if response.clicked() {
                                 clicked = Some((index, ui.input(|i| i.modifiers)));
                             }
+                            if response.drag_started() && writable {
+                                start_drag = Some((section, list.targets(section, *i)));
+                            }
                             if response.secondary_clicked() && !selected {
                                 clicked = Some((index, Modifiers::NONE));
                             }
@@ -597,6 +617,40 @@ impl App {
                 }
             });
 
+        if let Some(drag) = start_drag {
+            self.view.changes.drag = Some(drag);
+        }
+        if let Some((src_sec, files)) = &self.view.changes.drag {
+            if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                let verb = if *src_sec == Section::Changes { "Stage" } else { "Unstage" };
+                let label = if files.len() == 1 {
+                    format!("{verb} {}", widgets::split_path(&files[0].path).1)
+                } else {
+                    format!("{verb} {} files", files.len())
+                };
+                egui::Area::new(ui.scope_id().with("changes-drag-pill"))
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(pos + vec2(12.0, 12.0))
+                    .interactable(false)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.label(egui::RichText::new(label).small().color(p.text));
+                        });
+                    });
+            }
+            if ui.input(|i| i.pointer.any_released()) {
+                if let Some(target_sec) = drop_target {
+                    let files = files.clone();
+                    if target_sec == Section::Staged {
+                        action = Some(Action::Stage(files));
+                    } else if target_sec == Section::Changes {
+                        action = Some(Action::Unstage(files));
+                    }
+                }
+                self.view.changes.drag = None;
+            }
+        }
+
         // Space (un)stages the selection while the list was the last thing clicked.
         let pressed = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()));
         if let Some(pos) = pressed.flatten()
@@ -609,6 +663,53 @@ impl App {
             && self.dialog.is_none()
             && self.switcher.is_none()
             && !ui.ctx().text_edit_focused();
+        if self.view.changes.active
+            && self.dialog.is_none()
+            && self.switcher.is_none()
+            && self.settings_modal.is_none()
+            && self.command_palette.is_none()
+            && !ui.ctx().text_edit_focused()
+            && !egui::Popup::is_any_open(ui.ctx())
+        {
+            let step = ui.input_mut(|i| {
+                if i.consume_key(Modifiers::NONE, Key::J) || i.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                    Some(1isize)
+                } else if i.consume_key(Modifiers::NONE, Key::K) || i.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                    Some(-1isize)
+                } else {
+                    None
+                }
+            });
+            if let Some(delta) = step {
+                let file_indices: Vec<usize> = self
+                    .view
+                    .changes
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, r)| matches!(r.kind, RowKind::File(_)).then_some(idx))
+                    .collect();
+                if !file_indices.is_empty() {
+                    let cur_pos = file_indices
+                        .iter()
+                        .position(|&idx| {
+                            let r = &self.view.changes.rows[idx];
+                            if let RowKind::File(fi) = r.kind {
+                                self.view.changes.is_selected(r.section, &self.view.changes.list(r.section)[fi].path)
+                            } else {
+                                false
+                            }
+                        })
+                        .unwrap_or(0);
+                    let next_pos = if delta > 0 {
+                        (cur_pos + 1).min(file_indices.len() - 1)
+                    } else {
+                        cur_pos.saturating_sub(1)
+                    };
+                    clicked = Some((file_indices[next_pos], Modifiers::NONE));
+                }
+            }
+        }
         if keys && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space)) {
             let list = &self.view.changes;
             let unstaged = list.selection(&[Section::Merge, Section::Changes]);

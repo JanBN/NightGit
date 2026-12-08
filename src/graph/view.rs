@@ -1,4 +1,5 @@
 //! Virtualized commit table: only visible rows are interacted with and painted.
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use egui::epaint::CubicBezierShape;
@@ -10,8 +11,9 @@ use egui::{
 
 use super::GraphAction;
 use super::layout::{self, GREY, Layout};
-use crate::model::{Commit, GitRef, RefKind, ResetMode};
+use crate::model::{Commit, CommitSignature, GitRef, RefKind, ResetMode, SignatureKind};
 use crate::theme::{LANES, Palette};
+use crate::ui::avatars::AvatarCache;
 
 const ROW_H: f32 = 26.0;
 const HEADER_H: f32 = 26.0;
@@ -89,6 +91,11 @@ struct Hover {
     tooltip: Option<String>,
 }
 
+enum GraphDrag {
+    Branch(String),
+    Commit { hash: String, subject: String },
+}
+
 #[derive(Default)]
 pub struct GraphView {
     commits: Vec<Commit>,
@@ -101,6 +108,7 @@ pub struct GraphView {
     /// One flag per commit while a search is active, empty otherwise.
     matches: Vec<bool>,
     /// Commit indices of the matches, ascending.
+    pub has_azure: bool,
     found: Vec<usize>,
     /// Position in `found` of the current match.
     current: usize,
@@ -111,6 +119,7 @@ pub struct GraphView {
     /// (commit count, last hash) of the data set that last asked for more.
     load_more_key: Option<(usize, String)>,
     menu: Option<MenuTarget>,
+    drag: Option<GraphDrag>,
 }
 
 impl GraphView {
@@ -186,7 +195,12 @@ impl GraphView {
         self.selected_row = None;
     }
 
-    pub fn show(&mut self, ui: &mut Ui) -> Option<GraphAction> {
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        avatars: &mut AvatarCache,
+        signatures: &HashMap<String, CommitSignature>,
+    ) -> Option<GraphAction> {
         let pal = Palette::of(ui);
         let id = ui.make_persistent_id("commit_graph_rows");
         let area = ui.available_rect_before_wrap();
@@ -223,7 +237,7 @@ impl GraphView {
                 scroll = scroll.vertical_scroll_offset(offset);
             }
             let out = scroll.show_viewport(ui, |ui, viewport| {
-                self.body(ui, viewport, id, &cols, &pal)
+                self.body(ui, viewport, id, &cols, &pal, avatars, signatures)
             });
             self.scroll_offset = out.state.clamped_offset().y;
             action = action.take().or(out.inner);
@@ -293,17 +307,22 @@ impl GraphView {
         let page = ((view_h / ROW_H) as isize - 1).max(1);
         let all = rows as isize;
         let step = ui.input_mut(|i| {
-            [
-                (Key::ArrowUp, -1),
-                (Key::ArrowDown, 1),
-                (Key::PageUp, -page),
-                (Key::PageDown, page),
-                (Key::Home, -all),
-                (Key::End, all),
-            ]
-            .into_iter()
-            .find(|&(key, _)| i.consume_key(Modifiers::NONE, key))
-            .map(|(_, step)| step)
+            let vim_g = i.consume_key(Modifiers::SHIFT, Key::G).then_some(all);
+            vim_g.or_else(|| {
+                [
+                    (Key::ArrowUp, -1),
+                    (Key::ArrowDown, 1),
+                    (Key::K, -1),
+                    (Key::J, 1),
+                    (Key::PageUp, -page),
+                    (Key::PageDown, page),
+                    (Key::Home, -all),
+                    (Key::End, all),
+                ]
+                .into_iter()
+                .find(|&(key, _)| i.consume_key(Modifiers::NONE, key))
+                .map(|(_, step)| step)
+            })
         })?;
         let row = match self.selected_row {
             Some(r) => r.saturating_add_signed(step),
@@ -412,6 +431,7 @@ impl GraphView {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn body(
         &mut self,
         ui: &mut Ui,
@@ -419,6 +439,8 @@ impl GraphView {
         id: Id,
         cols: &Columns,
         pal: &Palette,
+        avatars: &mut AvatarCache,
+        signatures: &HashMap<String, CommitSignature>,
     ) -> Option<GraphAction> {
         let rows = self.rows();
         ui.set_height(rows as f32 * ROW_H);
@@ -427,7 +449,7 @@ impl GraphView {
         let first = ((viewport.min.y / ROW_H).max(0.0) as usize).min(rows - 1);
         let end = ((viewport.max.y / ROW_H).ceil().max(0.0) as usize).min(rows);
 
-        let response = ui.interact(ui.clip_rect(), id, Sense::click());
+        let response = ui.interact(ui.clip_rect(), id, Sense::click_and_drag());
         let row_at = |p: Pos2| {
             let r = ((p.y - top) / ROW_H).floor();
             (r >= 0.0 && (r as usize) < rows).then_some(r as usize)
@@ -471,7 +493,18 @@ impl GraphView {
         for row in first..end {
             let y = top + row as f32 * ROW_H;
             let pointer = pointer.filter(|_| hovered_row == Some(row));
-            self.paint_row(&painter, cols, row, y, pointer, &mut hover, pal);
+            self.paint_row(
+                ui.ctx(),
+                &painter,
+                cols,
+                row,
+                y,
+                pointer,
+                &mut hover,
+                pal,
+                avatars,
+                signatures,
+            );
         }
 
         let mut action = None;
@@ -504,6 +537,89 @@ impl GraphView {
 
         if let Some(menu_action) = self.context_menu(&response) {
             action = Some(menu_action);
+        }
+
+        // Drag-and-drop: branch onto HEAD (Merge / Shift=Rebase), commit onto HEAD (Cherry-pick).
+        if response.drag_started()
+            && let Some(row) = response.interact_pointer_pos().and_then(row_at)
+            && let Some(commit) = self.commit_at(row)
+        {
+            let badge = hover.badge.and_then(|b| commit.refs.get(b));
+            if let Some(r) = badge
+                && matches!(r.kind, RefKind::LocalBranch | RefKind::RemoteBranch)
+            {
+                self.drag = Some(GraphDrag::Branch(r.name.clone()));
+            } else {
+                self.drag = Some(GraphDrag::Commit {
+                    hash: commit.hash.clone(),
+                    subject: commit.subject.clone(),
+                });
+            }
+        }
+        if let Some(drag) = &self.drag {
+            let over_head = hovered_row
+                .and_then(|r| self.commit_at(r))
+                .is_some_and(|c| c.hash == self.head);
+            let valid_target = match drag {
+                GraphDrag::Branch(src) => {
+                    over_head
+                        && hovered_row
+                            .and_then(|r| self.commit_at(r))
+                            .is_some_and(|c| !c.refs.iter().any(|r| r.kind == RefKind::Head && r.name == *src))
+                }
+                GraphDrag::Commit { hash, .. } => over_head && *hash != self.head,
+            };
+            if valid_target && let Some(row) = hovered_row {
+                let rect = Rect::from_x_y_ranges(
+                    cols.x[0]..=cols.x[5],
+                    top + row as f32 * ROW_H..=top + (row + 1) as f32 * ROW_H,
+                );
+                painter.rect_stroke(rect, 3.0, Stroke::new(1.5, pal.accent), StrokeKind::Inside);
+            }
+            if let Some(pos) = ui.ctx().pointer_latest_pos() {
+                let shift = ui.input(|i| i.modifiers.shift);
+                let pill = match drag {
+                    GraphDrag::Branch(name) if valid_target => {
+                        if shift {
+                            format!("Rebase current branch onto {name}")
+                        } else {
+                            format!("Merge {name} into current branch (Shift = Rebase)")
+                        }
+                    }
+                    GraphDrag::Branch(name) => format!("Drag {name} onto HEAD to Merge / Rebase"),
+                    GraphDrag::Commit { hash, .. } if valid_target => {
+                        format!("Cherry-pick {} onto current branch", short(hash))
+                    }
+                    GraphDrag::Commit { hash, subject } => {
+                        format!("{} · {}", short(hash), subject.chars().take(28).collect::<String>())
+                    }
+                };
+                egui::Area::new(ui.scope_id().with("graph-drag-pill"))
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(pos + vec2(12.0, 12.0))
+                    .interactable(false)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::popup(ui.style()).show(ui, |ui| {
+                            ui.label(egui::RichText::new(pill).small().color(pal.text));
+                        });
+                    });
+            }
+            if ui.input(|i| i.pointer.any_released()) {
+                if valid_target {
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    action = Some(match drag {
+                        GraphDrag::Branch(name) => {
+                            if shift {
+                                GraphAction::Rebase(name.clone())
+                            } else {
+                                GraphAction::Merge(name.clone())
+                            }
+                        }
+                        GraphDrag::Commit { hash, .. } => GraphAction::CherryPick(hash.clone()),
+                    });
+                }
+                self.drag = None;
+            }
         }
         // Ask for more history once the end is near, if there is more to be had.
         if action.is_none()
@@ -544,7 +660,7 @@ impl GraphView {
             };
             match &target.badge {
                 Some(r) if has_menu(r) => ref_menu(ui, r, &mut action),
-                _ => commit_menu(ui, commit, commit.hash == self.head, &mut action),
+                _ => commit_menu(ui, commit, commit.hash == self.head, self.has_azure, &mut action),
             }
         });
         action
@@ -606,6 +722,7 @@ impl GraphView {
     #[allow(clippy::too_many_arguments)]
     fn paint_row(
         &self,
+        ctx: &egui::Context,
         painter: &Painter,
         cols: &Columns,
         row: usize,
@@ -613,6 +730,8 @@ impl GraphView {
         pointer: Option<Pos2>,
         hover: &mut Hover,
         pal: &Palette,
+        avatars: &mut AvatarCache,
+        signatures: &HashMap<String, CommitSignature>,
     ) {
         let cell = |col: usize| cols.cell(col, top);
         let Some(commit) = self.commit_at(row) else {
@@ -714,7 +833,18 @@ impl GraphView {
         text_cell(painter, subject, &commit.subject, main, false, subject_pointer, hover);
 
         text_cell(painter, cell(2), &commit.date, meta, false, pointer, hover);
-        if text_cell(painter, cell(3), &commit.author, meta, false, pointer, hover) {
+        let author_rect = cell(3);
+        let author_text_rect = if author_rect.width() > 36.0 {
+            let av_center = pos2(author_rect.left() + CELL_PAD + 7.5, author_rect.center().y);
+            avatars.draw(painter, ctx, &commit.author, &commit.email, av_center, 7.5);
+            Rect::from_min_max(
+                pos2(author_rect.left() + 20.0, author_rect.top()),
+                author_rect.max,
+            )
+        } else {
+            author_rect
+        };
+        if text_cell(painter, author_text_rect, &commit.author, meta, false, pointer, hover) {
             hover.tooltip = Some(format!("{} <{}>", commit.author, commit.email));
         }
         let hash = cell(4);
@@ -724,13 +854,39 @@ impl GraphView {
                 FontId::monospace(12.0),
                 meta,
             );
+            let hash_x = hash.left() + CELL_PAD;
+            let hash_w = galley.size().x;
             painter.with_clip_rect(painter.clip_rect().intersect(hash)).galley(
-                pos2(hash.left() + CELL_PAD, hash.center().y - galley.size().y / 2.0 + 1.5),
+                pos2(hash_x, hash.center().y - galley.size().y / 2.0 + 1.5),
                 galley,
                 meta,
             );
+            if let Some(sig) = signatures.get(&commit.hash)
+                && sig.kind.is_signed()
+                && hash.width() > hash_w + CELL_PAD * 2.0 + 12.0
+            {
+                let sig_col = match sig.kind {
+                    SignatureKind::Good => fade(pal.added),
+                    SignatureKind::Unknown | SignatureKind::Expired => fade(pal.modified),
+                    SignatureKind::Bad | SignatureKind::Revoked | SignatureKind::Error => {
+                        fade(pal.deleted)
+                    }
+                    SignatureKind::None => meta,
+                };
+                let dot_center = pos2(hash_x + hash_w + 8.0, hash.center().y);
+                painter.circle_filled(dot_center, 3.5, sig_col);
+            }
             if pointer.is_some_and(|p| hash.contains(p)) {
-                hover.tooltip = Some(commit.hash.clone());
+                if let Some(sig) = signatures.get(&commit.hash).filter(|s| s.kind.is_signed()) {
+                    hover.tooltip = Some(format!(
+                        "{}\n{} ({})",
+                        commit.hash,
+                        sig.kind.label(),
+                        if sig.signer.is_empty() { &sig.key_id } else { &sig.signer }
+                    ));
+                } else {
+                    hover.tooltip = Some(commit.hash.clone());
+                }
             }
         }
     }
@@ -792,7 +948,7 @@ fn ref_menu(ui: &mut Ui, r: &GitRef, out: &mut Option<GraphAction>) {
     copy_item(ui, "Copy name", &r.name);
 }
 
-fn commit_menu(ui: &mut Ui, c: &Commit, is_head: bool, out: &mut Option<GraphAction>) {
+fn commit_menu(ui: &mut Ui, c: &Commit, is_head: bool, has_azure: bool, out: &mut Option<GraphAction>) {
     use GraphAction as A;
     let hash = || c.hash.clone();
     item(ui, out, "Create tag…", A::CreateTag(hash()));
@@ -825,6 +981,11 @@ fn commit_menu(ui: &mut Ui, c: &Commit, is_head: bool, out: &mut Option<GraphAct
     ui.separator();
     copy_item(ui, "Copy hash", &c.hash);
     copy_item(ui, "Copy subject", &c.subject);
+    if has_azure {
+        ui.separator();
+        item(ui, out, "Open commit in Azure DevOps ↗", A::OpenCommitOnAzure(hash()));
+        item(ui, out, "Copy Azure DevOps link", A::CopyAzureCommitLink(hash()));
+    }
 }
 
 fn lane_color(color: u8, pal: &Palette) -> Color32 {
@@ -1006,7 +1167,11 @@ mod tests {
             ..Default::default()
         };
         let mut action = None;
-        let mut out = ctx.run_ui(input, |ui| action = view.show(ui).or(action.take()));
+        let mut avatars = AvatarCache::default();
+        let signatures = HashMap::new();
+        let mut out = ctx.run_ui(input, |ui| {
+            action = view.show(ui, &mut avatars, &signatures).or(action.take());
+        });
         out.textures_delta.clear();
         action
     }
@@ -1210,8 +1375,10 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 40.0))),
                 ..Default::default()
             };
+            let mut avatars = AvatarCache::default();
+            let signatures = HashMap::new();
             let mut out = ctx.run_ui(input, |ui| {
-                view.show(ui);
+                view.show(ui, &mut avatars, &signatures);
             });
             out.textures_delta.clear();
         }

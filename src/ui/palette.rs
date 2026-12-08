@@ -23,11 +23,14 @@ enum CmdKind {
     SwitchRepo,
     ToggleRepos,
     ToggleScm,
+    ToggleConsole,
     CycleTheme,
     ToggleDiffSplit,
     OpenSettings,
     Refresh,
     OpenTool(crate::launcher::Tool),
+    OpenAzureUrl(String),
+    AzureCreatePr,
 }
 
 struct CmdItem {
@@ -79,6 +82,7 @@ impl App {
             CmdItem { label: "Refresh Repository".into(), shortcut: Some(ShortcutAction::Refresh), kind: CmdKind::Refresh },
             CmdItem { label: "Toggle Repositories Sidebar".into(), shortcut: Some(ShortcutAction::ToggleRepos), kind: CmdKind::ToggleRepos },
             CmdItem { label: "Toggle Source Control Sidebar".into(), shortcut: Some(ShortcutAction::ToggleScm), kind: CmdKind::ToggleScm },
+            CmdItem { label: "Toggle Git Activity Console".into(), shortcut: Some(ShortcutAction::ToggleConsole), kind: CmdKind::ToggleConsole },
             CmdItem { label: "Cycle Theme (Auto / Dark / Light)".into(), shortcut: None, kind: CmdKind::CycleTheme },
             CmdItem { label: "Toggle Diff Side-by-Side".into(), shortcut: None, kind: CmdKind::ToggleDiffSplit },
             CmdItem { label: "Open Settings…".into(), shortcut: Some(ShortcutAction::OpenSettings), kind: CmdKind::OpenSettings },
@@ -88,6 +92,38 @@ impl App {
                 label: format!("Open in {}", tool.label()),
                 shortcut: None,
                 kind: CmdKind::OpenTool(tool),
+            });
+        }
+        if let Some((_, az)) = &self.view.azure_repo {
+            items.push(CmdItem {
+                label: "Go to Azure DevOps".into(),
+                shortcut: None,
+                kind: CmdKind::Go(Page::Azure),
+            });
+            items.push(CmdItem {
+                label: "Azure DevOps: Open Repository".into(),
+                shortcut: None,
+                kind: CmdKind::OpenAzureUrl(az.repo_url()),
+            });
+            items.push(CmdItem {
+                label: "Azure DevOps: Open Pull Requests".into(),
+                shortcut: None,
+                kind: CmdKind::OpenAzureUrl(az.pull_requests_url()),
+            });
+            items.push(CmdItem {
+                label: "Azure DevOps: Create Pull Request…".into(),
+                shortcut: None,
+                kind: CmdKind::AzureCreatePr,
+            });
+            items.push(CmdItem {
+                label: "Azure DevOps: Open Pipelines".into(),
+                shortcut: None,
+                kind: CmdKind::OpenAzureUrl(az.pipelines_url()),
+            });
+            items.push(CmdItem {
+                label: "Azure DevOps: Open Boards".into(),
+                shortcut: None,
+                kind: CmdKind::OpenAzureUrl(az.boards_url()),
             });
         }
 
@@ -218,6 +254,7 @@ impl App {
                 }
                 CmdKind::ToggleRepos => self.toggle_repos_sidebar(),
                 CmdKind::ToggleScm => self.toggle_scm_sidebar(),
+                CmdKind::ToggleConsole => self.console.open = !self.console.open,
                 CmdKind::CycleTheme => {
                     let next = self.settings.theme_mode.next();
                     self.settings.set_theme_mode(next);
@@ -236,6 +273,14 @@ impl App {
                 CmdKind::OpenTool(tool) => {
                     if let Some(repo) = self.selected().cloned() {
                         self.jobs.open_tool(tool, repo);
+                    }
+                }
+                CmdKind::OpenAzureUrl(url) => self.open_azure_url(&url),
+                CmdKind::AzureCreatePr => {
+                    if let (Some(repo), Some((_, az))) =
+                        (self.selected().cloned(), self.view.azure_repo.clone())
+                    {
+                        self.open_create_pr_dialog(&repo, &az);
                     }
                 }
             }

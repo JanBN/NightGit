@@ -27,6 +27,13 @@ pub enum Icon {
     Tree,
     List,
     GoToFile,
+    Sort,
+    Settings,
+    Branch,
+    Commit,
+    Warning,
+    Changes,
+    Terminal,
 }
 
 /// Paint an icon centred in `rect` (designed on a 16x16 grid).
@@ -131,6 +138,56 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(-6.0, -4.5), (6.0, -4.5), (6.0, -1.5), (-6.0, -1.5), (-6.0, -4.5)]);
             line(&[(-5.0, -1.5), (-5.0, 5.0), (5.0, 5.0), (5.0, -1.5)]);
             line(&[(-2.0, 1.5), (2.0, 1.5)]);
+        }
+        Icon::Sort => {
+            line(&[(-5.5, -4.0), (5.5, -4.0)]);
+            line(&[(-5.5, 0.0), (2.5, 0.0)]);
+            line(&[(-5.5, 4.0), (-0.5, 4.0)]);
+        }
+        Icon::Settings => {
+            painter.circle_stroke(c, 2.0, s);
+            let mut points = Vec::with_capacity(32);
+            for i in 0..8 {
+                let base = (45.0 * i as f32).to_radians();
+                for (offset, radius) in [(-11.0_f32, 4.2), (-8.0, 6.2), (8.0, 6.2), (11.0, 4.2)] {
+                    let a = base + offset.to_radians();
+                    points.push(at(radius * a.cos(), radius * a.sin()));
+                }
+            }
+            painter.add(Shape::closed_line(points, s));
+        }
+        Icon::Branch => {
+            painter.circle_stroke(at(-2.5, -3.5), 1.5, s);
+            painter.circle_stroke(at(-2.5, 3.5), 1.5, s);
+            painter.circle_stroke(at(3.0, -1.5), 1.5, s);
+            line(&[(-2.5, -2.0), (-2.5, 2.0)]);
+            line(&[(-2.5, 2.0), (1.0, 2.0), (3.0, 0.0)]);
+        }
+        Icon::Commit => {
+            painter.circle_stroke(c, 2.5, s);
+            line(&[(0.0, -5.5), (0.0, -2.5)]);
+            line(&[(0.0, 2.5), (0.0, 5.5)]);
+        }
+        Icon::Warning => {
+            painter.add(Shape::closed_line(
+                vec![at(0.0, -5.0), at(5.5, 4.5), at(-5.5, 4.5)],
+                s,
+            ));
+            line(&[(0.0, -1.5), (0.0, 1.3)]);
+            painter.circle_filled(at(0.0, 3.0), 0.85, color);
+        }
+        Icon::Changes => {
+            line(&[(-2.8, -2.0), (2.8, -2.0)]);
+            line(&[(0.0, -4.8), (0.0, 0.8)]);
+            line(&[(-2.8, 3.5), (2.8, 3.5)]);
+        }
+        Icon::Terminal => {
+            painter.add(Shape::closed_line(
+                vec![at(-5.5, -4.0), at(5.5, -4.0), at(5.5, 4.0), at(-5.5, 4.0)],
+                s,
+            ));
+            line(&[(-3.2, -1.6), (-1.0, 0.0), (-3.2, 1.6)]);
+            line(&[(0.2, 1.8), (3.2, 1.8)]);
         }
     }
 }

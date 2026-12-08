@@ -1,5 +1,6 @@
 //! Remotes page.
 use crate::app::App;
+use crate::azure::AzureRepo;
 use crate::git::Remote;
 use crate::theme::Palette;
 use crate::ui::dialogs::Dialog;
@@ -15,9 +16,10 @@ enum Action {
     Edit(Remote),
     Remove(String),
     PushTags(String),
+    OpenAzure(String),
 }
 
-fn menu(ui: &mut egui::Ui, r: &Remote, out: &mut Option<Action>) {
+fn menu(ui: &mut egui::Ui, r: &Remote, az_url: Option<String>, out: &mut Option<Action>) {
     ui.set_min_width(190.0);
     let mut item = |ui: &mut egui::Ui, label: &str, action: Action| {
         if ui.button(label).clicked() {
@@ -25,6 +27,10 @@ fn menu(ui: &mut egui::Ui, r: &Remote, out: &mut Option<Action>) {
             ui.close();
         }
     };
+    if let Some(url) = az_url {
+        item(ui, "Open in Azure DevOps ↗", Action::OpenAzure(url));
+        ui.separator();
+    }
     item(ui, "Edit name / URL…", Action::Edit(r.clone()));
     item(ui, "Push all tags…", Action::PushTags(r.name.clone()));
     item(ui, "Remove…", Action::Remove(r.name.clone()));
@@ -79,12 +85,26 @@ impl App {
                     let (rect, response) = widgets::list_row(ui, ROW, false);
                     let left = rect.left() + 12.0;
                     let width = rect.width() - 70.0;
-                    widgets::text_line(
-                        ui.painter(),
-                        pos2(left, rect.top() + 17.0),
-                        width,
-                        &[(&r.name, semibold(13.5), p.text)],
+                    let az = AzureRepo::parse_with_custom_hosts(
+                        &r.fetch_url,
+                        &self.settings.azure_custom_hosts,
                     );
+                    let az_url = az.as_ref().map(AzureRepo::repo_url);
+                    let galley = ui.painter().layout_job(widgets::elided(
+                        width * 0.7,
+                        &[(&r.name, semibold(13.5), p.text)],
+                    ));
+                    let name_w = galley.size().x;
+                    ui.painter().galley(pos2(left, rect.top() + 17.0 - galley.size().y / 2.0), galley, p.text);
+                    if let Some(az) = &az {
+                        widgets::pill(
+                            ui.painter(),
+                            left + name_w + 8.0,
+                            rect.top() + 17.0,
+                            &format!("Azure DevOps · {}/{}", az.org, az.project),
+                            p.accent,
+                        );
+                    }
                     let url = if r.push_url == r.fetch_url {
                         r.fetch_url.clone()
                     } else {
@@ -98,9 +118,9 @@ impl App {
                     );
                     widgets::row_actions(ui, rect, ("remote", &r.name), |ui| {
                         let more = widgets::icon_button(ui, Icon::More, "Remote actions");
-                        egui::Popup::menu(&more).show(|ui| menu(ui, r, &mut action));
+                        egui::Popup::menu(&more).show(|ui| menu(ui, r, az_url.clone(), &mut action));
                     });
-                    response.context_menu(|ui| menu(ui, r, &mut action));
+                    response.context_menu(|ui| menu(ui, r, az_url.clone(), &mut action));
                 }
             });
 
@@ -118,6 +138,9 @@ impl App {
             }
             Some(Action::PushTags(name)) => {
                 self.dialog = Some(Dialog::confirm(repo, Op::PushTags(name)));
+            }
+            Some(Action::OpenAzure(url)) => {
+                self.open_azure_url(&url);
             }
             None => {}
         }

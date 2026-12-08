@@ -5,7 +5,8 @@ use crate::theme::Palette;
 use crate::git::BulkOp;
 use crate::ui::jobs::Op;
 use crate::ui::nav::Page;
-use egui::{CursorIcon, FontId, RichText, Ui, vec2};
+use crate::ui::widgets::{self, Icon};
+use egui::{Color32, CursorIcon, FontId, Rect, RichText, Sense, Ui, pos2, vec2};
 
 impl App {
     pub(crate) fn status_bar_ui(&mut self, ui: &mut Ui) {
@@ -18,6 +19,7 @@ impl App {
         let mut open_conflicts = false;
         let mut go_graph = false;
         let mut bulk_fetch = false;
+        let mut toggle_console = false;
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
@@ -27,9 +29,17 @@ impl App {
                     let branch_label = if status.detached {
                         format!("detached: {}", status.branch)
                     } else {
-                        format!("branch: {}", status.branch)
+                        status.branch.clone()
                     };
-                    if bar_button(ui, &branch_label, p.text, "Switch branch (Ctrl+Shift+B)").clicked() {
+                    if bar_button(
+                        ui,
+                        Icon::Branch,
+                        &branch_label,
+                        p.text,
+                        "Switch branch (Ctrl+Shift+B)",
+                    )
+                    .clicked()
+                    {
                         switch_branch = true;
                     }
 
@@ -48,6 +58,7 @@ impl App {
                     {
                         if bar_button(
                             ui,
+                            Icon::Push,
                             "Publish",
                             p.accent,
                             "Push and set upstream branch",
@@ -73,7 +84,7 @@ impl App {
                             "Sync changes (pull then push)\nAhead: {}, Behind: {}",
                             status.ahead, status.behind
                         );
-                        if bar_button(ui, &sync_text, color, &tip).clicked()
+                        if bar_button(ui, Icon::Refresh, &sync_text, color, &tip).clicked()
                             && state.allows(&Op::Sync)
                         {
                             run_op = Some(Op::Sync);
@@ -98,7 +109,8 @@ impl App {
                         } else {
                             "View current operation"
                         };
-                        if bar_button(ui, &text, color, tip).clicked() {
+                        let icon = if conflicts > 0 { Icon::Warning } else { Icon::Refresh };
+                        if bar_button(ui, icon, &text, color, tip).clicked() {
                             if conflicts > 0 {
                                 open_conflicts = true;
                             } else {
@@ -116,7 +128,15 @@ impl App {
                             (0, u) => format!("{u} changed"),
                             (s, u) => format!("{s} staged · {u} changed"),
                         };
-                        if bar_button(ui, &summary, p.text_dim, "Show graph & changes").clicked() {
+                        if bar_button(
+                            ui,
+                            Icon::Changes,
+                            &summary,
+                            p.text_dim,
+                            "Show graph & changes",
+                        )
+                        .clicked()
+                        {
                             go_graph = true;
                         }
                     }
@@ -148,6 +168,24 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
 
+                let err_count = self.console.error_count();
+                let (console_label, console_col) = if err_count > 0 {
+                    (format!("Console ({err_count})"), p.deleted)
+                } else {
+                    ("Console".to_string(), if self.console.open { p.accent } else { p.text_dim })
+                };
+                if bar_button(
+                    ui,
+                    Icon::Terminal,
+                    &console_label,
+                    console_col,
+                    "Toggle Git Activity Console",
+                )
+                .clicked()
+                {
+                    toggle_console = true;
+                }
+
                 ui.label(
                     RichText::new("Ctrl+B Sidebars  ·  Ctrl+P Repos")
                         .font(FontId::proportional(11.0))
@@ -155,30 +193,31 @@ impl App {
                 );
 
                 if self.repos.len() > 1
-                    && bar_button(ui, "Fetch all", p.text_dim, "Fetch all repositories").clicked()
+                    && bar_button(ui, Icon::Fetch, "Fetch all", p.text_dim, "Fetch all repositories")
+                        .clicked()
                 {
                     bulk_fetch = true;
                 }
 
                 if let Some(repo) = &selected {
                     if self.view.log_loaded {
-                        ui.label(
-                            RichText::new(format!("{} commits", self.view.commits.len()))
-                                .font(FontId::proportional(11.0))
-                                .color(p.text_dim),
+                        bar_label(
+                            ui,
+                            Icon::Commit,
+                            &format!("{} commits", self.view.commits.len()),
+                            11.0,
+                            p.text_dim,
                         );
                     }
-                    ui.label(
-                        RichText::new(repo_name(repo))
-                            .font(FontId::proportional(11.5))
-                            .color(p.text),
-                    )
-                    .on_hover_text(repo.display().to_string());
+                    bar_label(ui, Icon::Folder, &repo_name(repo), 11.5, p.text)
+                        .on_hover_text(repo.display().to_string());
                 } else {
-                    ui.label(
-                        RichText::new(format!("{} repositories", self.repos.len()))
-                            .font(FontId::proportional(11.0))
-                            .color(p.text_dim),
+                    bar_label(
+                        ui,
+                        Icon::Folder,
+                        &format!("{} repositories", self.repos.len()),
+                        11.0,
+                        p.text_dim,
                     );
                 }
             });
@@ -198,17 +237,71 @@ impl App {
         if bulk_fetch {
             self.start_bulk(BulkOp::Fetch);
         }
+        if toggle_console {
+            self.console.open = !self.console.open;
+        }
     }
 }
 
-fn bar_button(ui: &mut Ui, text: &str, color: egui::Color32, tip: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(text).font(FontId::proportional(11.5)).color(color))
-            .frame_when_inactive(false)
-            .corner_radius(3.0),
-    )
-    .on_hover_cursor(CursorIcon::PointingHand)
-    .on_hover_text(tip)
+fn bar_button(
+    ui: &mut Ui,
+    icon: Icon,
+    text: &str,
+    color: Color32,
+    tip: &str,
+) -> egui::Response {
+    let response = bar_item(ui, icon, text, 11.5, color, vec2(5.0, 2.0), true);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(tip)
+}
+
+fn bar_label(
+    ui: &mut Ui,
+    icon: Icon,
+    text: &str,
+    font_size: f32,
+    color: Color32,
+) -> egui::Response {
+    bar_item(ui, icon, text, font_size, color, vec2(2.0, 2.0), false)
+}
+
+fn bar_item(
+    ui: &mut Ui,
+    icon: Icon,
+    text: &str,
+    font_size: f32,
+    color: Color32,
+    pad: egui::Vec2,
+    clickable: bool,
+) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), FontId::proportional(font_size), color);
+    let icon_box = 14.0;
+    let gap = 4.0;
+    let size = vec2(
+        pad.x * 2.0 + icon_box + gap + galley.size().x,
+        galley.size().y.max(icon_box) + pad.y * 2.0,
+    );
+    let sense = if clickable { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    if clickable && (response.hovered() || response.has_focus()) {
+        let visuals = ui.style().interact(&response);
+        ui.painter().rect_filled(rect, 3.0, visuals.weak_bg_fill);
+    }
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.left() + pad.x + icon_box / 2.0, rect.center().y),
+        vec2(icon_box, icon_box),
+    );
+    widgets::paint_icon(ui.painter(), icon_rect, icon, color);
+    let text_pos = pos2(
+        rect.left() + pad.x + icon_box + gap,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    ui.painter().galley(text_pos, galley, color);
+    response
 }
 
 fn op_label(op: &Op) -> &'static str {

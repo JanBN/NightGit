@@ -2,10 +2,13 @@
 //!
 //! Panels are `impl App` blocks in their own modules.
 
+pub mod avatars;
+pub mod azure_page;
 pub mod branches;
 pub mod bulk;
 pub mod changes;
 pub mod compare;
+pub mod console;
 pub mod details;
 pub mod dialogs;
 pub mod fonts;
@@ -19,6 +22,7 @@ pub mod settings;
 pub mod stashes;
 pub mod statusbar;
 pub mod submodules;
+pub mod tabs;
 pub mod toasts;
 pub mod toolbar;
 pub mod watch;

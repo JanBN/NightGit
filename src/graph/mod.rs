@@ -36,4 +36,8 @@ pub enum GraphAction {
     InteractiveRebase(String),
     /// Compare a commit with the current branch.
     Compare(String),
+    /// Open commit on Azure DevOps in the default browser.
+    OpenCommitOnAzure(String),
+    /// Copy Azure DevOps commit URL to clipboard.
+    CopyAzureCommitLink(String),
 }

@@ -83,6 +83,54 @@ impl App {
                 }
                 ui.add_space(4.0);
 
+                if let Some((_, az)) = self.view.azure_repo.clone() {
+                    let mut az_url: Option<String> = None;
+                    let mut az_create_pr = false;
+                    let mut az_refresh = false;
+                    ui.menu_button(
+                        RichText::new("Azure ▾").font(FontId::proportional(11.5)).color(p.accent),
+                        |ui| {
+                            ui.set_min_width(210.0);
+                            if ui.button("Open Repository on Azure DevOps ↗").clicked() {
+                                az_url = Some(az.repo_url());
+                                ui.close();
+                            }
+                            if ui.button("Open Pull Requests ↗").clicked() {
+                                az_url = Some(az.pull_requests_url());
+                                ui.close();
+                            }
+                            if ui.button("Create Pull Request…").clicked() {
+                                az_create_pr = true;
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Open Pipelines ↗").clicked() {
+                                az_url = Some(az.pipelines_url());
+                                ui.close();
+                            }
+                            if ui.button("Open Boards / Work Items ↗").clicked() {
+                                az_url = Some(az.boards_url());
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Refresh Azure Status").clicked() {
+                                az_refresh = true;
+                                ui.close();
+                            }
+                        },
+                    );
+                    if let Some(url) = az_url {
+                        self.open_azure_url(&url);
+                    }
+                    if az_create_pr {
+                        self.open_create_pr_dialog(&repo, &az);
+                    }
+                    if az_refresh {
+                        self.refresh_azure();
+                    }
+                    ui.add_space(4.0);
+                }
+
                 let mut open = None;
                 let (shown, more) = split_tools(&self.tools, (ui.available_width() - 260.0).min(240.0));
                 if !more.is_empty() {
