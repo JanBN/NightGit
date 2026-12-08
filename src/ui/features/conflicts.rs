@@ -1,5 +1,6 @@
 //! Three way merge editor: ours and theirs side by side, the editable result
 //! below, whole file choices for everything that cannot be merged by line.
+use crate::theme::{Radius, Space, TextSize};
 use super::common::{self, Confirm, Events, Task};
 use super::highlight::{self, Spans};
 use super::{Feature, FeatureEvent, code};
@@ -803,9 +804,9 @@ impl ConflictEditor {
                     );
                     let selected = file.is_some() && self.selected.as_deref() == Some(path);
                     if selected {
-                        ui.painter().rect_filled(rect, 6.0, p.selected);
+                        ui.painter().rect_filled(rect, Radius::MD, p.selected);
                     } else if response.hovered() {
-                        ui.painter().rect_filled(rect, 6.0, p.hover);
+                        ui.painter().rect_filled(rect, Radius::MD, p.hover);
                     }
                     let (dir, name) = widgets::split_path(path);
                     let dirty = self.editors.get(path).is_some_and(Editor::dirty);
@@ -821,16 +822,16 @@ impl ConflictEditor {
                         pos2(rect.left() + 22.0, rect.top() + 13.0),
                         width,
                         &[
-                            (name, FontId::proportional(13.0), p.text),
-                            ("  ", FontId::proportional(11.0), p.text_dim),
-                            (dir, FontId::proportional(11.0), p.text_dim),
+                            (name, FontId::proportional(TextSize::MD), p.text),
+                            ("  ", FontId::proportional(TextSize::XS), p.text_dim),
+                            (dir, FontId::proportional(TextSize::XS), p.text_dim),
                         ],
                     );
                     widgets::text_line(
                         ui.painter(),
                         pos2(rect.left() + 22.0, rect.top() + 29.0),
                         width,
-                        &[(&status, FontId::proportional(11.0), color)],
+                        &[(&status, FontId::proportional(TextSize::XS), color)],
                     );
                     if response.on_hover_text(path).clicked() {
                         match file {
@@ -864,15 +865,15 @@ impl ConflictEditor {
         let mut close = false;
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.25).min(140.0));
-            ui.label(RichText::new("All conflicts are resolved").font(semibold(18.0)));
-            ui.add_space(6.0);
+            ui.label(RichText::new("All conflicts are resolved").font(semibold(TextSize::XL)));
+            ui.add_space(Space::SM);
             if !data.leftovers.is_empty() {
                 let text = format!(
                     "Warning: staged files still contain conflict markers:\n{}",
                     data.leftovers.join("\n")
                 );
                 ui.label(RichText::new(text).color(p.deleted));
-                ui.add_space(8.0);
+                ui.add_space(Space::SM);
             }
             match &data.operation {
                 Some(op) => {
@@ -885,7 +886,7 @@ impl ConflictEditor {
                     if let Some(message) = &op.message {
                         let first = message.lines().next().unwrap_or_default();
                         ui.label(RichText::new(first).color(p.text_dim));
-                        ui.add_space(6.0);
+                        ui.add_space(Space::SM);
                     }
                     if common::primary(ui, !busy, &label).clicked() {
                         action = Some(Action::Continue);
@@ -900,7 +901,7 @@ impl ConflictEditor {
                 None => {
                     let text = "Review the staged changes and commit when you are ready.";
                     ui.label(RichText::new(text).color(p.text_dim));
-                    ui.add_space(8.0);
+                    ui.add_space(Space::SM);
                     close = common::primary(ui, true, "Back to the graph").clicked();
                 }
             }
@@ -941,10 +942,10 @@ impl ConflictEditor {
         let path = file.path.clone();
         let mut action = None;
         ui.vertical_centered(|ui| {
-            ui.add_space(24.0);
-            ui.label(RichText::new(&path).font(semibold(15.0)));
+            ui.add_space(Space::XL);
+            ui.label(RichText::new(&path).font(semibold(TextSize::LG)));
             ui.label(RichText::new(reason).color(p.text_dim));
-            ui.add_space(12.0);
+            ui.add_space(Space::MD);
             for (side, has, name, label) in [
                 (Side::Ours, file.has_ours, "ours", &labels.ours),
                 (Side::Theirs, file.has_theirs, "theirs", &labels.theirs),
@@ -970,16 +971,16 @@ impl ConflictEditor {
                 }
             }
             if !in_operation {
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 if ui.small_button("Reset all conflicted changes").clicked() {
                     action = Some(Action::ResetConflicts);
                 }
             }
         });
         if !preview.is_empty() {
-            ui.add_space(12.0);
+            ui.add_space(Space::MD);
             common::banner(ui, p.accent, |ui| {
-                ui.label(RichText::new(*preview_title).font(semibold(12.0)));
+                ui.label(RichText::new(*preview_title).font(semibold(TextSize::SM)));
             });
             egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(
                 ui,
@@ -1035,9 +1036,9 @@ impl ConflictEditor {
                 pos2(x + 22.0, title.center().y),
                 half - 30.0,
                 &[
-                    (name, semibold(11.5), color),
-                    ("   ", semibold(11.5), color),
-                    (label, FontId::proportional(12.0), p.text),
+                    (name, semibold(TextSize::SM), color),
+                    ("   ", semibold(TextSize::SM), color),
+                    (label, FontId::proportional(TextSize::SM), p.text),
                 ],
             );
         }
@@ -1101,7 +1102,7 @@ impl ConflictEditor {
                             pos2(rect.left() + 10.0, rect.center().y),
                             egui::Align2::LEFT_CENTER,
                             format!("Conflict {} of {}  ·  {state}", index + 1, editor.choices.len()),
-                            semibold(11.5),
+                            semibold(TextSize::SM),
                             tint,
                         );
                         let buttons = Rect::from_min_max(
@@ -1118,7 +1119,7 @@ impl ConflictEditor {
                         // A choice can be changed until the text is edited by hand.
                         let open = !editor.edited || !resolved;
                         let mut option = |ui: &mut egui::Ui, text: &str, value: Resolution| {
-                            let button = egui::Button::new(RichText::new(text).size(11.5))
+                            let button = egui::Button::new(RichText::new(text).size(TextSize::SM))
                                 .selected(!editor.edited && *choice == value);
                             let response = ui
                                 .add_enabled(open, button)
@@ -1149,7 +1150,7 @@ impl ConflictEditor {
                             (b, theirs, &editor.sides.theirs, colors.and_then(|c| c.2.as_ref()), p.accent),
                         ] {
                             let Some(line) = line else {
-                                ui.painter().rect_filled(area, 0.0, p.sidebar_bg);
+                                ui.painter().rect_filled(area, 0.0, p.panel_bg);
                                 continue;
                             };
                             if conflict.is_some() {
@@ -1194,7 +1195,7 @@ impl ConflictEditor {
             .inner_margin(egui::Margin::symmetric(10, 3))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("RESULT").font(semibold(11.5)));
+                    ui.label(RichText::new("RESULT").font(semibold(TextSize::SM)));
                     let (text, color) = if open > 0 {
                         (format!("{open} conflict(s) left"), p.conflict)
                     } else if markers {
@@ -1204,7 +1205,7 @@ impl ConflictEditor {
                     };
                     ui.label(RichText::new(text).color(color));
                     let eol = if crlf { "CRLF" } else { "LF" };
-                    ui.label(RichText::new(eol).color(p.text_dim).size(11.0));
+                    ui.label(RichText::new(eol).color(p.text_dim).size(TextSize::XS));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         reset = common::button(ui, editor.dirty(), "Reset result").clicked();
                         if editor.edited {
@@ -1287,7 +1288,7 @@ impl ConflictEditor {
             .resizable(true)
             .default_size(230.0)
             .size_range(150.0..=420.0)
-            .frame(egui::Frame::new().fill(p.sidebar_bg).inner_margin(6))
+            .frame(egui::Frame::new().fill(p.panel_bg).inner_margin(6))
             .show(ui, |ui| self.file_list(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;

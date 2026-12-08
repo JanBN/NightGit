@@ -1,4 +1,5 @@
 //! Left sidebar: all repositories with groups, sorting, favorites, and drag-and-drop.
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::{App, RepoState, path_key, repo_name};
 use crate::config::{RepoEntry, RepoGroup, RepoSort};
 use crate::git::BulkOp;
@@ -1248,7 +1249,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("REPOSITORIES")
-                    .font(semibold(11.5))
+                    .font(semibold(TextSize::SM))
                     .color(p.text_dim),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1404,7 +1405,9 @@ impl App {
                 (BulkOp::Fetch, "Fetch all", "Fetch every repository and worktree"),
                 (BulkOp::PullFfOnly, "Pull all", "Fast-forward every branch that can be"),
             ] {
-                let button = egui::Button::new(label).min_size(vec2(width, 26.0));
+                let button = egui::Button::new(label)
+                    .frame_when_inactive(false)
+                    .min_size(vec2(width, 26.0));
                 if ui
                     .add_enabled(!self.repos.is_empty(), button)
                     .on_hover_text(tip)
@@ -1453,7 +1456,7 @@ impl App {
             } else {
                 "No matching repository."
             };
-            ui.add_space(12.0);
+            ui.add_space(Space::MD);
             ui.vertical_centered(|ui| ui.colored_label(p.text_dim, text));
         }
 
@@ -1810,7 +1813,7 @@ impl App {
                                             "{} repositories selected",
                                             selected_paths.len()
                                         ))
-                                        .font(semibold(12.0))
+                                        .font(semibold(TextSize::SM))
                                         .color(p.text_dim),
                                     );
                                     ui.separator();
@@ -2113,7 +2116,7 @@ impl App {
                     DropTarget::Favorites | DropTarget::IntoGroup(Some(_)) => {
                         painter.rect_stroke(
                             rect.shrink(1.0),
-                            6.0,
+                            Radius::MD,
                             Stroke::new(1.5, p.accent),
                             StrokeKind::Inside,
                         );
@@ -2163,7 +2166,7 @@ impl App {
                             .fill(p.panel_bg)
                             .stroke(Stroke::new(1.0, p.accent))
                             .show(ui, |ui| {
-                                ui.label(RichText::new(label).font(semibold(12.5)).color(p.text));
+                                ui.label(RichText::new(label).font(semibold(TextSize::SM)).color(p.text));
                             });
                     });
             }
@@ -2390,27 +2393,27 @@ impl App {
         }
         let card = rect.shrink2(vec2(0.0, 2.0));
         if selected {
-            painter.rect_filled(card, 7.0, p.selected);
+            painter.rect_filled(card, Radius::MD, p.selected);
             let bar = Rect::from_min_size(card.min + vec2(0.0, 9.0), vec2(3.0, card.height() - 18.0));
             painter.rect_filled(bar, 2.0, p.accent);
             if multi_selected {
                 painter.rect_stroke(
                     card,
-                    7.0,
+                    Radius::MD,
                     Stroke::new(1.0, p.accent.gamma_multiply(0.6)),
                     StrokeKind::Inside,
                 );
             }
         } else if multi_selected {
-            painter.rect_filled(card, 7.0, p.accent.gamma_multiply(0.14));
+            painter.rect_filled(card, Radius::MD, p.accent.gamma_multiply(0.14));
             painter.rect_stroke(
                 card,
-                7.0,
+                Radius::MD,
                 Stroke::new(1.0, p.accent.gamma_multiply(0.6)),
                 StrokeKind::Inside,
             );
         } else if hover {
-            painter.rect_filled(card, 7.0, p.hover);
+            painter.rect_filled(card, Radius::MD, p.hover);
         }
         let Some(state) = self.repos.get(path) else {
             return None;
@@ -2470,7 +2473,7 @@ impl App {
         let mut wt_pill_rect = None;
         if !child && worktree_count > 0 {
             let text = worktree_count.to_string();
-            let galley = painter.layout_no_wrap(text, semibold(11.0), p.accent);
+            let galley = painter.layout_no_wrap(text, semibold(TextSize::XS), p.accent);
             let pill_w = 14.0 + galley.size().x + 10.0;
             let pill_h = 18.0;
             let pill_rect = Rect::from_min_size(
@@ -2506,7 +2509,7 @@ impl App {
             painter,
             pos2(left, top),
             right - left,
-            &[(name, semibold(13.5), p.text)],
+            &[(name, semibold(TextSize::MD), p.text)],
         );
 
         let (line, color) = if let Some(operation) = state.operation {
@@ -2524,7 +2527,7 @@ impl App {
             painter,
             pos2(left, bottom),
             right_bottom - left,
-            &[(&line, FontId::proportional(11.5), color)],
+            &[(&line, FontId::proportional(TextSize::SM), color)],
         );
         wt_pill_rect
     }
@@ -2560,7 +2563,7 @@ fn paint_favorites_header(ui: &egui::Ui, rect: Rect, count: usize, collapsed: bo
     let painter = ui.painter();
     let card = rect.shrink2(vec2(0.0, 1.0));
     if hover {
-        painter.rect_filled(card, 6.0, p.hover);
+        painter.rect_filled(card, Radius::MD, p.hover);
     }
     let y = rect.center().y;
     let chevron = if collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
@@ -2576,14 +2579,14 @@ fn paint_favorites_header(ui: &egui::Ui, rect: Rect, count: usize, collapsed: bo
         pos2(right, y),
         egui::Align2::RIGHT_CENTER,
         count.to_string(),
-        FontId::proportional(11.0),
+        FontId::proportional(TextSize::XS),
         p.text_dim,
     );
     widgets::text_line(
         painter,
         pos2(rect.left() + 36.0, y),
         count_rect.left() - (rect.left() + 42.0),
-        &[("FAVORITES", semibold(11.0), p.text_dim)],
+        &[("FAVORITES", semibold(TextSize::XS), p.text_dim)],
     );
 }
 
@@ -2605,7 +2608,7 @@ fn paint_group_row(
     rect.min.x += depth as f32 * 14.0;
     let card = rect.shrink2(vec2(0.0, 1.0));
     if hover {
-        painter.rect_filled(card, 6.0, p.hover);
+        painter.rect_filled(card, Radius::MD, p.hover);
     }
     let y = rect.center().y;
     let chevron = if collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
@@ -2627,7 +2630,7 @@ fn paint_group_row(
             pos2(right, y),
             egui::Align2::RIGHT_CENTER,
             format!("{dirty_count} / {repo_count}"),
-            FontId::proportional(11.0),
+            FontId::proportional(TextSize::XS),
             p.modified,
         );
         right = drawn.left() - 6.0;
@@ -2636,7 +2639,7 @@ fn paint_group_row(
             pos2(right, y),
             egui::Align2::RIGHT_CENTER,
             repo_count.to_string(),
-            FontId::proportional(11.0),
+            FontId::proportional(TextSize::XS),
             p.text_dim,
         );
         right = drawn.left() - 6.0;
@@ -2655,7 +2658,7 @@ fn paint_group_row(
         painter,
         pos2(rect.left() + 39.0, y),
         right - (rect.left() + 39.0),
-        &[(name, semibold(12.5), p.text)],
+        &[(name, semibold(TextSize::SM), p.text)],
     );
 }
 

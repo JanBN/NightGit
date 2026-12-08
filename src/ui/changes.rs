@@ -1,5 +1,6 @@
 //! The change lists of Source Control: Merge / Staged / Changes sections, tree or flat,
 //! with multi selection. Rows are flattened once per change and then virtualized.
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::model::{ChangeKind, FileChange, RepoStatus};
 use crate::theme::Palette;
@@ -339,14 +340,14 @@ impl App {
                     if has_q {
                         ui.painter().rect_stroke(
                             resp.rect,
-                            4.0,
+                            Radius::SM,
                             Stroke::new(1.8, yellow),
                             egui::StrokeKind::Inside,
                         );
                     }
                 },
             );
-            ui.add_space(4.0);
+            ui.add_space(Space::XS);
         }
         let list = &mut self.view.changes;
         list.sync(status, state.revision, flat);
@@ -383,7 +384,7 @@ impl App {
                             drop_target = Some(section);
                             ui.painter().rect_stroke(
                                 rect,
-                                4.0,
+                                Radius::SM,
                                 Stroke::new(1.5, p.accent),
                                 egui::StrokeKind::Inside,
                             );
@@ -396,7 +397,7 @@ impl App {
                         RowKind::Header => {
                             let files = list.list(section);
                             if hovered {
-                                ui.painter().rect_filled(rect, 5.0, p.hover);
+                                ui.painter().rect_filled(rect, Radius::MD, p.hover);
                             }
                             chevron(ui, pos2(indent + 6.0, y), !list.collapsed.contains(&section));
                             let color =
@@ -405,7 +406,7 @@ impl App {
                                 pos2(indent + 16.0, y),
                                 Align2::LEFT_CENTER,
                                 section.title(),
-                                semibold(12.5),
+                                semibold(TextSize::SM),
                                 color,
                             );
                             let count = files.len().to_string();
@@ -453,7 +454,7 @@ impl App {
                         }
                         RowKind::Folder { dir, label, files, open } => {
                             if hovered {
-                                ui.painter().rect_filled(rect, 5.0, p.hover);
+                                ui.painter().rect_filled(rect, Radius::MD, p.hover);
                             }
                             chevron(ui, pos2(indent + 6.0, y), *open);
                             let icon =
@@ -463,7 +464,7 @@ impl App {
                                 ui.painter(),
                                 pos2(indent + 32.0, y),
                                 rect.right() - indent - 32.0 - 70.0,
-                                &[(label, FontId::proportional(13.0), p.text)],
+                                &[(label, FontId::proportional(TextSize::MD), p.text)],
                             );
                             let below = || -> Vec<FileChange> {
                                 files.iter().map(|&i| list.list(section)[i].clone()).collect()
@@ -541,9 +542,9 @@ impl App {
                                 .as_ref()
                                 .is_some_and(|(path, s)| *s == staged && *path == change.path);
                             if selected || shown {
-                                ui.painter().rect_filled(rect, 5.0, p.selected);
+                                ui.painter().rect_filled(rect, Radius::MD, p.selected);
                             } else if hovered {
-                                ui.painter().rect_filled(rect, 5.0, p.hover);
+                                ui.painter().rect_filled(rect, Radius::MD, p.hover);
                             }
 
                             let (dir, name) = widgets::split_path(&change.path);
@@ -551,7 +552,7 @@ impl App {
                                 pos2(rect.right() - 11.0, y),
                                 Align2::CENTER_CENTER,
                                 change.kind.letter(),
-                                semibold(12.0),
+                                semibold(TextSize::SM),
                                 widgets::kind_color(&p, change.kind),
                             );
                             let discardable = section == Section::Changes;
@@ -568,9 +569,9 @@ impl App {
                             let galley = ui.painter().layout_job(widgets::elided(
                                 width,
                                 &[
-                                    (name, FontId::proportional(13.0), color),
-                                    ("  ", FontId::proportional(11.5), p.text_dim),
-                                    (dir, FontId::proportional(11.5), p.text_dim),
+                                    (name, FontId::proportional(TextSize::MD), color),
+                                    ("  ", FontId::proportional(TextSize::SM), p.text_dim),
+                                    (dir, FontId::proportional(TextSize::SM), p.text_dim),
                                 ],
                             ));
                             let size = galley.size();
@@ -719,7 +720,7 @@ impl App {
                     }
                 }
                 if clean {
-                    ui.add_space(14.0);
+                    ui.add_space(Space::MD);
                     ui.vertical_centered(|ui| {
                         ui.colored_label(p.text_dim, "The working tree is clean.")
                     });

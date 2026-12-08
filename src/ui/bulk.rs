@@ -1,4 +1,5 @@
 //! "Fetch all" / "Pull all" across the sidebar, with a per-repository summary.
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::{App, repo_name};
 use crate::git::{BulkOp, BulkResult, PullOutcome};
 use crate::theme::Palette;
@@ -176,7 +177,7 @@ impl App {
                 ui.label(
                     RichText::new("Click a repository to open it.").small().color(p.text_dim),
                 );
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -187,7 +188,7 @@ impl App {
                                 Sense::click(),
                             );
                             if response.hovered() {
-                                ui.painter().rect_filled(rect, 6.0, p.hover);
+                                ui.painter().rect_filled(rect, Radius::MD, p.hover);
                             }
                             let color: Color32 = match line.tone {
                                 Tone::Waiting | Tone::Quiet => p.text_dim,
@@ -203,14 +204,14 @@ impl App {
                                 ui.painter(),
                                 pos2(left, rect.top() + 13.0),
                                 rect.right() - left,
-                                &[(&name, semibold(13.0), p.text)],
+                                &[(&name, semibold(TextSize::MD), p.text)],
                             );
                             let first = line.text.lines().last().unwrap_or("");
                             widgets::text_line(
                                 ui.painter(),
                                 pos2(left, rect.bottom() - 11.0),
                                 rect.right() - left,
-                                &[(first, FontId::proportional(11.5), color)],
+                                &[(first, FontId::proportional(TextSize::SM), color)],
                             );
                             let tip = format!("{}\n{}", line.repo.display(), line.text);
                             if response.on_hover_text(tip).clicked() {

@@ -1,5 +1,6 @@
 //! The diff tool: unified or side by side, syntax and word highlighting,
 //! staging / unstaging / discarding of hunks and lines.
+use crate::theme::{Radius, Space, TextSize};
 use super::common::{self, Confirm, Events, Task};
 use super::diffdoc::{self, Cell, LineId, Row};
 use super::highlight::{self, Spans};
@@ -689,10 +690,10 @@ impl DiffTool {
         let (mut split, mut full, mut ignore_ws) = (self.split, self.full, self.ignore_ws);
         let close = common::header(ui, name, &context, !self.embedded, |ui| {
             if !self.embedded {
-                if ui.button("Blame").clicked() {
+                if ui.add(egui::Button::new("Blame").frame_when_inactive(false)).clicked() {
                     open = Some(false);
                 }
-                if ui.button("History").clicked() {
+                if ui.add(egui::Button::new("History").frame_when_inactive(false)).clicked() {
                     open = Some(true);
                 }
             }
@@ -735,11 +736,11 @@ impl DiffTool {
                         .changed();
                     ui.separator();
                     let some = !self.changes.is_empty();
-                    let prev = common::button(ui, some, "Prev");
+                    let prev = ui.add_enabled(some, egui::Button::new("Prev").frame_when_inactive(false));
                     if prev.on_hover_text("Previous change (Shift+F7)").clicked() {
                         jump = Some(false);
                     }
-                    let next = common::button(ui, some, "Next");
+                    let next = ui.add_enabled(some, egui::Button::new("Next").frame_when_inactive(false));
                     if next.on_hover_text("Next change (F7)").clicked() {
                         jump = Some(true);
                     }
@@ -812,7 +813,7 @@ impl DiffTool {
         let mut clear = false;
         common::banner(ui, p.accent, |ui| {
             let text = format!("{count} changed line(s) selected");
-            ui.label(RichText::new(text).font(semibold(13.0)));
+            ui.label(RichText::new(text).font(semibold(TextSize::MD)));
             if staged {
                 if common::primary(ui, !busy, "Unstage lines").clicked() {
                     action = Some(PatchAction::Unstage);
@@ -847,7 +848,7 @@ impl DiffTool {
             let open = ui
                 .vertical_centered(|ui| {
                     ui.add_space(80.0);
-                    ui.label(RichText::new("This file is in conflict").font(semibold(16.0)));
+                    ui.label(RichText::new("This file is in conflict").font(semibold(TextSize::LG)));
                     ui.label(RichText::new(text).color(p.text_dim));
                     common::primary(ui, true, "Open conflict editor").clicked()
                 })
@@ -867,7 +868,7 @@ impl DiffTool {
             let load = ui
                 .vertical_centered(|ui| {
                     ui.add_space(80.0);
-                    ui.label(RichText::new("Large file").font(semibold(16.0)));
+                    ui.label(RichText::new("Large file").font(semibold(TextSize::LG)));
                     ui.label(RichText::new(text).color(p.text_dim));
                     ui.button("Load anyway").clicked()
                 })
@@ -985,7 +986,7 @@ impl DiffTool {
                             pos2(rect.left() + 10.0, rect.center().y),
                             egui::Align2::LEFT_CENTER,
                             &doc.patch.hunks[h].title,
-                            FontId::monospace(11.5),
+                            FontId::monospace(TextSize::SM),
                             p.accent,
                         );
                         let Some(staged) = staged else { continue };
@@ -1000,7 +1001,7 @@ impl DiffTool {
                         let mut ui = ui.new_child(builder);
                         ui.spacing_mut().button_padding = vec2(8.0, 0.0);
                         ui.spacing_mut().interact_size.y = code::ROW - 2.0;
-                        let small = |t: &str| egui::Button::new(RichText::new(t).size(11.5));
+                        let small = |t: &str| egui::Button::new(RichText::new(t).size(TextSize::SM));
                         if staged {
                             if ui.add_enabled(!busy, small("Unstage hunk")).clicked() {
                                 clicked_action = Some((PatchAction::Unstage, h));
@@ -1016,13 +1017,13 @@ impl DiffTool {
                     }
                     Row::Gap { index, count } => {
                         let hovered = ui.rect_contains_pointer(rect);
-                        let fill = if hovered { p.hover } else { p.sidebar_bg };
+                        let fill = if hovered { p.hover } else { p.panel_bg };
                         ui.painter().rect_filled(rect, 0.0, fill);
                         ui.painter().text(
                             rect.center(),
                             egui::Align2::CENTER_CENTER,
                             format!("···  {count} unchanged lines  ···"),
-                            FontId::proportional(11.5),
+                            FontId::proportional(TextSize::SM),
                             p.text_dim,
                         );
                         if response.clicked()
@@ -1078,7 +1079,7 @@ impl DiffTool {
             }
             ui.separator();
             let remote_label = match &remote_info {
-                Some((label, _)) => format!("Open in Remote ({label}) ↗"),
+                Some((label, _)) => format!("Open in Remote ({label})"),
                 None => "Open in Remote".to_string(),
             };
             let btn = ui
@@ -1229,7 +1230,7 @@ impl DiffTool {
                 pos2(area.right() - 6.0, area.center().y),
                 egui::Align2::RIGHT_CENTER,
                 tag,
-                FontId::proportional(10.5),
+                FontId::proportional(TextSize::XS),
                 p.text_dim,
             );
         }
@@ -1290,7 +1291,7 @@ impl DiffTool {
     ) {
         let p = Palette::of(ui);
         let Some(cell) = cell else {
-            ui.painter().rect_filled(rect, 0.0, p.sidebar_bg);
+            ui.painter().rect_filled(rect, 0.0, p.panel_bg);
             return;
         };
         self.row_background(ui, rect, cell);
@@ -1411,7 +1412,7 @@ impl DiffTool {
                 };
                 ui.label(
                     RichText::new(format!("{}  →  {}", fmt(images.old.as_ref()), fmt(images.new.as_ref())))
-                        .font(FontId::monospace(11.0))
+                        .font(FontId::monospace(TextSize::XS))
                         .color(p.text_dim),
                 );
             });
@@ -1445,7 +1446,7 @@ impl DiffTool {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(half_w);
-                        ui.label(RichText::new("Before").font(semibold(12.0)).color(p.deleted));
+                        ui.label(RichText::new("Before").font(semibold(TextSize::SM)).color(p.deleted));
                         let (rect, _) = ui.allocate_exact_size(vec2(half_w, h), Sense::hover());
                         if let Some(old) = &tex.old {
                             draw_fit(ui, rect.shrink(6.0), old, Color32::WHITE);
@@ -1454,7 +1455,7 @@ impl DiffTool {
                                 rect.center(),
                                 egui::Align2::CENTER_CENTER,
                                 "No previous image",
-                                FontId::proportional(13.0),
+                                FontId::proportional(TextSize::MD),
                                 p.text_dim,
                             );
                         }
@@ -1462,7 +1463,7 @@ impl DiffTool {
                     ui.separator();
                     ui.vertical(|ui| {
                         ui.set_width(half_w);
-                        ui.label(RichText::new("After").font(semibold(12.0)).color(p.added));
+                        ui.label(RichText::new("After").font(semibold(TextSize::SM)).color(p.added));
                         let (rect, _) = ui.allocate_exact_size(vec2(half_w, h), Sense::hover());
                         if let Some(new) = &tex.new {
                             draw_fit(ui, rect.shrink(6.0), new, Color32::WHITE);
@@ -1471,7 +1472,7 @@ impl DiffTool {
                                 rect.center(),
                                 egui::Align2::CENTER_CENTER,
                                 "Deleted image",
-                                FontId::proportional(13.0),
+                                FontId::proportional(TextSize::MD),
                                 p.text_dim,
                             );
                         }
@@ -1597,7 +1598,7 @@ fn render_submodule_diff(ui: &mut egui::Ui, sub: &git::SubmoduleDiff, p: &Palett
         .inner_margin(egui::Margin::same(16))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Submodule pointer").font(semibold(15.0)).color(p.text));
+                ui.label(RichText::new("Submodule pointer").font(semibold(TextSize::LG)).color(p.text));
                 if sub.dirty {
                     ui.label(
                         RichText::new("dirty working tree")
@@ -1620,12 +1621,12 @@ fn render_submodule_diff(ui: &mut egui::Ui, sub: &git::SubmoduleDiff, p: &Palett
                     );
                 }
             });
-            ui.add_space(10.0);
+            ui.add_space(Space::SM);
 
             egui::Frame::new()
                 .fill(p.panel_bg)
                 .stroke(Stroke::new(1.0, p.border))
-                .corner_radius(6.0)
+                .corner_radius(Radius::MD)
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1648,15 +1649,15 @@ fn render_submodule_diff(ui: &mut egui::Ui, sub: &git::SubmoduleDiff, p: &Palett
                     });
                 });
 
-            ui.add_space(12.0);
+            ui.add_space(Space::MD);
             if !sub.commits.is_empty() {
                 let heading = if sub.reversed {
                     format!("Commits removed ({}):", sub.commits.len())
                 } else {
                     format!("Commits included ({}):", sub.commits.len())
                 };
-                ui.label(RichText::new(heading).font(semibold(13.0)).color(p.text));
-                ui.add_space(6.0);
+                ui.label(RichText::new(heading).font(semibold(TextSize::MD)).color(p.text));
+                ui.add_space(Space::SM);
                 egui::ScrollArea::vertical()
                     .id_salt("submodule_diff_commits")
                     .auto_shrink(false)

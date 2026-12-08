@@ -1,4 +1,5 @@
 //! Main toolbar (open-in tools, history filters, find) and the "operation in progress" banner.
+use crate::theme::{Space, TextSize};
 use crate::app::{App, repo_name};
 use crate::launcher::Tool;
 use crate::model::ChangeKind;
@@ -52,17 +53,18 @@ impl App {
             vec2(ui.available_width(), 28.0),
             egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
+                widgets::ghost(ui);
                 let cmd_sc = self.settings.binding(ShortcutAction::CommandPalette).format();
                 if ui
-                    .button(RichText::new("Commands").font(FontId::proportional(11.5)).color(p.text_dim))
+                    .button(RichText::new("Commands").font(FontId::proportional(TextSize::SM)).color(p.text_dim))
                     .on_hover_text(format!("Command Palette ({cmd_sc})"))
                     .clicked()
                 {
                     self.open_command_palette();
                 }
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 if ui
-                    .button(RichText::new("Reflog").font(FontId::proportional(11.5)).color(p.text_dim))
+                    .button(RichText::new("Reflog").font(FontId::proportional(TextSize::SM)).color(p.text_dim))
                     .on_hover_text("Where HEAD has been; recover lost commits")
                     .clicked()
                 {
@@ -81,7 +83,7 @@ impl App {
                     && ui
                         .button(
                             RichText::new(format!("Init submodules ({uninit})"))
-                                .font(FontId::proportional(11.5))
+                                .font(FontId::proportional(TextSize::SM))
                                 .color(p.modified),
                         )
                         .on_hover_text("git submodule update --init --recursive")
@@ -98,21 +100,23 @@ impl App {
                         },
                     );
                 }
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
 
                 if let Some((_, az)) = self.view.azure_repo.clone() {
                     let mut az_url: Option<String> = None;
                     let mut az_create_pr = false;
                     let mut az_refresh = false;
-                    ui.menu_button(
-                        RichText::new("Azure ▾").font(FontId::proportional(11.5)).color(p.accent),
-                        |ui| {
+                    let menu = widgets::dropdown_button(
+                        ui,
+                        RichText::new("Azure").font(FontId::proportional(TextSize::SM)).color(p.accent),
+                    );
+                    egui::Popup::menu(&menu).show(|ui| {
                             ui.set_min_width(210.0);
-                            if ui.button("Open Repository on Azure DevOps ↗").clicked() {
+                            if widgets::external_button(ui, "Open Repository on Azure DevOps").clicked() {
                                 az_url = Some(az.repo_url());
                                 ui.close();
                             }
-                            if ui.button("Open Pull Requests ↗").clicked() {
+                            if widgets::external_button(ui, "Open Pull Requests").clicked() {
                                 az_url = Some(az.pull_requests_url());
                                 ui.close();
                             }
@@ -121,11 +125,11 @@ impl App {
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button("Open Pipelines ↗").clicked() {
+                            if widgets::external_button(ui, "Open Pipelines").clicked() {
                                 az_url = Some(az.pipelines_url());
                                 ui.close();
                             }
-                            if ui.button("Open Boards / Work Items ↗").clicked() {
+                            if widgets::external_button(ui, "Open Boards / Work Items").clicked() {
                                 az_url = Some(az.boards_url());
                                 ui.close();
                             }
@@ -134,8 +138,7 @@ impl App {
                                 az_refresh = true;
                                 ui.close();
                             }
-                        },
-                    );
+                    });
                     if let Some(url) = az_url {
                         self.open_azure_url(&url);
                     }
@@ -145,22 +148,24 @@ impl App {
                     if az_refresh {
                         self.refresh_azure();
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                 }
 
                 if let Some((_, gh)) = self.view.github_repo.clone() {
                     let mut gh_url: Option<String> = None;
                     let mut gh_create_pr = false;
                     let mut gh_refresh = false;
-                    ui.menu_button(
-                        RichText::new("GitHub ▾").font(FontId::proportional(11.5)).color(p.accent),
-                        |ui| {
+                    let menu = widgets::dropdown_button(
+                        ui,
+                        RichText::new("GitHub").font(FontId::proportional(TextSize::SM)).color(p.accent),
+                    );
+                    egui::Popup::menu(&menu).show(|ui| {
                             ui.set_min_width(210.0);
-                            if ui.button("Open Repository on GitHub ↗").clicked() {
+                            if widgets::external_button(ui, "Open Repository on GitHub").clicked() {
                                 gh_url = Some(gh.repo_url());
                                 ui.close();
                             }
-                            if ui.button("Open Pull Requests ↗").clicked() {
+                            if widgets::external_button(ui, "Open Pull Requests").clicked() {
                                 gh_url = Some(gh.pull_requests_url());
                                 ui.close();
                             }
@@ -169,15 +174,15 @@ impl App {
                                 ui.close();
                             }
                             ui.separator();
-                            if ui.button("Open Actions ↗").clicked() {
+                            if widgets::external_button(ui, "Open Actions").clicked() {
                                 gh_url = Some(gh.actions_url());
                                 ui.close();
                             }
-                            if ui.button("Open Issues ↗").clicked() {
+                            if widgets::external_button(ui, "Open Issues").clicked() {
                                 gh_url = Some(gh.issues_url());
                                 ui.close();
                             }
-                            if ui.button("Open Releases ↗").clicked() {
+                            if widgets::external_button(ui, "Open Releases").clicked() {
                                 gh_url = Some(gh.releases_url());
                                 ui.close();
                             }
@@ -186,8 +191,7 @@ impl App {
                                 gh_refresh = true;
                                 ui.close();
                             }
-                        },
-                    );
+                    });
                     if let Some(url) = gh_url {
                         self.open_github_url(&url);
                     }
@@ -197,7 +201,7 @@ impl App {
                     if gh_refresh {
                         self.refresh_github();
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                 }
 
                 let mut open = None;
@@ -228,29 +232,27 @@ impl App {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let can_back = !self.view.nav_back.is_empty() || self.has_active_view();
                     let can_fwd = !self.view.nav_forward.is_empty();
-                    if ui
-                        .add_enabled(can_back, egui::Button::new("◀").min_size(vec2(22.0, 22.0)))
-                        .on_hover_text("Back (Alt+←)")
-                        .clicked()
-                    {
+                    let back = ui.add_enabled_ui(can_back, |ui| {
+                        widgets::icon_button(ui, Icon::ArrowLeft, "Back (Alt+←)")
+                    });
+                    if back.inner.clicked() {
                         self.nav_back();
                     }
-                    if ui
-                        .add_enabled(can_fwd, egui::Button::new("▶").min_size(vec2(22.0, 22.0)))
-                        .on_hover_text("Forward (Alt+→)")
-                        .clicked()
-                    {
+                    let forward = ui.add_enabled_ui(can_fwd, |ui| {
+                        widgets::icon_button(ui, Icon::ArrowRight, "Forward (Alt+→)")
+                    });
+                    if forward.inner.clicked() {
                         self.nav_forward();
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                     let name = repo_name(&repo);
                     let path = repo.display().to_string();
                     widgets::elided_label(
                         ui,
                         &[
-                            (&name, semibold(16.0), p.text),
-                            ("   ", FontId::proportional(11.5), p.text_dim),
-                            (&path, FontId::proportional(11.5), p.text_dim),
+                            (&name, semibold(TextSize::LG), p.text),
+                            ("   ", FontId::proportional(TextSize::SM), p.text_dim),
+                            (&path, FontId::proportional(TextSize::SM), p.text_dim),
                         ],
                     )
                     .on_hover_text(path.clone());
@@ -264,7 +266,7 @@ impl App {
         if self.page != Page::Graph || self.has_active_view() {
             return;
         }
-        ui.add_space(5.0);
+        ui.add_space(Space::XS);
 
         // Row 3: history filters and find.
         let mut reload = false;
@@ -347,7 +349,7 @@ impl App {
                 }
                 if !self.view.commits.is_empty()
                     && ui
-                        .small_button("HEAD")
+                        .add(egui::Button::new("HEAD").small().frame_when_inactive(false))
                         .on_hover_text("Jump to HEAD commit in graph")
                         .clicked()
                     && let Some(hash) = self.view.graph.jump_to_head()
@@ -380,14 +382,10 @@ impl App {
         let mut step = None;
         if searching {
             // Right-to-left layout: "next" is added first so it ends up rightmost.
-            if ui.small_button("▼").on_hover_text("Next (Enter)").clicked() {
+            if widgets::icon_button(ui, Icon::ChevronDown, "Next (Enter)").clicked() {
                 step = Some(true);
             }
-            if ui
-                .small_button("▲")
-                .on_hover_text("Previous (Shift+Enter)")
-                .clicked()
-            {
+            if widgets::icon_button(ui, Icon::ChevronUp, "Previous (Shift+Enter)").clicked() {
                 step = Some(false);
             }
             let (current, total) = self.view.graph.search_info();
@@ -492,7 +490,7 @@ impl App {
                                 widgets::primary_button(ui, "Resolve conflicts", 0.0).clicked();
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(title).font(semibold(13.0)).color(p.conflict));
+                            ui.label(RichText::new(title).font(semibold(TextSize::MD)).color(p.conflict));
                             ui.add(egui::Label::new(next).truncate());
                         });
                     });

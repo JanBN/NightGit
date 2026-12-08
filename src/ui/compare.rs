@@ -1,4 +1,5 @@
 //! Compare two refs: commits on either side, changed files, and inline/full-screen diff.
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::git::{self, Comparison};
 use crate::model::{Commit, FileChange};
@@ -136,13 +137,10 @@ fn ref_picker(
     let display = if value.is_empty() {
         "Choose…".to_owned()
     } else {
-        format!("{}  ▾", short(value))
+        short(value).to_string()
     };
-    let btn = ui
-        .add(
-            egui::Button::new(widgets::elided(190.0, &[(&display, FontId::proportional(13.0), p.text)]))
-                .min_size(vec2(210.0, 26.0)),
-        )
+    let text = widgets::elided(176.0, &[(&display, FontId::proportional(TextSize::MD), p.text)]);
+    let btn = widgets::picker_button(ui, text, 210.0)
         .on_hover_text(if value.is_empty() { "Choose a branch" } else { value.as_str() });
     let just_opened = btn.clicked();
     if just_opened {
@@ -179,7 +177,7 @@ fn ref_picker(
                 ui.close();
             }
 
-            ui.add_space(4.0);
+            ui.add_space(Space::XS);
             egui::ScrollArea::vertical()
                 .id_salt((salt, "scroll"))
                 .max_height(340.0)
@@ -216,7 +214,7 @@ fn commit_row(ui: &mut egui::Ui, c: &Commit, selected: bool) -> Option<CommitAct
         ui.painter(),
         pos2(rect.left() + 10.0, rect.top() + 12.0),
         width,
-        &[(&c.subject, FontId::proportional(13.0), p.text)],
+        &[(&c.subject, FontId::proportional(TextSize::MD), p.text)],
     );
     let hash = c.hash.get(..8).unwrap_or(&c.hash);
     let meta = format!("   {}  ·  {}", c.author, c.date);
@@ -225,8 +223,8 @@ fn commit_row(ui: &mut egui::Ui, c: &Commit, selected: bool) -> Option<CommitAct
         pos2(rect.left() + 10.0, rect.bottom() - 11.0),
         width,
         &[
-            (hash, FontId::monospace(11.0), p.text_dim),
-            (&meta, FontId::proportional(11.5), p.text_dim),
+            (hash, FontId::monospace(TextSize::XS), p.text_dim),
+            (&meta, FontId::proportional(TextSize::SM), p.text_dim),
         ],
     );
     let mut action = None;
@@ -361,7 +359,7 @@ impl App {
                 .on_hover_text("Only what the compared side changed, like a pull request")
                 .changed();
         });
-        ui.add_space(8.0);
+        ui.add_space(Space::SM);
         if changed {
             self.view.compare.result = Slot::default();
             self.view.compare.reset_selection();
@@ -442,10 +440,10 @@ impl App {
                             ] {
                                 ui.label(
                                     RichText::new(format!("{title}  ·  {}", commits.len()))
-                                        .font(semibold(12.5))
+                                        .font(semibold(TextSize::SM))
                                         .color(p.text_dim),
                                 );
-                                ui.add_space(3.0);
+                                ui.add_space(Space::XS);
                                 for commit in commits {
                                     let is_sel = selected_commit.as_deref() == Some(&commit.hash);
                                     if let Some(action) = commit_row(ui, commit, is_sel) {
@@ -466,7 +464,7 @@ impl App {
                                 if commits.is_empty() {
                                     ui.colored_label(p.text_dim, "No commits");
                                 }
-                                ui.add_space(10.0);
+                                ui.add_space(Space::SM);
                             }
                         });
                 },
@@ -494,7 +492,7 @@ impl App {
                                     short(hash),
                                     active_files.map_or(0, |f| f.len())
                                 ))
-                                .font(semibold(12.5))
+                                .font(semibold(TextSize::SM))
                                 .color(p.text_dim),
                             );
                             if ui
@@ -508,7 +506,7 @@ impl App {
                     } else {
                         ui.label(
                             RichText::new(format!("{} changed file(s)", result.files.len()))
-                                .font(semibold(12.5))
+                                .font(semibold(TextSize::SM))
                                 .color(p.text_dim),
                         );
                     }
@@ -527,9 +525,9 @@ impl App {
                                         Sense::click(),
                                     );
                                     if active_file.as_ref() == Some(&file.path) {
-                                        ui.painter().rect_filled(rect, 5.0, p.selected);
+                                        ui.painter().rect_filled(rect, Radius::MD, p.selected);
                                     } else if response.hovered() {
-                                        ui.painter().rect_filled(rect, 5.0, p.hover);
+                                        ui.painter().rect_filled(rect, Radius::MD, p.hover);
                                     }
                                     widgets::file_row(ui, rect, file, 0.0);
                                     let response = response.on_hover_text(format!(

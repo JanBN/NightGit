@@ -1,4 +1,5 @@
 //! Where HEAD or a branch has been, and ways to get back there.
+use crate::theme::{Radius, Space, TextSize};
 use super::common::{self, Confirm, Events, Task};
 use super::{Feature, FeatureEvent};
 use crate::git::{self, GitResult, ReflogEntry};
@@ -174,9 +175,9 @@ impl ReflogView {
                             widgets::elided_label(
                                 ui,
                                 &[
-                                    (common::short(&entry.hash), FontId::monospace(12.0), p.accent),
-                                    ("   ", semibold(13.0), p.text),
-                                    (&entry.subject, semibold(13.0), p.text),
+                                    (common::short(&entry.hash), FontId::monospace(TextSize::SM), p.accent),
+                                    ("   ", semibold(TextSize::MD), p.text),
+                                    (&entry.subject, semibold(TextSize::MD), p.text),
                                 ],
                             );
                         });
@@ -244,9 +245,9 @@ impl ReflogView {
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
                     if self.selected == Some(i) {
-                        ui.painter().rect_filled(rect, 5.0, p.selected);
+                        ui.painter().rect_filled(rect, Radius::MD, p.selected);
                     } else if response.hovered() {
-                        ui.painter().rect_filled(rect, 5.0, p.hover);
+                        ui.painter().rect_filled(rect, Radius::MD, p.hover);
                     }
                     let y = rect.center().y;
                     let left = rect.left();
@@ -257,7 +258,7 @@ impl ReflogView {
                         pos2(left + 18.0, y),
                         egui::Align2::LEFT_CENTER,
                         &entry.selector,
-                        FontId::monospace(11.5),
+                        FontId::monospace(TextSize::SM),
                         p.text_dim,
                     );
                     let action = entry.action.split_whitespace().next().unwrap_or_default();
@@ -271,7 +272,7 @@ impl ReflogView {
                     let start = left + 150.0;
                     let galley = ui.painter().layout_no_wrap(
                         entry.action.clone(),
-                        semibold(11.0),
+                        semibold(TextSize::XS),
                         color,
                     );
                     let pill = egui::Rect::from_min_size(
@@ -287,20 +288,20 @@ impl ReflogView {
                         ui.painter(),
                         pos2(text_left, y),
                         rect.right() - 220.0 - text_left,
-                        &[(message, FontId::proportional(13.0), p.text)],
+                        &[(message, FontId::proportional(TextSize::MD), p.text)],
                     );
                     ui.painter().text(
                         pos2(rect.right() - 150.0, y),
                         egui::Align2::RIGHT_CENTER,
                         common::short(&entry.hash),
-                        FontId::monospace(11.5),
+                        FontId::monospace(TextSize::SM),
                         p.accent,
                     );
                     ui.painter().text(
                         pos2(rect.right() - 12.0, y),
                         egui::Align2::RIGHT_CENTER,
                         &entry.date,
-                        FontId::proportional(11.5),
+                        FontId::proportional(TextSize::SM),
                         p.text_dim,
                     );
                     let hover = format!("{}\n{}", entry.message, entry.subject);
@@ -324,9 +325,9 @@ impl ReflogView {
             .show(ctx, |ui| {
             let p = Palette::of(ui);
             ui.set_width(380.0);
-            ui.label(RichText::new("Create branch").font(semibold(16.0)));
+            ui.label(RichText::new("Create branch").font(semibold(TextSize::LG)));
             ui.colored_label(p.text_dim, format!("Starting at {}", common::short(hash)));
-            ui.add_space(6.0);
+            ui.add_space(Space::SM);
             let field = ui.add(
                 egui::TextEdit::singleline(name)
                     .hint_text("Branch name")
@@ -340,7 +341,7 @@ impl ReflogView {
             } else if !field.has_focus() && ui.memory(|m| m.focused().is_none()) {
                 field.request_focus();
             }
-            ui.add_space(16.0);
+            ui.add_space(Space::LG);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 ui.spacing_mut().button_padding = egui::vec2(14.0, 6.0);

@@ -788,7 +788,7 @@ pub fn abort_operation(repo: &Path) -> GitResult<String> {
 /// Signature verification status and signer metadata for a single commit.
 pub fn commit_signature(repo: &Path, hash: &str) -> GitResult<CommitSignature> {
     check_name(hash)?;
-    let out = read(repo, &["show", "-s", "--format=%G?%x00%GS%x00%GK%x00%GF", hash]).run()?;
+    let out = read(repo, &["show", "-s", "--no-show-signature", "--format=%G?%x00%GS%x00%GK%x00%GF", hash]).run()?;
     let text = out.text();
     let mut parts = text.trim_end_matches(&['\r', '\n'][..]).split('\0');
     let code = parts.next().unwrap_or("N");

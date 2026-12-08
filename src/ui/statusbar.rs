@@ -1,4 +1,5 @@
 //! VS Code-style bottom status bar.
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::{App, repo_name};
 use crate::model::ChangeKind;
 use crate::theme::Palette;
@@ -49,7 +50,7 @@ impl App {
                         ui.add(egui::Spinner::new().size(11.0));
                         ui.label(
                             RichText::new(op_label(net))
-                                .font(FontId::proportional(11.5))
+                                .font(FontId::proportional(TextSize::SM))
                                 .color(p.text_dim),
                         );
                     } else if status.upstream.is_none()
@@ -145,23 +146,23 @@ impl App {
                 }
 
                 if let Some(task) = &state.task {
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                     ui.add(egui::Spinner::new().size(11.0));
                     ui.label(
                         RichText::new(op_label(task))
-                            .font(FontId::proportional(11.5))
+                            .font(FontId::proportional(TextSize::SM))
                             .color(p.text_dim),
                     );
                 }
             }
 
             if self.cloning > 0 || self.scanning > 0 {
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 ui.add(egui::Spinner::new().size(11.0));
                 let msg = if self.cloning > 0 { "Cloning…" } else { "Scanning…" };
                 ui.label(
                     RichText::new(msg)
-                        .font(FontId::proportional(11.5))
+                        .font(FontId::proportional(TextSize::SM))
                         .color(p.text_dim),
                 );
             }
@@ -190,7 +191,7 @@ impl App {
 
                 ui.label(
                     RichText::new("Ctrl+B Sidebars  ·  Ctrl+P Files")
-                        .font(FontId::proportional(11.0))
+                        .font(FontId::proportional(TextSize::XS))
                         .color(p.text_dim),
                 );
 
@@ -291,7 +292,7 @@ fn bar_item(
     let (rect, response) = ui.allocate_exact_size(size, sense);
     if clickable && (response.hovered() || response.has_focus()) {
         let visuals = ui.style().interact(&response);
-        ui.painter().rect_filled(rect, 3.0, visuals.weak_bg_fill);
+        ui.painter().rect_filled(rect, Radius::SM, visuals.weak_bg_fill);
     }
     let icon_rect = Rect::from_center_size(
         pos2(rect.left() + pad.x + icon_box / 2.0, rect.center().y),

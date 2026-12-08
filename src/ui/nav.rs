@@ -1,4 +1,5 @@
 //! Navigation of the main panel: the management pages and the feature views laid over them.
+use crate::theme::Space;
 use crate::app::App;
 use crate::git::{self, GitResult};
 use crate::model::{ChangeKind, FileChange};
@@ -62,6 +63,12 @@ impl Overlay {
     }
 }
 
+/// Abbreviates a full hash; branch and tag names stay whole.
+fn short_rev(rev: &str) -> &str {
+    let is_hash = rev.len() >= 40 && rev.bytes().take(40).all(|b| b.is_ascii_hexdigit());
+    if is_hash { &rev[..7] } else { rev }
+}
+
 /// An open diff view shown as a tab in the repository tab strip.
 pub struct DiffTab {
     pub kind: OverlayKind,
@@ -90,13 +97,10 @@ impl DiffTab {
             OverlayKind::Working { path, staged: true, .. } => format!("{path} (Staged)"),
             OverlayKind::Working { path, staged: false, .. } => format!("{path} (Unstaged)"),
             OverlayKind::CommitFile { hash, path } => {
-                let short = &hash[..hash.len().min(7)];
-                format!("{path} (@ {short})")
+                format!("{path} (@ {})", short_rev(hash))
             }
             OverlayKind::RangeFile { from, to, path } => {
-                let f = &from[..from.len().min(7)];
-                let t = &to[..to.len().min(7)];
-                format!("{path} ({f}..{t})")
+                format!("{path} ({}..{})", short_rev(from), short_rev(to))
             }
             OverlayKind::Other => "Diff".to_owned(),
         };
@@ -174,6 +178,25 @@ impl App {
 
     pub(crate) fn has_unsaved_work(&self) -> bool {
         self.view.overlay.as_ref().is_some_and(Overlay::has_unsaved_work)
+    }
+
+    /// Like [`Self::has_unsaved_work`], but including the background diff tabs.
+    pub(crate) fn has_unsaved_work_in_repo(&self) -> bool {
+        self.has_unsaved_work() || self.view.diff_tabs.iter().any(DiffTab::has_unsaved_work)
+    }
+
+    /// For everything that drops the whole repository view, diff tabs included.
+    pub(crate) fn leaving_repo(&mut self, then: impl FnOnce(&mut App) + 'static) {
+        if self.has_unsaved_work_in_repo() {
+            self.dialog = Some(Dialog::Leave(Box::new(move |app| {
+                // `then` may check again: nothing must be left to ask about.
+                app.view.diff_tabs.clear();
+                app.view.active_diff_tab = None;
+                then(app);
+            })));
+        } else {
+            then(self);
+        }
     }
 
     /// Everything that drops the open view goes through here: `then` runs right away,
@@ -371,6 +394,7 @@ impl App {
                 if view.azure_overview.accept(generation, d) && view.azure_overview.items().is_some() {
                     view.azure_pr_comment_counts.clear();
                     view.azure_pr_comment_counts_pending.clear();
+                    view.azure_pr_comment_counts_failed.clear();
                     view.azure_pr_comment_counts_min_gen = generation;
                 }
             }
@@ -378,6 +402,7 @@ impl App {
                 if view.azure_pr_list.accept(generation, d) && view.azure_pr_list.items().is_some() {
                     view.azure_pr_comment_counts.clear();
                     view.azure_pr_comment_counts_pending.clear();
+                    view.azure_pr_comment_counts_failed.clear();
                     view.azure_pr_comment_counts_min_gen = generation;
                 }
             }
@@ -394,8 +419,17 @@ impl App {
             Data::AzurePrCommentCounts(counts) => {
                 if generation > view.azure_pr_comment_counts_min_gen {
                     for (pr_id, count) in counts {
-                        view.azure_pr_comment_counts.insert(pr_id, count);
                         view.azure_pr_comment_counts_pending.remove(&pr_id);
+                        match count {
+                            Some(count) => {
+                                view.azure_pr_comment_counts.insert(pr_id, count);
+                                view.azure_pr_comment_counts_failed.remove(&pr_id);
+                            }
+                            None => {
+                                view.azure_pr_comment_counts_failed
+                                    .insert(pr_id, std::time::Instant::now());
+                            }
+                        }
                     }
                 }
             }
@@ -830,21 +864,28 @@ impl App {
 
         let p = Palette::of(ui);
         egui::Frame::new()
-            .fill(p.sidebar_bg)
+            .fill(p.panel_bg)
             .inner_margin(egui::Margin::symmetric(12, 4))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let has_prev = list.index > 0;
                     let has_next = list.index + 1 < list.files.len();
-                    if ui
-                        .add_enabled(has_prev, egui::Button::new("◀ Prev file"))
+                    widgets::ghost(ui);
+                    let prev = ui.add_enabled_ui(has_prev, |ui| {
+                        widgets::arrow_button(ui, "Prev file", widgets::Icon::ArrowLeft, true)
+                    });
+                    if prev
+                        .inner
                         .on_hover_text(format!("Previous file ({})", prev_b.format()))
                         .clicked()
                     {
                         step = Some(-1);
                     }
-                    if ui
-                        .add_enabled(has_next, egui::Button::new("Next file ▶"))
+                    let next = ui.add_enabled_ui(has_next, |ui| {
+                        widgets::arrow_button(ui, "Next file", widgets::Icon::ArrowRight, false)
+                    });
+                    if next
+                        .inner
                         .on_hover_text(format!("Next file ({})", next_b.format()))
                         .clicked()
                     {
@@ -1059,7 +1100,7 @@ impl App {
                     }
 
                     if !self.view.diff_tabs.is_empty() {
-                        ui.add_space(4.0);
+                        ui.add_space(Space::XS);
                         let sep_rect =
                             ui.allocate_exact_size(egui::vec2(1.0, 18.0), egui::Sense::hover()).0;
                         ui.painter().vline(
@@ -1067,7 +1108,7 @@ impl App {
                             sep_rect.y_range(),
                             Stroke::new(1.0, p.border),
                         );
-                        ui.add_space(4.0);
+                        ui.add_space(Space::XS);
 
                         for (idx, tab) in self.view.diff_tabs.iter().enumerate() {
                             let selected = self.view.overlay.is_none()

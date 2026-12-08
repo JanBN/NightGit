@@ -1,4 +1,5 @@
 //! Source control sidebar: branch header, sync buttons and the commit box.
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::git;
 use crate::theme::Palette;
@@ -7,7 +8,7 @@ use crate::ui::fonts::semibold;
 use crate::ui::jobs::{Op, Then};
 use crate::ui::nav::Page;
 use crate::ui::widgets::{self, Icon};
-use egui::{FontId, Key, Modifiers, RichText, Sense, vec2};
+use egui::{pos2, FontId, Key, Modifiers, RichText, Sense, vec2};
 
 enum Action {
     Op(Op),
@@ -32,7 +33,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("SOURCE CONTROL")
-                    .font(semibold(11.5))
+                    .font(semibold(TextSize::SM))
                     .color(p.text_dim),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -62,7 +63,7 @@ impl App {
                     };
                     ui.painter().rect_stroke(
                         search_resp.rect,
-                        5.0,
+                        Radius::MD,
                         egui::Stroke::new(1.5, yellow),
                         egui::StrokeKind::Inside,
                     );
@@ -141,14 +142,25 @@ impl App {
                         None if status.detached => "",
                         None => "not published",
                     };
+                    // The gap in the middle holds the chevron.
                     let label = widgets::elided_label(
                         ui,
                         &[
-                            (&name, semibold(15.0), p.text),
-                            ("  ▾   ", FontId::proportional(11.5), p.text_dim),
-                            (upstream, FontId::proportional(11.5), p.text_dim),
+                            (&name, semibold(TextSize::LG), p.text),
+                            ("        ", FontId::proportional(TextSize::SM), p.text_dim),
+                            (upstream, FontId::proportional(TextSize::SM), p.text_dim),
                         ],
                     );
+                    let name_width = ui
+                        .painter()
+                        .layout_no_wrap(name.clone(), semibold(TextSize::LG), p.text)
+                        .size()
+                        .x;
+                    if name_width + 20.0 < label.rect.width() {
+                        let center = pos2(label.rect.left() + name_width + 11.0, label.rect.center().y);
+                        let rect = egui::Rect::from_center_size(center, vec2(10.0, 10.0));
+                        widgets::paint_icon(ui.painter(), rect, Icon::ChevronDown, p.text_dim);
+                    }
                     let label = label.interact(Sense::click());
                     if label
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -226,7 +238,7 @@ impl App {
                 }
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(Space::XS);
 
         // Commit box.
         let message_id = egui::Id::unique("commit-message");
@@ -281,7 +293,8 @@ impl App {
         // Compact commit helper toolbar: Conventional type, Template, History, Signing.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let type_btn = ui.small_button("Type ▾").on_hover_text("Insert Conventional Commit prefix");
+            widgets::ghost(ui);
+            let type_btn = widgets::dropdown_small(ui, "Type").on_hover_text("Insert Conventional Commit prefix");
             egui::Popup::menu(&type_btn).show(|ui| {
                 ui.set_min_width(210.0);
                 for (ty, desc) in CONV_TYPES {
@@ -298,7 +311,7 @@ impl App {
                 insert_template = true;
             }
 
-            let hist_btn = ui.small_button("History ▾").on_hover_text("Recall a recent commit message");
+            let hist_btn = widgets::dropdown_small(ui, "History").on_hover_text("Recall a recent commit message");
             egui::Popup::menu(&hist_btn).show(|ui| {
                 ui.set_min_width(260.0);
                 let msgs = self
@@ -325,8 +338,7 @@ impl App {
             });
 
             if self.view.azure_repo.is_some() {
-                let wi_btn = ui
-                    .small_button("# Work Item ▾")
+                let wi_btn = widgets::dropdown_small(ui, "# Work Item")
                     .on_hover_text("Link an Azure DevOps Work Item (#ID)");
                 egui::Popup::menu(&wi_btn).show(|ui| {
                     ui.set_min_width(270.0);
@@ -363,8 +375,7 @@ impl App {
             }
 
             if self.view.github_repo.is_some() {
-                let gh_btn = ui
-                    .small_button("# Issue ▾")
+                let gh_btn = widgets::dropdown_small(ui, "# Issue")
                     .on_hover_text("Link a GitHub Issue (#number)");
                 egui::Popup::menu(&gh_btn).show(|ui| {
                     ui.set_min_width(270.0);
@@ -518,7 +529,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 ui.label(
                     RichText::new(format!("{subject_len} / 72"))
-                        .font(FontId::proportional(10.5))
+                        .font(FontId::proportional(TextSize::XS))
                         .color(color),
                 )
                 .on_hover_text("Recommended subject line length: ≤ 50 (hard wrap 72)");
@@ -543,7 +554,7 @@ impl App {
                 }
             });
             let (rect, response) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
-            ui.painter().rect_filled(rect, 6.0, p.accent);
+            ui.painter().rect_filled(rect, Radius::MD, p.accent_fill);
             widgets::paint_icon(ui.painter(), rect, Icon::ChevronDown, p.accent_text);
             response.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, true, "More commit options")
@@ -576,7 +587,7 @@ impl App {
                 }
             });
         }
-        ui.add_space(6.0);
+        ui.add_space(Space::SM);
 
         if load_wi
             && let Some((_, az)) = self.view.azure_repo.clone()

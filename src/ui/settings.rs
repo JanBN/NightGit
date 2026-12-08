@@ -1,5 +1,6 @@
 //! Settings modal: Theme (System/Dark/Light), Diff layout (Inline/Side-by-Side),
 //! and customizable keyboard shortcuts persisted in SQLite (`settings.db`).
+use crate::theme::{Space, TextSize};
 use crate::app::App;
 use crate::azure;
 use crate::github;
@@ -105,8 +106,8 @@ impl App {
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 // Appearance section.
-                ui.label(RichText::new("APPEARANCE").font(semibold(11.5)).color(p.text_dim));
-                ui.add_space(4.0);
+                ui.label(RichText::new("APPEARANCE").font(semibold(TextSize::SM)).color(p.text_dim));
+                ui.add_space(Space::XS);
                 ui.horizontal(|ui| {
                     ui.label("Theme");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -121,7 +122,7 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 ui.horizontal(|ui| {
                     ui.label("UI Scale");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -156,7 +157,7 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 ui.horizontal(|ui| {
                     ui.label("Density");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -172,13 +173,13 @@ impl App {
                     });
                 });
 
-                ui.add_space(10.0);
+                ui.add_space(Space::SM);
                 ui.separator();
-                ui.add_space(8.0);
+                ui.add_space(Space::SM);
 
                 // Diff view section.
-                ui.label(RichText::new("DIFF VIEW").font(semibold(11.5)).color(p.text_dim));
-                ui.add_space(4.0);
+                ui.label(RichText::new("DIFF VIEW").font(semibold(TextSize::SM)).color(p.text_dim));
+                ui.add_space(Space::XS);
                 ui.horizontal(|ui| {
                     ui.label("Default diff layout");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -195,7 +196,7 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 let mut open_new_tab = self.settings.open_diffs_in_new_tab;
                 if ui
                     .checkbox(&mut open_new_tab, "Open diffs in new tab")
@@ -208,13 +209,13 @@ impl App {
                     self.settings.set_open_diffs_in_new_tab(open_new_tab);
                 }
 
-                ui.add_space(10.0);
+                ui.add_space(Space::SM);
                 ui.separator();
-                ui.add_space(8.0);
+                ui.add_space(Space::SM);
 
                 // File lists section.
-                ui.label(RichText::new("FILE LISTS").font(semibold(11.5)).color(p.text_dim));
-                ui.add_space(4.0);
+                ui.label(RichText::new("FILE LISTS").font(semibold(TextSize::SM)).color(p.text_dim));
+                ui.add_space(Space::XS);
                 ui.horizontal(|ui| {
                     ui.label("Source Control files");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -229,7 +230,7 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 ui.horizontal(|ui| {
                     ui.label("Commit details files");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -244,7 +245,7 @@ impl App {
                     });
                 });
                 if let Some(w) = self.settings.details_split_width {
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                     ui.horizontal(|ui| {
                         ui.label("Commit files pane width");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -260,24 +261,24 @@ impl App {
                     });
                 }
 
-                ui.add_space(10.0);
+                ui.add_space(Space::SM);
                 ui.separator();
-                ui.add_space(8.0);
+                ui.add_space(Space::SM);
 
                 // Keyboard shortcuts section.
                 ui.label(
                     RichText::new("KEYBOARD SHORTCUTS")
-                        .font(semibold(11.5))
+                        .font(semibold(TextSize::SM))
                         .color(p.text_dim),
                 );
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 ui.horizontal(|ui| {
                     ui.label("Keybindings");
                     let custom_count = self.settings.custom_shortcuts.len();
                     if custom_count > 0 {
                         ui.label(
                             RichText::new(format!("{custom_count} customized"))
-                                .font(FontId::proportional(11.0))
+                                .font(FontId::proportional(TextSize::XS))
                                 .color(p.accent),
                         );
                     }
@@ -291,17 +292,17 @@ impl App {
                     });
                 });
 
-                ui.add_space(10.0);
+                ui.add_space(Space::SM);
                 ui.separator();
-                ui.add_space(8.0);
+                ui.add_space(Space::SM);
 
                 // Azure DevOps section.
                 ui.label(
                     RichText::new("AZURE DEVOPS")
-                        .font(semibold(11.5))
+                        .font(semibold(TextSize::SM))
                         .color(p.text_dim),
                 );
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 ui.horizontal(|ui| {
                     ui.label("Host");
                     ui.add(
@@ -316,7 +317,7 @@ impl App {
                             .desired_width(145.0),
                     );
                 });
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 ui.horizontal(|ui| {
                     ui.label("PAT");
                     ui.add(
@@ -355,11 +356,11 @@ impl App {
                 if let Some((err, msg)) = &modal.azure_msg {
                     ui.label(
                         RichText::new(msg)
-                            .font(FontId::proportional(11.0))
+                            .font(FontId::proportional(TextSize::XS))
                             .color(if *err { p.deleted } else { p.added }),
                     );
                 }
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 ui.horizontal(|ui| {
                     ui.label("On-prem hosts");
                     let resp = ui.add(
@@ -388,17 +389,17 @@ impl App {
                     }
                 });
 
-                ui.add_space(12.0);
+                ui.add_space(Space::MD);
                 ui.separator();
-                ui.add_space(10.0);
+                ui.add_space(Space::SM);
 
                 // GitHub section.
                 ui.label(
                     RichText::new("GITHUB")
-                        .font(semibold(11.0))
+                        .font(semibold(TextSize::XS))
                         .color(p.text_dim),
                 );
-                ui.add_space(6.0);
+                ui.add_space(Space::SM);
                 ui.horizontal(|ui| {
                     ui.label("Host");
                     ui.add(
@@ -407,7 +408,7 @@ impl App {
                             .desired_width(170.0),
                     );
                 });
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 ui.horizontal(|ui| {
                     ui.label("Token");
                     ui.add(
@@ -450,11 +451,11 @@ impl App {
                 if let Some((err, msg)) = &modal.github_msg {
                     ui.label(
                         RichText::new(msg)
-                            .font(FontId::proportional(11.0))
+                            .font(FontId::proportional(TextSize::XS))
                             .color(if *err { p.deleted } else { p.added }),
                     );
                 }
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 ui.horizontal(|ui| {
                     ui.label("Enterprise hosts");
                     let resp = ui.add(
@@ -483,11 +484,11 @@ impl App {
                     }
                 });
 
-                ui.add_space(14.0);
+                ui.add_space(Space::MD);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("Saved to SQLite (settings.db)")
-                            .font(FontId::proportional(11.0))
+                            .font(FontId::proportional(TextSize::XS))
                             .color(p.text_dim),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -566,9 +567,9 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(Space::SM);
                 ui.separator();
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
 
                 let needle = kb.filter.trim().to_lowercase();
                 let list_h = (ui.available_height() - 42.0).max(200.0);
@@ -593,7 +594,7 @@ impl App {
                                 if custom {
                                     ui.label(
                                         RichText::new("modified")
-                                            .font(FontId::proportional(10.5))
+                                            .font(FontId::proportional(TextSize::XS))
                                             .color(p.accent),
                                     );
                                 }
@@ -637,7 +638,7 @@ impl App {
                         }
                     });
 
-                ui.add_space(6.0);
+                ui.add_space(Space::SM);
                 ui.horizontal(|ui| {
                     let hint = if kb.recording.is_some() {
                         "Press a new key combination · Esc to cancel"
@@ -646,7 +647,7 @@ impl App {
                     };
                     ui.label(
                         RichText::new(hint)
-                            .font(FontId::proportional(11.0))
+                            .font(FontId::proportional(TextSize::XS))
                             .color(p.text_dim),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

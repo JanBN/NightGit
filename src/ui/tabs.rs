@@ -1,5 +1,6 @@
 //! Repository tabs bar: pinning, drag-and-drop reordering, context menu actions,
 //! dirty/ahead indicators, keyboard shortcuts, and tab overflow menu.
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::{App, repo_name};
 use crate::config::{TabColor, TabEntry};
 use crate::settings_db::ThemeMode;
@@ -363,7 +364,7 @@ impl App {
         self.scroll_to_active_tab = false;
 
         let tab_h = 32.0;
-        let bar_radius = CornerRadius::same(8);
+        let bar_radius = CornerRadius::same(Radius::LG as u8);
         let scroll_btn_w = 26.0;
         let scroll_step = 160.0;
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -372,7 +373,7 @@ impl App {
         let count_str = total_tabs.to_string();
         let count_w = ui
             .painter()
-            .layout_no_wrap(count_str.clone(), semibold(12.0), p.text)
+            .layout_no_wrap(count_str.clone(), semibold(TextSize::SM), p.text)
             .size()
             .x;
         let list_btn_w = (26.0 + count_w).max(44.0);
@@ -386,7 +387,7 @@ impl App {
             let (outer_bar_rect, _) = ui.allocate_exact_size(vec2(bar_w, tab_h), Sense::hover());
 
             // Paint the rounded tab strip container background.
-            ui.painter().rect_filled(outer_bar_rect, bar_radius, p.sidebar_bg);
+            ui.painter().rect_filled(outer_bar_rect, bar_radius, p.panel_bg);
 
             // Track scroll state for the "<" and ">" navigation buttons.
             let scroll_id_key = ui.make_persistent_id("repo-tabs-scroll-id");
@@ -548,9 +549,9 @@ impl App {
                                 .unwrap_or((None, 0, 0, 0));
 
                             let font = if is_active {
-                                semibold(12.5)
+                                semibold(TextSize::SM)
                             } else {
-                                FontId::proportional(12.5)
+                                FontId::proportional(TextSize::SM)
                             };
                             let text_col = if is_dragging_this {
                                 p.text_dim.gamma_multiply(0.45)
@@ -568,7 +569,7 @@ impl App {
                             };
                             let badge_g = badge_text.as_ref().map(|bt| {
                                 ui.painter()
-                                    .layout_no_wrap(bt.clone(), semibold(10.5), p.modified)
+                                    .layout_no_wrap(bt.clone(), semibold(TextSize::XS), p.modified)
                             });
                             let badge_w = badge_g
                                 .as_ref()
@@ -584,7 +585,7 @@ impl App {
                             let sync_color = if ahead > 0 { p.added } else { p.accent };
                             let sync_g = (!sync_text.is_empty()).then(|| {
                                 ui.painter()
-                                    .layout_no_wrap(sync_text.clone(), semibold(10.5), sync_color)
+                                    .layout_no_wrap(sync_text.clone(), semibold(TextSize::XS), sync_color)
                             });
                             let sync_gap = if badge_g.is_some() { 4.0 } else { 6.0 };
                             let sync_w = sync_g
@@ -658,7 +659,7 @@ impl App {
                             if !is_active && resp.hovered() && !is_dragging_this {
                                 let hover_g = ui.painter().layout_no_wrap(
                                     name.clone(),
-                                    FontId::proportional(12.5),
+                                    FontId::proportional(TextSize::SM),
                                     p.text,
                                 );
                                 ui.painter().galley(
@@ -696,13 +697,12 @@ impl App {
                                 );
                                 let col = if close_resp.hovered() { p.text } else { p.text_dim };
                                 if close_resp.hovered() {
-                                    ui.painter().rect_filled(close_rect, 4.0, p.hover);
+                                    ui.painter().rect_filled(close_rect, Radius::SM, p.hover);
                                 }
-                                ui.painter().text(
-                                    close_rect.center(),
-                                    egui::Align2::CENTER_CENTER,
-                                    "×",
-                                    FontId::proportional(14.0),
+                                crate::ui::widgets::paint_icon(
+                                    ui.painter(),
+                                    close_rect,
+                                    crate::ui::widgets::Icon::Close,
                                     col,
                                 );
                                 if close_resp.clicked() {
@@ -892,7 +892,7 @@ impl App {
             );
 
             // Far-right "[≡ N]" (open tabs list) and "+" (new/open repo tab) rounded buttons.
-            ui.add_space(6.0);
+            ui.add_space(Space::SM);
             let (list_rect, list_resp) = ui.allocate_exact_size(vec2(list_btn_w, tab_h), Sense::click());
             let list_resp = list_resp
                 .on_hover_cursor(CursorIcon::PointingHand)
@@ -914,11 +914,11 @@ impl App {
                 pos2(list_rect.left() + 24.0, list_rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 &count_str,
-                semibold(12.0),
+                semibold(TextSize::SM),
                 if list_resp.hovered() { p.text } else { p.text },
             );
 
-            ui.add_space(6.0);
+            ui.add_space(Space::SM);
             let (add_rect, add_resp) = ui.allocate_exact_size(vec2(add_btn_w, tab_h), Sense::click());
             let add_resp = add_resp
                 .on_hover_cursor(CursorIcon::PointingHand)
@@ -938,7 +938,7 @@ impl App {
                 add_rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "+",
-                FontId::proportional(16.0),
+                FontId::proportional(TextSize::LG),
                 if add_resp.hovered() { p.text } else { p.text_dim },
             );
 
@@ -976,7 +976,7 @@ impl App {
                 }
             });
 
-            ui.add_space(6.0);
+            ui.add_space(Space::SM);
             let (theme_rect, theme_resp) =
                 ui.allocate_exact_size(vec2(theme_btn_w, tab_h), Sense::click());
             let theme_icon = match self.settings.theme_mode {
@@ -1120,7 +1120,7 @@ impl App {
                             egui::Frame::NONE
                                 .fill(p.panel_bg)
                                 .stroke(Stroke::new(1.0, p.accent))
-                                .corner_radius(5.0)
+                                .corner_radius(Radius::MD)
                                 .inner_margin(egui::Margin::symmetric(10, 4))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
@@ -1128,7 +1128,7 @@ impl App {
                                             let (r, _) = ui.allocate_exact_size(vec2(10.0, 12.0), Sense::hover());
                                             paint_pin_icon(ui.painter(), r.center(), p.accent);
                                         }
-                                        ui.label(egui::RichText::new(label).strong().size(12.0).color(p.text));
+                                        ui.label(egui::RichText::new(label).strong().size(TextSize::SM).color(p.text));
                                     });
                                 });
                         });
@@ -1223,12 +1223,12 @@ fn paint_tab_pill(
     let pill_rect = Rect::from_center_size(pos2(x + gap + pill_w * 0.5, cy), vec2(pill_w, pill_h));
     painter.rect_filled(
         pill_rect,
-        CornerRadius::same(8),
+        CornerRadius::same(Radius::LG as u8),
         color.gamma_multiply(0.16),
     );
     painter.rect_stroke(
         pill_rect,
-        CornerRadius::same(8),
+        CornerRadius::same(Radius::LG as u8),
         Stroke::new(0.75, color.gamma_multiply(0.45)),
         egui::StrokeKind::Inside,
     );

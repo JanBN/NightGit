@@ -1,4 +1,5 @@
 //! Worktrees page.
+use crate::theme::{Space, TextSize};
 use crate::app::{App, repo_name};
 use crate::git::Worktree;
 use crate::launcher::Tool;
@@ -151,7 +152,7 @@ impl App {
             let mut all_selected =
                 selectable_paths.iter().all(|p| self.worktree_selected.contains(p));
             ui.horizontal(|ui| {
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 if ui.checkbox(&mut all_selected, "Select all").changed() {
                     if all_selected {
                         self.worktree_selected.extend(selectable_paths.iter().cloned());
@@ -197,7 +198,7 @@ impl App {
                     }
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(Space::XS);
         }
 
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -217,7 +218,7 @@ impl App {
                     let name = repo_name(&t.path);
                     let galley = painter.layout_job(widgets::elided(
                         (right - left) * 0.5,
-                        &[(&name, semibold(13.5), p.text)],
+                        &[(&name, semibold(TextSize::MD), p.text)],
                     ));
                     let mut x = left + galley.size().x + 10.0;
                     painter.galley(pos2(left, top - galley.size().y / 2.0), galley, p.text);
@@ -250,7 +251,7 @@ impl App {
                         &painter,
                         pos2(left, bottom),
                         right - left,
-                        &[(&path, FontId::proportional(11.5), p.text_dim)],
+                        &[(&path, FontId::proportional(TextSize::SM), p.text_dim)],
                     );
 
                     let cb_rect = Rect::from_min_size(
@@ -307,7 +308,7 @@ impl App {
                 }
             });
         if list.len() <= 1 {
-            ui.add_space(14.0);
+            ui.add_space(Space::MD);
             ui.vertical_centered(|ui| {
                 ui.label(
                     RichText::new("Add a worktree to check out another branch in its own folder.")

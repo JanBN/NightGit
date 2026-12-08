@@ -1,4 +1,5 @@
 //! Small painted widgets. Icons are drawn with the painter so they never depend on font glyphs.
+use crate::theme::{Radius, Space, TextSize};
 use crate::model::{ChangeKind, FileChange};
 use crate::theme::Palette;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -38,6 +39,12 @@ pub enum Icon {
     Warning,
     Changes,
     Terminal,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    ArrowDown,
+    ChevronUp,
+    External,
 }
 
 /// Paint an icon centred in `rect` (designed on a 16x16 grid).
@@ -142,6 +149,27 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::ChevronDown => line(&[(-4.0, -2.0), (0.0, 2.0), (4.0, -2.0)]),
         Icon::ChevronRight => line(&[(-2.0, -4.0), (2.0, 0.0), (-2.0, 4.0)]),
+        Icon::ChevronUp => line(&[(-4.0, 2.0), (0.0, -2.0), (4.0, 2.0)]),
+        Icon::ArrowLeft => {
+            line(&[(5.0, 0.0), (-5.0, 0.0)]);
+            line(&[(-1.0, -4.0), (-5.0, 0.0), (-1.0, 4.0)]);
+        }
+        Icon::ArrowRight => {
+            line(&[(-5.0, 0.0), (5.0, 0.0)]);
+            line(&[(1.0, -4.0), (5.0, 0.0), (1.0, 4.0)]);
+        }
+        Icon::ArrowUp => {
+            line(&[(0.0, 5.0), (0.0, -5.0)]);
+            line(&[(-4.0, -1.0), (0.0, -5.0), (4.0, -1.0)]);
+        }
+        Icon::ArrowDown => {
+            line(&[(0.0, -5.0), (0.0, 5.0)]);
+            line(&[(-4.0, 1.0), (0.0, 5.0), (4.0, 1.0)]);
+        }
+        Icon::External => {
+            line(&[(-3.5, 3.5), (3.5, -3.5)]);
+            line(&[(-1.5, -3.5), (3.5, -3.5), (3.5, 1.5)]);
+        }
         Icon::List => {
             for y in [-4.0, 0.0, 4.0] {
                 line(&[(-5.5, y), (5.5, y)]);
@@ -244,6 +272,57 @@ pub fn paint_star(painter: &Painter, center: Pos2, radius: f32, color: Color32, 
     }
 }
 
+/// Make the buttons added to `ui` from here on tertiary: no fill or frame until hovered.
+/// Only for areas without text fields or checkboxes, which share these visuals.
+pub fn ghost(ui: &mut Ui) {
+    let inactive = &mut ui.visuals_mut().widgets.inactive;
+    inactive.weak_bg_fill = Color32::TRANSPARENT;
+    inactive.bg_stroke = Stroke::NONE;
+}
+
+/// A button with a painted icon before or after its text.
+fn with_icon(ui: &mut Ui, text: egui::WidgetText, icon: Icon, leading: bool, small: bool) -> Response {
+    let slot = egui::IdSalt::new("button-icon");
+    let atom = egui::Atom::custom(slot, vec2(10.0, 10.0));
+    let mut button = if leading {
+        egui::Button::new((atom, text))
+    } else {
+        egui::Button::new((text, atom))
+    };
+    if small {
+        button = button.small();
+    }
+    let result = button.atom_ui(ui);
+    if let Some(rect) = result.rect(slot) {
+        let color = Palette::of(ui).text_dim;
+        paint_icon(ui.painter(), rect, icon, color);
+    }
+    result.response
+}
+
+/// Button that opens a menu.
+pub fn dropdown_button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    with_icon(ui, text.into(), Icon::ChevronDown, false, false)
+}
+
+pub fn dropdown_small(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    with_icon(ui, text.into(), Icon::ChevronDown, false, true)
+}
+
+/// Button that leaves the application.
+pub fn external_button(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    with_icon(ui, text.into(), Icon::External, false, false)
+}
+
+pub fn external_small(ui: &mut Ui, text: impl Into<egui::WidgetText>) -> Response {
+    with_icon(ui, text.into(), Icon::External, false, true)
+}
+
+/// Button with a direction arrow on the given side.
+pub fn arrow_button(ui: &mut Ui, text: &str, icon: Icon, leading: bool) -> Response {
+    with_icon(ui, text.into(), icon, leading, false)
+}
+
 /// Square frameless button showing an icon.
 pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
@@ -260,7 +339,7 @@ fn paint_icon_button(ui: &Ui, rect: Rect, response: Response, icon: Icon, toolti
     let p = Palette::of(ui);
     let enabled = ui.is_enabled();
     if enabled && response.hovered() {
-        ui.painter().rect_filled(rect, 5.0, p.border);
+        ui.painter().rect_filled(rect, Radius::MD, p.border);
     }
     let color = if enabled { p.text } else { p.text_dim.gamma_multiply(0.5) };
     paint_icon(ui.painter(), rect, icon, color);
@@ -285,16 +364,18 @@ pub fn tool_button(
     } else {
         ui.visuals().widgets.inactive
     };
-    ui.painter().rect(
-        rect,
-        visuals.corner_radius,
-        visuals.weak_bg_fill,
-        visuals.bg_stroke,
-        StrokeKind::Inside,
-    );
+    if count > 0 || (enabled && response.hovered()) {
+        ui.painter().rect(
+            rect,
+            visuals.corner_radius,
+            visuals.weak_bg_fill,
+            visuals.bg_stroke,
+            StrokeKind::Inside,
+        );
+    }
     let color = if enabled { p.text } else { p.text_dim.gamma_multiply(0.6) };
     let text = if count > 0 { format!("{label} {count}") } else { label.to_owned() };
-    let galley = ui.painter().layout_no_wrap(text, FontId::proportional(12.5), color);
+    let galley = ui.painter().layout_no_wrap(text, FontId::proportional(TextSize::SM), color);
     let icon_width = 18.0;
     // Drop the label when the panel is too narrow for it.
     let show_label = galley.size().x + icon_width + 6.0 <= width;
@@ -322,9 +403,9 @@ pub fn primary_button(ui: &mut Ui, text: &str, width: f32) -> Response {
         egui::Button::new(
             egui::RichText::new(text)
                 .color(p.accent_text)
-                .font(crate::ui::fonts::semibold(13.0)),
+                .font(crate::ui::fonts::semibold(TextSize::MD)),
         )
-        .fill(p.accent)
+        .fill(p.accent_fill)
         .stroke(Stroke::NONE)
         .min_size(vec2(width, 30.0)),
     )
@@ -374,7 +455,7 @@ pub fn badge(
     fill: Color32,
     fg: Color32,
 ) -> f32 {
-    let galley = painter.layout_no_wrap(text.to_owned(), crate::ui::fonts::semibold(11.0), fg);
+    let galley = painter.layout_no_wrap(text.to_owned(), crate::ui::fonts::semibold(TextSize::XS), fg);
     let width = (galley.size().x + 12.0).max(19.0);
     let rect = Rect::from_min_size(pos2(right - width, center_y - 8.5), vec2(width, 17.0));
     painter.rect_filled(rect, 8.5, fill);
@@ -410,18 +491,18 @@ pub fn file_row(ui: &Ui, rect: Rect, change: &FileChange, reserved_right: f32) {
         pos2(rect.right() - 12.0, y),
         egui::Align2::CENTER_CENTER,
         change.kind.letter(),
-        crate::ui::fonts::semibold(12.0),
+        crate::ui::fonts::semibold(TextSize::SM),
         kind_color(&p, change.kind),
     );
     let deleted = change.kind == ChangeKind::Deleted;
     let name_color = if deleted { p.text_dim } else { p.text };
-    let mut name_format = TextFormat::simple(FontId::proportional(13.0), name_color);
+    let mut name_format = TextFormat::simple(FontId::proportional(TextSize::MD), name_color);
     if deleted {
         name_format.strikethrough = Stroke::new(1.0, p.text_dim);
     }
     let mut job = elided(rect.width() - 34.0 - reserved_right, &[]);
     job.append(name, 0.0, name_format);
-    job.append(dir, 7.0, TextFormat::simple(FontId::proportional(11.5), p.text_dim));
+    job.append(dir, 7.0, TextFormat::simple(FontId::proportional(TextSize::SM), p.text_dim));
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(
         pos2(rect.left() + 10.0, y - galley.size().y / 2.0),
@@ -435,7 +516,7 @@ pub fn empty_state(ui: &mut Ui, title: &str, text: &str) {
     let p = Palette::of(ui);
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() * 0.3).min(160.0));
-        ui.label(egui::RichText::new(title).font(crate::ui::fonts::semibold(16.0)));
+        ui.label(egui::RichText::new(title).font(crate::ui::fonts::semibold(TextSize::LG)));
         ui.add_space(2.0);
         ui.add(egui::Label::new(egui::RichText::new(text).color(p.text_dim)).wrap());
     });
@@ -445,13 +526,13 @@ pub fn empty_state(ui: &mut Ui, title: &str, text: &str) {
 pub fn tab(ui: &mut Ui, label: &str, count: usize, selected: bool) -> Response {
     let p = Palette::of(ui);
     let color = if selected { p.text } else { p.text_dim };
-    let font = crate::ui::fonts::semibold(13.0);
+    let font = crate::ui::fonts::semibold(TextSize::MD);
     let text = if count > 0 { format!("{label}  {count}") } else { label.to_owned() };
     let galley = ui.painter().layout_no_wrap(text, font, color);
     let (rect, response) =
         ui.allocate_exact_size(vec2(galley.size().x + 22.0, 30.0), Sense::click());
     if response.hovered() && !selected {
-        ui.painter().rect_filled(rect.shrink2(vec2(1.0, 3.0)), 6.0, p.hover);
+        ui.painter().rect_filled(rect.shrink2(vec2(1.0, 3.0)), Radius::MD, p.hover);
     }
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
     if selected {
@@ -478,9 +559,9 @@ pub fn diff_tab(ui: &mut Ui, label: &str, selected: bool, preview: bool) -> (Res
         0.0,
         egui::TextFormat {
             font_id: if preview {
-                FontId::proportional(12.0)
+                FontId::proportional(TextSize::SM)
             } else {
-                crate::ui::fonts::semibold(12.0)
+                crate::ui::fonts::semibold(TextSize::SM)
             },
             color,
             italics: preview,
@@ -511,7 +592,7 @@ pub fn diff_tab(ui: &mut Ui, label: &str, selected: bool, preview: bool) -> (Res
     } else if tab_hovered {
         p.hover
     } else {
-        p.sidebar_bg.gamma_multiply(0.8)
+        p.panel_bg
     };
     ui.painter().rect_filled(card, tab_radius, bg);
     let border_col = if selected { p.border } else { p.border.gamma_multiply(0.55) };
@@ -542,7 +623,7 @@ pub fn diff_tab(ui: &mut Ui, label: &str, selected: bool, preview: bool) -> (Res
     );
 
     if close_resp.hovered() {
-        ui.painter().rect_filled(close_rect, 4.0, p.border);
+        ui.painter().rect_filled(close_rect, Radius::SM, p.border);
     }
     let x_color = if close_resp.hovered() {
         p.text
@@ -566,7 +647,7 @@ pub fn diff_tab(ui: &mut Ui, label: &str, selected: bool, preview: bool) -> (Res
 
 /// Small tinted label starting at `left`; returns the width used including a gap.
 pub fn pill(painter: &Painter, left: f32, center_y: f32, text: &str, color: Color32) -> f32 {
-    let galley = painter.layout_no_wrap(text.to_owned(), crate::ui::fonts::semibold(10.5), color);
+    let galley = painter.layout_no_wrap(text.to_owned(), crate::ui::fonts::semibold(TextSize::XS), color);
     let width = galley.size().x + 12.0;
     let rect = Rect::from_min_size(pos2(left, center_y - 8.0), vec2(width, 16.0));
     painter.rect_filled(rect, 8.0, color.gamma_multiply(0.15));
@@ -581,9 +662,9 @@ pub fn list_row(ui: &mut Ui, height: f32, selected: bool) -> (Rect, Response) {
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let card = rect.shrink2(vec2(0.0, 1.0));
     if selected {
-        ui.painter().rect_filled(card, 7.0, p.selected);
+        ui.painter().rect_filled(card, Radius::MD, p.selected);
     } else if ui.rect_contains_pointer(rect) {
-        ui.painter().rect_filled(card, 7.0, p.hover);
+        ui.painter().rect_filled(card, Radius::MD, p.hover);
     }
     (rect, response)
 }
@@ -607,13 +688,13 @@ pub fn row_actions<R>(
 /// Title bar of a management page: title, dimmed note and right-aligned controls.
 pub fn page_header(ui: &mut Ui, title: &str, loading: bool, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(title).font(crate::ui::fonts::semibold(16.0)));
+        ui.label(egui::RichText::new(title).font(crate::ui::fonts::semibold(TextSize::LG)));
         if loading {
             ui.add(egui::Spinner::new().size(14.0));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
     });
-    ui.add_space(4.0);
+    ui.add_space(Space::XS);
 }
 
 /// One selectable entry in [`searchable_picker`].
@@ -622,6 +703,15 @@ pub struct PickerItem<'a> {
     pub value: Option<&'a str>,
     /// Display label in the dropdown list (also matched by the search query).
     pub label: Cow<'a, str>,
+}
+
+/// Fixed-width button that opens a picker, with the chevron at its right edge.
+pub fn picker_button(ui: &mut Ui, text: LayoutJob, width: f32) -> Response {
+    let response = ui.add(egui::Button::new(text).min_size(vec2(width, 26.0)));
+    let center = pos2(response.rect.right() - 12.0, response.rect.center().y);
+    let rect = Rect::from_center_size(center, vec2(10.0, 10.0));
+    paint_icon(ui.painter(), rect, Icon::ChevronDown, Palette::of(ui).text_dim);
+    response
 }
 
 /// Searchable dropdown picker with a filter input, Enter-to-select-first, and
@@ -639,16 +729,9 @@ pub fn searchable_picker(
     let p = Palette::of(ui);
     let mut changed = false;
     let current = selected.as_deref().filter(|s| !s.is_empty());
-    let display = match current {
-        Some(v) => format!("{v}  ▾"),
-        None => format!("{placeholder}  ▾"),
-    };
-    let btn = ui
-        .add(
-            egui::Button::new(elided((width - 20.0).max(40.0), &[(&display, FontId::proportional(13.0), p.text)]))
-                .min_size(vec2(width, 26.0)),
-        )
-        .on_hover_text(current.unwrap_or(placeholder));
+    let display = current.unwrap_or(placeholder);
+    let text = elided((width - 34.0).max(40.0), &[(display, FontId::proportional(TextSize::MD), p.text)]);
+    let btn = picker_button(ui, text, width).on_hover_text(display);
     let just_opened = btn.clicked();
     let query_id = egui::Id::unique((salt, "picker-query"));
     if just_opened {
@@ -687,7 +770,7 @@ pub fn searchable_picker(
 
             ui.ctx().data_mut(|d| d.insert_temp(query_id, query));
 
-            ui.add_space(4.0);
+            ui.add_space(Space::XS);
             egui::ScrollArea::vertical()
                 .id_salt((salt, "scroll"))
                 .max_height(320.0)

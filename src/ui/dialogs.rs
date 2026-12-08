@@ -1,4 +1,5 @@
 //! Modal confirmations and input dialogs.
+use crate::theme::{Space, TextSize};
 use crate::app::App;
 use crate::azure::{
     AzureRepo,
@@ -421,7 +422,7 @@ fn note(ui: &mut egui::Ui, text: impl Into<String>, color: egui::Color32) {
 
 fn field(ui: &mut egui::Ui, label: &str) {
     let p = Palette::of(ui);
-    ui.add_space(4.0);
+    ui.add_space(Space::XS);
     ui.label(RichText::new(label).small().color(p.text_dim));
 }
 
@@ -553,8 +554,8 @@ impl App {
             ui.set_width(450.0);
             let p = Palette::of(ui);
             let (title, action, danger) = dialog.heading();
-            ui.label(RichText::new(title).font(semibold(16.0)));
-            ui.add_space(6.0);
+            ui.label(RichText::new(title).font(semibold(TextSize::LG)));
+            ui.add_space(Space::SM);
 
             let mut can_confirm = true;
             // Dialogs with a text field confirm on Enter.
@@ -563,7 +564,7 @@ impl App {
                 Dialog::Confirm { text, warning, .. } => {
                     ui.add(egui::Label::new(text.as_str()).wrap());
                     if let Some(warning) = warning {
-                        ui.add_space(4.0);
+                        ui.add_space(Space::XS);
                         note(ui, *warning, p.deleted);
                     }
                 }
@@ -575,7 +576,7 @@ impl App {
                         )
                         .wrap(),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(Space::SM);
                     egui::ScrollArea::vertical().max_height(180.0).show_rows(
                         ui,
                         18.0,
@@ -623,7 +624,7 @@ impl App {
                     let text =
                         format!("Switch to {} while you have uncommitted changes.", short(target));
                     note(ui, text, p.text);
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                     ui.radio_value(carry, true, "Bring my changes along (stash, switch, re-apply)");
                     ui.radio_value(
                         carry,
@@ -633,9 +634,9 @@ impl App {
                 }
                 Dialog::Merge { rev, options, message, preview, .. } => {
                     note(ui, format!("Merge {} into {current}", short(rev)), p.text);
-                    ui.add_space(6.0);
+                    ui.add_space(Space::SM);
                     preview_box(ui, preview, options.mode);
-                    ui.add_space(6.0);
+                    ui.add_space(Space::SM);
                     for (mode, label) in [
                         (MergeMode::Default, "Fast-forward if possible"),
                         (MergeMode::NoFastForward, "Always create a merge commit (--no-ff)"),
@@ -665,7 +666,7 @@ impl App {
                 }
                 Dialog::Cleanup { items, .. } => {
                     note(ui, "Select the local branches to delete.", p.text_dim);
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                         for item in items.iter_mut() {
                             ui.horizontal(|ui| {
@@ -714,7 +715,7 @@ impl App {
                                 }
                             });
                         if local.iter().any(|(_, merged)| !merged) {
-                            ui.add_space(4.0);
+                            ui.add_space(Space::XS);
                             ui.checkbox(force, "Force delete unmerged branches (-D)");
                             if *force {
                                 note(
@@ -728,7 +729,7 @@ impl App {
                     }
                     if !remote.is_empty() {
                         if !local.is_empty() {
-                            ui.add_space(6.0);
+                            ui.add_space(Space::SM);
                         }
                         note(
                             ui,
@@ -743,7 +744,7 @@ impl App {
                                     ui.label(name);
                                 }
                             });
-                        ui.add_space(4.0);
+                        ui.add_space(Space::XS);
                         note(
                             ui,
                             "This deletes the remote branch(es) ON THE SERVER, for everyone who \
@@ -757,7 +758,7 @@ impl App {
                     text_input(ui, message, "Message (optional)");
                     ui.checkbox(untracked, "Include untracked files");
                     ui.checkbox(keep_index, "Keep staged changes in place");
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                     let chosen = files.iter().filter(|f| f.1).count();
                     let mut all = chosen == files.len();
                     let label = format!("{chosen} of {} file(s)", files.len());
@@ -872,7 +873,7 @@ impl App {
                         note(ui, "Unlock locked worktree(s) first.", p.deleted);
                         can_confirm = false;
                     } else if targets.iter().any(|t| t.dirty > 0) {
-                        ui.add_space(4.0);
+                        ui.add_space(Space::XS);
                         ui.checkbox(force, "Remove anyway and lose uncommitted changes");
                         can_confirm = *force;
                     }
@@ -1027,7 +1028,7 @@ impl App {
                                 }
                             }
                         });
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                     field(ui, "Repository URL or path");
                     if text_input(ui, url, "https://… or git@…").changed() && !*name_edited {
                         *name = clone_name(url);
@@ -1036,7 +1037,7 @@ impl App {
                     browse = folder_input(ui, parent, "Parent folder").1;
                     field(ui, "Folder name");
                     *name_edited |= text_input(ui, name, "Name of the new folder").changed();
-                    ui.add_space(6.0);
+                    ui.add_space(Space::SM);
                     ui.checkbox(recurse_submodules, "Include submodules (--recurse-submodules)");
                     can_confirm = !url.trim().is_empty()
                         && !name.trim().is_empty()
@@ -1068,11 +1069,11 @@ impl App {
                     );
                     field(ui, "Work Item IDs (comma-separated, optional)");
                     text_input(ui, work_items, "e.g. 12345, 12346");
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                     ui.horizontal(|ui| {
                         ui.checkbox(is_draft, "Create as Draft");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Open in Browser instead ↗").clicked() {
+                            if crate::ui::widgets::external_small(ui, "Open in Browser instead").clicked() {
                                 open_az_browser = Some(az.create_pr_url(source, Some(target)));
                             }
                         });
@@ -1104,11 +1105,11 @@ impl App {
                             .desired_width(f32::INFINITY)
                             .hint_text("Optional description…"),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                     ui.horizontal(|ui| {
                         ui.checkbox(is_draft, "Create as Draft");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Open on GitHub instead ↗").clicked() {
+                            if crate::ui::widgets::external_small(ui, "Open on GitHub instead").clicked() {
                                 open_gh_browser = Some(gh.create_pr_url(source, Some(target)));
                             }
                         });
@@ -1162,7 +1163,7 @@ impl App {
                     let url_changed = url.trim() != old_url.trim();
                     let branch_changed = branch.trim() != old_branch.trim();
                     if url_changed {
-                        ui.add_space(6.0);
+                        ui.add_space(Space::SM);
                         ui.checkbox(sync, "Sync URL into local .git/config (git submodule sync)");
                     }
                     can_confirm = !url.trim().is_empty() && (url_changed || branch_changed);
@@ -1203,7 +1204,7 @@ impl App {
                         summary.push_str(&format!(" It contains {}.", parts.join(" and ")));
                     }
                     ui.add(egui::Label::new(summary).wrap());
-                    ui.add_space(8.0);
+                    ui.add_space(Space::SM);
 
                     let other_groups: Vec<(String, String, usize)> = self
                         .hierarchical_groups()
@@ -1256,7 +1257,7 @@ impl App {
                         "Also remove repositories from list",
                     );
                     if *del_action == DeleteGroupAction::RemoveRepos {
-                        ui.add_space(4.0);
+                        ui.add_space(Space::XS);
                         note(
                             ui,
                             "Repositories are only removed from RustGit; no files on disk are deleted.",
@@ -1271,14 +1272,14 @@ impl App {
                 confirmed = true;
             }
 
-            ui.add_space(16.0);
+            ui.add_space(Space::LG);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
                 ui.spacing_mut().button_padding = vec2(14.0, 6.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let fill = if danger { p.deleted } else { p.accent };
+                    let fill = if danger { p.danger_fill } else { p.accent_fill };
                     let button = egui::Button::new(
-                        RichText::new(action).color(p.accent_text).font(semibold(13.0)),
+                        RichText::new(action).color(p.accent_text).font(semibold(TextSize::MD)),
                     )
                     .fill(fill)
                     .stroke(egui::Stroke::NONE)

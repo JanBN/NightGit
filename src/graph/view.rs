@@ -1,4 +1,5 @@
 //! Virtualized commit table: only visible rows are interacted with and painted.
+use crate::theme::{Radius, TextSize};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -238,7 +239,7 @@ impl GraphView {
                     area.center(),
                     Align2::CENTER_CENTER,
                     "No commits",
-                    FontId::proportional(14.0),
+                    FontId::proportional(TextSize::MD),
                     pal.text_dim,
                 );
                 return;
@@ -588,7 +589,7 @@ impl GraphView {
                     cols.x[0]..=cols.x[5],
                     top + row as f32 * ROW_H..=top + (row + 1) as f32 * ROW_H,
                 );
-                painter.rect_stroke(rect, 3.0, Stroke::new(1.5, pal.accent), StrokeKind::Inside);
+                painter.rect_stroke(rect, Radius::SM, Stroke::new(1.5, pal.accent), StrokeKind::Inside);
             }
             if let Some(pos) = ui.ctx().pointer_latest_pos() {
                 let shift = ui.input(|i| i.modifiers.shift);
@@ -784,7 +785,7 @@ impl GraphView {
             let font = if r.kind == RefKind::Head {
                 bold_font(&clipped, 11.5)
             } else {
-                FontId::proportional(11.5)
+                FontId::proportional(TextSize::SM)
             };
             let name = elided_in(&clipped, &r.name, font, fade(pal.text), name_w);
             // (ref index, remote name) of every remote at the same commit as this branch.
@@ -833,7 +834,7 @@ impl GraphView {
                 pos2(x, badge_top),
                 vec2(galley.size().x + 10.0, BADGE_H),
             );
-            clipped.rect_stroke(rect, 4.0, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+            clipped.rect_stroke(rect, Radius::SM, Stroke::new(1.0, pal.border), StrokeKind::Inside);
             clipped.galley(rect.center() - galley.size() / 2.0, galley, meta);
             if pointer.is_some_and(|p| rect.contains(p) && desc.contains(p)) {
                 let names: Vec<_> = commit.refs.iter().map(ref_title).collect();
@@ -865,7 +866,7 @@ impl GraphView {
         if hash.width() > CELL_PAD * 2.0 {
             let galley = painter.layout_no_wrap(
                 short(&commit.hash).to_owned(),
-                FontId::monospace(12.0),
+                FontId::monospace(TextSize::SM),
                 meta,
             );
             let hash_x = hash.left() + CELL_PAD;
@@ -997,12 +998,12 @@ fn commit_menu(ui: &mut Ui, c: &Commit, is_head: bool, has_azure: bool, has_gith
     copy_item(ui, "Copy subject", &c.subject);
     if has_azure {
         ui.separator();
-        item(ui, out, "Open commit in Azure DevOps ↗", A::OpenCommitOnAzure(hash()));
+        item(ui, out, "Open commit in Azure DevOps", A::OpenCommitOnAzure(hash()));
         item(ui, out, "Copy Azure DevOps link", A::CopyAzureCommitLink(hash()));
     }
     if has_github {
         ui.separator();
-        item(ui, out, "Open commit on GitHub ↗", A::OpenCommitOnGitHub(hash()));
+        item(ui, out, "Open commit on GitHub", A::OpenCommitOnGitHub(hash()));
         item(ui, out, "Copy GitHub link", A::CopyGitHubCommitLink(hash()));
     }
 }
@@ -1081,13 +1082,13 @@ fn badge(
     pal: &Palette,
 ) {
     let current = kind == RefKind::Head;
-    painter.rect_filled(rect, 4.0, color.gamma_multiply(if current { 0.22 } else { 0.10 }));
+    painter.rect_filled(rect, Radius::SM, color.gamma_multiply(if current { 0.22 } else { 0.10 }));
     let tab = Rect::from_min_size(rect.min, vec2(BADGE_ICON_W, rect.height()));
     let radius = egui::CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 };
     painter.rect_filled(tab, radius, color);
     icon(painter, tab.center(), kind, pal.accent_text);
     let (width, edge) = if current { (2.0, color) } else { (1.0, color.gamma_multiply(0.6)) };
-    painter.rect_stroke(rect, 4.0, Stroke::new(width, edge), StrokeKind::Inside);
+    painter.rect_stroke(rect, Radius::SM, Stroke::new(width, edge), StrokeKind::Inside);
 
     let pos = pos2(tab.right() + 6.0, rect.center().y - name.size().y / 2.0);
     painter.galley(pos, name, text);

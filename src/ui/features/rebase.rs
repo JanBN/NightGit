@@ -1,4 +1,5 @@
 //! Interactive rebase: reorder, reword, squash, fixup and drop commits.
+use crate::theme::{Radius, Space, TextSize};
 use super::common::{self, Confirm, Events, Task};
 use super::{ConflictEditor, Feature, FeatureEvent};
 use crate::git::{
@@ -419,8 +420,8 @@ impl RebaseEditor {
             } else {
                 format!("A {} is in progress", op.kind)
             };
-            ui.label(RichText::new(title).font(semibold(18.0)));
-            ui.add_space(6.0);
+            ui.label(RichText::new(title).font(semibold(TextSize::XL)));
+            ui.add_space(Space::SM);
             let text = if op.unresolved > 0 {
                 format!("{} file(s) in conflict:\n{}", op.unresolved, data.conflicted.join("\n"))
             } else if rebase {
@@ -430,13 +431,13 @@ impl RebaseEditor {
             };
             ui.label(RichText::new(text).color(p.text_dim));
             if !self.note.is_empty() && op.unresolved == 0 {
-                ui.add_space(4.0);
-                ui.label(RichText::new(&self.note).color(p.text_dim).size(11.5));
+                ui.add_space(Space::XS);
+                ui.label(RichText::new(&self.note).color(p.text_dim).size(TextSize::SM));
             }
-            ui.add_space(12.0);
+            ui.add_space(Space::MD);
             if op.unresolved > 0 {
                 conflicts = common::primary(ui, true, "Open conflict editor").clicked();
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
             }
             if rebase {
                 if common::primary(ui, !busy && op.unresolved == 0, "Continue rebase").clicked() {
@@ -510,9 +511,9 @@ impl RebaseEditor {
                 let id = ui.scope_id().with(("commit", &item.commit.hash));
                 let response = ui.interact(rect, id, Sense::click_and_drag());
                 if self.selected == i {
-                    ui.painter().rect_filled(rect.shrink(1.0), 6.0, p.selected);
+                    ui.painter().rect_filled(rect.shrink(1.0), Radius::MD, p.selected);
                 } else if response.hovered() {
-                    ui.painter().rect_filled(rect.shrink(1.0), 6.0, p.hover);
+                    ui.painter().rect_filled(rect.shrink(1.0), Radius::MD, p.hover);
                 }
                 if response.clicked() || response.drag_started() {
                     self.selected = i;
@@ -566,7 +567,7 @@ impl RebaseEditor {
                 let right = rect.right() - 66.0;
                 let author_width = (width * 0.28).min(260.0);
                 let subject_left = rect.left() + 138.0 + indent;
-                let mut format = (FontId::proportional(13.0), p.text);
+                let mut format = (FontId::proportional(TextSize::MD), p.text);
                 if item.kind == Kind::Drop {
                     format.1 = p.text_dim;
                 }
@@ -581,8 +582,8 @@ impl RebaseEditor {
                     pos2(subject_left, y),
                     right - author_width - badge_space - subject_left - 8.0,
                     &[
-                        (common::short(&item.commit.hash), FontId::monospace(11.5), p.text_dim),
-                        ("   ", FontId::proportional(13.0), p.text_dim),
+                        (common::short(&item.commit.hash), FontId::monospace(TextSize::SM), p.text_dim),
+                        ("   ", FontId::proportional(TextSize::MD), p.text_dim),
                         (subject, format.0, format.1),
                     ],
                 );
@@ -605,7 +606,7 @@ impl RebaseEditor {
                     ui.painter(),
                     pos2(right - author_width, y),
                     author_width,
-                    &[(&meta, FontId::proportional(11.5), p.text_dim)],
+                    &[(&meta, FontId::proportional(TextSize::SM), p.text_dim)],
                 );
                 let arrows = Rect::from_min_max(
                     pos2(rect.right() - 62.0, rect.top()),
@@ -618,10 +619,16 @@ impl RebaseEditor {
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
                 child.spacing_mut().item_spacing.x = 2.0;
-                if child.add_enabled(i > 0, egui::Button::new("↑").small()).clicked() {
+                let button = child.add_enabled_ui(i > 0, |ui| {
+                    crate::ui::widgets::icon_button(ui, crate::ui::widgets::Icon::ArrowUp, "Move up")
+                });
+                if button.inner.clicked() {
                     moved = Some((i, i - 1));
                 }
-                if child.add_enabled(i + 1 < len, egui::Button::new("↓").small()).clicked() {
+                let button = child.add_enabled_ui(i + 1 < len, |ui| {
+                    crate::ui::widgets::icon_button(ui, crate::ui::widgets::Icon::ArrowDown, "Move down")
+                });
+                if button.inner.clicked() {
                     moved = Some((i, i + 2));
                 }
             }
@@ -679,7 +686,7 @@ impl RebaseEditor {
                         item.message = default.clone();
                     }
                 } else {
-                    ui.label(RichText::new("New commit message").font(semibold(12.0)));
+                    ui.label(RichText::new("New commit message").font(semibold(TextSize::SM)));
                 }
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     let mut preview = default.clone();
@@ -751,7 +758,7 @@ impl RebaseEditor {
                      P R S F D to choose the action.",
                 )
                 .color(p.text_dim)
-                .size(11.5),
+                .size(TextSize::SM),
             );
             ui.add_space(2.0);
             self.commit_list(ui);

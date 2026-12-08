@@ -1,4 +1,5 @@
 //! Transient notifications in the bottom right corner.
+use crate::theme::{Radius, Space, TextSize};
 use crate::theme::Palette;
 use crate::ui::fonts::semibold;
 use egui::{Align2, CornerRadius, Frame, Margin, Order, RichText, Sense, Stroke, vec2};
@@ -81,12 +82,12 @@ impl Toasts {
                     let response = Frame::new()
                         .fill(p.bg)
                         .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(CornerRadius::same(8))
+                        .corner_radius(CornerRadius::same(Radius::LG as u8))
                         .shadow(ui.visuals().popup_shadow)
                         .inner_margin(Margin { left: 16, right: 14, top: 10, bottom: 10 })
                         .show(ui, |ui| {
                             ui.set_width(320.0);
-                            ui.label(RichText::new(&toast.title).font(semibold(13.5)).color(color));
+                            ui.label(RichText::new(&toast.title).font(semibold(TextSize::MD)).color(color));
                             if !toast.body.is_empty() {
                                 ui.add(
                                     egui::Label::new(RichText::new(&toast.body).color(p.text_dim))
@@ -94,7 +95,7 @@ impl Toasts {
                                 );
                             }
                             if let Some((label, act)) = &toast.action {
-                                ui.add_space(6.0);
+                                ui.add_space(Space::SM);
                                 if ui.small_button(RichText::new(label).color(p.accent)).clicked() {
                                     triggered = Some(act.clone());
                                     action_clicked = true;
@@ -112,7 +113,7 @@ impl Toasts {
                     } else if response.interact(Sense::click()).on_hover_text("Click to dismiss").clicked() {
                         dismissed = Some(i);
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                 }
             });
         if let Some(i) = dismissed {

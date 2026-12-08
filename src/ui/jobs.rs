@@ -569,7 +569,8 @@ pub enum Data {
     AzureOverview(GitResult<RepoOverview>),
     AzurePrList(GitResult<Vec<PullRequest>>),
     AzurePrThreads { pr_id: u64, result: GitResult<Vec<PrThread>> },
-    AzurePrCommentCounts(Vec<(u64, usize)>),
+    /// `None` = that count could not be loaded.
+    AzurePrCommentCounts(Vec<(u64, Option<usize>)>),
     AzureWorkItems(GitResult<Vec<WorkItem>>),
     GitHubOverview(GitResult<GhRepoOverview>),
     GitHubPrList(GitResult<Vec<GhPullRequest>>),

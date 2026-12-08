@@ -1,4 +1,5 @@
 //! Who last changed each line, with a way back through older versions.
+use crate::theme::TextSize;
 use super::common::{self, Events, Task};
 use super::highlight::{self, Spans};
 use super::{DiffTool, Feature, FeatureEvent, HistoryView, code};
@@ -271,7 +272,7 @@ impl BlameView {
                         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                             let subject =
                                 if new { "Not committed yet" } else { line.subject.as_str() };
-                            widgets::elided_label(ui, &[(subject, semibold(13.0), p.text)]);
+                            widgets::elided_label(ui, &[(subject, semibold(TextSize::MD), p.text)]);
                             if !new {
                                 let meta = format!(
                                     "{}  ·  {}  ·  {}",
@@ -279,7 +280,7 @@ impl BlameView {
                                     line.author,
                                     line.date
                                 );
-                                let font = FontId::proportional(11.5);
+                                let font = FontId::proportional(TextSize::SM);
                                 widgets::elided_label(ui, &[(&meta, font, p.text_dim)]);
                             }
                         });
@@ -344,7 +345,7 @@ impl BlameView {
                     let new = uncommitted(&line.hash);
                     if self.show_blame {
                         let info = egui::Rect::from_min_size(rect.min, vec2(INFO, rect.height()));
-                        ui.painter().rect_filled(info, 0.0, p.sidebar_bg);
+                        ui.painter().rect_filled(info, 0.0, p.panel_bg);
                     }
                     if selected_hash == Some(line.hash.as_str()) {
                         ui.painter().rect_filled(rect, 0.0, p.accent.gamma_multiply(0.14));
@@ -375,12 +376,12 @@ impl BlameView {
                                 pos2(rect.left() + 10.0, y),
                                 INFO - 110.0,
                                 &[
-                                    (who, semibold(11.5), p.text),
-                                    ("  ", FontId::proportional(11.5), p.text_dim),
+                                    (who, semibold(TextSize::SM), p.text),
+                                    ("  ", FontId::proportional(TextSize::SM), p.text_dim),
                                     // git invents a summary for uncommitted lines.
                                     (
                                         if new { "" } else { &line.subject },
-                                        FontId::proportional(11.5),
+                                        FontId::proportional(TextSize::SM),
                                         p.text_dim,
                                     ),
                                 ],
@@ -391,7 +392,7 @@ impl BlameView {
                                 pos2(rect.left() + INFO - 8.0, y),
                                 egui::Align2::RIGHT_CENTER,
                                 day,
-                                FontId::proportional(11.0),
+                                FontId::proportional(TextSize::XS),
                                 p.text_dim,
                             );
                         }
@@ -406,7 +407,7 @@ impl BlameView {
                         response
                     } else {
                         response.on_hover_ui_at_pointer(|ui| {
-                            ui.label(RichText::new(&line.subject).font(semibold(12.5)));
+                            ui.label(RichText::new(&line.subject).font(semibold(TextSize::SM)));
                             ui.label(format!(
                                 "{}  ·  {}  ·  {}",
                                 common::short(&line.hash),

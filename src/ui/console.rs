@@ -1,4 +1,5 @@
 //! Git Activity / Command Console: live log of executed git commands, durations, and raw output.
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::git::{self, GitCommandEntry};
 use crate::theme::Palette;
@@ -43,10 +44,10 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("GIT ACTIVITY CONSOLE")
-                    .font(semibold(11.5))
+                    .font(semibold(TextSize::SM))
                     .color(p.text_dim),
             );
-            ui.add_space(6.0);
+            ui.add_space(Space::SM);
             ui.add(
                 egui::TextEdit::singleline(&mut self.console.filter)
                     .hint_text("Filter commands…")
@@ -63,7 +64,7 @@ impl App {
                 }
                 ui.label(
                     RichText::new(format!("{} commands", self.console.cached_entries.len()))
-                        .font(FontId::proportional(11.0))
+                        .font(FontId::proportional(TextSize::XS))
                         .color(p.text_dim),
                 );
             });
@@ -131,9 +132,9 @@ impl App {
                                     Sense::click(),
                                 );
                                 if is_sel {
-                                    ui.painter().rect_filled(rect, 3.0, p.selected);
+                                    ui.painter().rect_filled(rect, Radius::SM, p.selected);
                                 } else if resp.hovered() {
-                                    ui.painter().rect_filled(rect, 3.0, p.hover);
+                                    ui.painter().rect_filled(rect, Radius::SM, p.hover);
                                 }
                                 if resp.clicked() {
                                     self.console.selected_id = Some(entry.id);
@@ -151,7 +152,7 @@ impl App {
                                 // Timestamp
                                 let galley = ui.painter().layout_no_wrap(
                                     entry.timestamp_hms.clone(),
-                                    FontId::monospace(10.5),
+                                    FontId::monospace(TextSize::XS),
                                     p.text_dim,
                                 );
                                 ui.painter().galley(
@@ -164,7 +165,7 @@ impl App {
                                 // Repo badge
                                 let repo_g = ui.painter().layout_no_wrap(
                                     entry.repo_name.clone(),
-                                    FontId::proportional(11.0),
+                                    FontId::proportional(TextSize::XS),
                                     p.accent,
                                 );
                                 let rw = repo_g.size().x.min(110.0);
@@ -179,7 +180,7 @@ impl App {
                                 let dur_str = format!("{} ms", entry.duration_ms);
                                 let dur_g = ui.painter().layout_no_wrap(
                                     dur_str,
-                                    FontId::monospace(10.5),
+                                    FontId::monospace(TextSize::XS),
                                     p.text_dim,
                                 );
                                 let dur_x = (rect.max.x - dur_g.size().x - 6.0).max(x + 20.0);
@@ -197,7 +198,7 @@ impl App {
                                 let cmd_col = if ok { p.text } else { p.deleted };
                                 let cmd_g = ui.painter().layout_no_wrap(
                                     entry.command.clone(),
-                                    FontId::monospace(11.0),
+                                    FontId::monospace(TextSize::XS),
                                     cmd_col,
                                 );
                                 ui.painter().with_clip_rect(cmd_clip).galley(
@@ -221,10 +222,10 @@ impl App {
                             format!("exit {} · {} ms", entry.exit_code, entry.duration_ms)
                         };
                         let col = if entry.exit_code == 0 { p.added } else { p.deleted };
-                        ui.label(RichText::new(status_text).font(semibold(11.5)).color(col));
+                        ui.label(RichText::new(status_text).font(semibold(TextSize::SM)).color(col));
                         ui.label(
                             RichText::new(if entry.read_only { "read-only" } else { "write" })
-                                .font(FontId::proportional(11.0))
+                                .font(FontId::proportional(TextSize::XS))
                                 .color(p.text_dim),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -238,10 +239,10 @@ impl App {
                     });
                     ui.label(
                         RichText::new(&entry.command)
-                            .font(FontId::monospace(11.5))
+                            .font(FontId::monospace(TextSize::SM))
                             .color(p.text),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                     egui::ScrollArea::both()
                         .id_salt(("console-out", entry.id))
                         .auto_shrink([false, false])
@@ -253,7 +254,7 @@ impl App {
                             };
                             ui.add(
                                 egui::TextEdit::multiline(&mut body.as_str())
-                                    .font(FontId::monospace(11.0))
+                                    .font(FontId::monospace(TextSize::XS))
                                     .desired_width(f32::INFINITY),
                             );
                         });

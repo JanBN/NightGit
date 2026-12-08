@@ -1,4 +1,5 @@
 //! Bottom panel with the selected commit: message, metadata and changed files.
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::azure::{self, FileVersion};
 use crate::github::{self, FileVersion as GhFileVersion};
@@ -70,7 +71,7 @@ impl App {
                             Some(Ok(f)) => format!("{} file(s)", f.len()),
                             _ => "Changed files".into(),
                         };
-                        ui.label(RichText::new(count).font(semibold(12.5)).color(p.text_dim));
+                        ui.label(RichText::new(count).font(semibold(TextSize::SM)).color(p.text_dim));
                         let filter_w = (ui.available_width() - 62.0).clamp(60.0, 220.0);
                         ui.add(
                             egui::TextEdit::singleline(&mut filter)
@@ -153,7 +154,7 @@ impl App {
                                                     Sense::click(),
                                                 );
                                                 if response.hovered() {
-                                                    ui.painter().rect_filled(rect, 5.0, p.hover);
+                                                    ui.painter().rect_filled(rect, Radius::MD, p.hover);
                                                 }
                                                 let indent = rect.left() + 4.0 + *depth as f32 * 14.0;
                                                 let y = rect.center().y;
@@ -184,7 +185,7 @@ impl App {
                                                     ui.painter(),
                                                     pos2(indent + 32.0, y),
                                                     (rect.right() - indent - 40.0).max(20.0),
-                                                    &[(label.as_str(), FontId::proportional(13.0), p.text)],
+                                                    &[(label.as_str(), FontId::proportional(TextSize::MD), p.text)],
                                                 );
                                                 if response.clicked() {
                                                     toggle_folder = Some(dir.clone());
@@ -208,9 +209,9 @@ impl App {
                                                     Sense::click(),
                                                 );
                                                 if open.as_ref() == Some(&file.path) {
-                                                    ui.painter().rect_filled(rect, 5.0, p.selected);
+                                                    ui.painter().rect_filled(rect, Radius::MD, p.selected);
                                                 } else if response.hovered() {
-                                                    ui.painter().rect_filled(rect, 5.0, p.hover);
+                                                    ui.painter().rect_filled(rect, Radius::MD, p.hover);
                                                 }
                                                 if tree_mode {
                                                     paint_tree_file(ui, rect, file, *depth, &p);
@@ -260,7 +261,7 @@ impl App {
                                                         ui.close();
                                                     }
                                                     if let Some(az) = &az_repo
-                                                        && ui.button("Open on Azure DevOps ↗").clicked()
+                                                        && widgets::external_button(ui, "Open on Azure DevOps").clicked()
                                                     {
                                                         open_az_url = Some(az.file_url(
                                                             &file.path,
@@ -270,7 +271,7 @@ impl App {
                                                         ui.close();
                                                     }
                                                     if let Some(gh) = &gh_repo
-                                                        && ui.button("Open on GitHub ↗").clicked()
+                                                        && widgets::external_button(ui, "Open on GitHub").clicked()
                                                     {
                                                         open_gh_url = Some(gh.file_url(
                                                             &file.path,
@@ -328,11 +329,11 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                         close = widgets::icon_button(ui, Icon::Close, "Close (Esc)").clicked();
                         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                            selectable(ui, RichText::new(subject).font(semibold(14.5)));
+                            selectable(ui, RichText::new(subject).font(semibold(TextSize::LG)));
                         });
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 egui::ScrollArea::vertical()
                     .id_salt(("details-message", &details.hash))
                     .auto_shrink([false, false])
@@ -389,6 +390,7 @@ impl App {
                                 ui.label(RichText::new(badge_text).small().color(col))
                                     .on_hover_text(tip);
                             }
+                            crate::ui::widgets::ghost(ui);
                             let copy_id = ui.scope_id().with(("copied-hash", &details.hash));
                             let copied_at: Option<f64> = ui.data(|d| d.get_temp(copy_id));
                             let just_copied =
@@ -412,8 +414,7 @@ impl App {
                                 revert = true;
                             }
                             if let Some(az) = &az_repo {
-                                if ui
-                                    .small_button("Azure ↗")
+                                if crate::ui::widgets::external_small(ui, "Azure")
                                     .on_hover_text("Open commit in Azure DevOps")
                                     .clicked()
                                 {
@@ -424,8 +425,7 @@ impl App {
                                 }
                             }
                             if let Some(gh) = &gh_repo {
-                                if ui
-                                    .small_button("GitHub ↗")
+                                if crate::ui::widgets::external_small(ui, "GitHub")
                                     .on_hover_text("Open commit on GitHub")
                                     .clicked()
                                 {
@@ -439,7 +439,7 @@ impl App {
                         if let Some(az) = &az_repo {
                             let wi_ids = azure::extract_work_item_ids(message);
                             if !wi_ids.is_empty() {
-                                ui.add_space(4.0);
+                                ui.add_space(Space::XS);
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
                                         RichText::new("Work items:").small().color(p.text_dim),
@@ -448,12 +448,12 @@ impl App {
                                         let label = if let Some(wi) =
                                             self.view.azure_work_item_cache.get(&id)
                                         {
-                                            format!("#{id} · {} ↗", wi.title)
+                                            format!("#{id} · {}", wi.title)
                                         } else {
-                                            format!("#{id} ↗")
+                                            format!("#{id}")
                                         };
                                         let mut btn =
-                                            ui.small_button(RichText::new(label).color(p.accent));
+                                            crate::ui::widgets::external_small(ui, RichText::new(label).color(p.accent));
                                         if let Some(wi) = self.view.azure_work_item_cache.get(&id) {
                                             btn = btn.on_hover_text(format!(
                                                 "[{} · {}] {}",
@@ -470,7 +470,7 @@ impl App {
                         if let Some(gh) = &gh_repo {
                             let issue_ids = github::extract_issue_ids(message);
                             if !issue_ids.is_empty() {
-                                ui.add_space(4.0);
+                                ui.add_space(Space::XS);
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
                                         RichText::new("GitHub:").small().color(p.text_dim),
@@ -479,12 +479,12 @@ impl App {
                                         let label = if let Some(issue) =
                                             self.view.github_issue_cache.get(&id)
                                         {
-                                            format!("#{id} · {} ↗", issue.title)
+                                            format!("#{id} · {}", issue.title)
                                         } else {
-                                            format!("#{id} ↗")
+                                            format!("#{id}")
                                         };
                                         let mut btn =
-                                            ui.small_button(RichText::new(label).color(p.accent));
+                                            crate::ui::widgets::external_small(ui, RichText::new(label).color(p.accent));
                                         if let Some(issue) = self.view.github_issue_cache.get(&id) {
                                             let kind = if issue.is_pull_request { "PR" } else { "Issue" };
                                             btn = btn.on_hover_text(format!(
@@ -500,7 +500,7 @@ impl App {
                             }
                         }
                         if !body.trim().is_empty() {
-                            ui.add_space(6.0);
+                            ui.add_space(Space::SM);
                             selectable(ui, RichText::new(body.trim()));
                         }
                     });
@@ -645,7 +645,7 @@ fn paint_tree_file(
         pos2(rect.right() - 12.0, y),
         Align2::CENTER_CENTER,
         file.kind.letter(),
-        semibold(12.0),
+        semibold(TextSize::SM),
         widgets::kind_color(p, file.kind),
     );
     let deleted = file.kind == ChangeKind::Deleted;
@@ -654,7 +654,7 @@ fn paint_tree_file(
     let color = if deleted { p.text_dim } else { p.text };
     let galley = ui.painter().layout_job(widgets::elided(
         width,
-        &[(name, FontId::proportional(13.0), color)],
+        &[(name, FontId::proportional(TextSize::MD), color)],
     ));
     let size = galley.size();
     ui.painter().galley(pos2(left, y - size.y / 2.0), galley, p.text);

@@ -1,4 +1,5 @@
 //! Command Palette (Ctrl+K): quick keyboard access to navigation, git ops, and settings.
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::settings_db::ShortcutAction;
 use crate::ui::fonts::semibold;
@@ -266,7 +267,7 @@ impl App {
                 if input.changed() {
                     palette.cursor = 0;
                 }
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .id_salt("command-palette-list")
@@ -278,16 +279,16 @@ impl App {
                                 Sense::click(),
                             );
                             if i == palette.cursor {
-                                ui.painter().rect_filled(row_rect, 5.0, p.selected);
+                                ui.painter().rect_filled(row_rect, Radius::MD, p.selected);
                             } else if resp.hovered() {
-                                ui.painter().rect_filled(row_rect, 5.0, p.hover);
+                                ui.painter().rect_filled(row_rect, Radius::MD, p.hover);
                             }
                             let y = row_rect.center().y;
                             ui.painter().text(
                                 egui::pos2(row_rect.left() + 10.0, y),
                                 Align2::LEFT_CENTER,
                                 &item.label,
-                                semibold(12.5),
+                                semibold(TextSize::SM),
                                 p.text,
                             );
                             if let Some(sc) = item.shortcut {
@@ -296,7 +297,7 @@ impl App {
                                     egui::pos2(row_rect.right() - 10.0, y),
                                     Align2::RIGHT_CENTER,
                                     &text,
-                                    FontId::monospace(11.0),
+                                    FontId::monospace(TextSize::XS),
                                     p.text_dim,
                                 );
                             }
@@ -306,7 +307,7 @@ impl App {
                             }
                         }
                         if filtered.is_empty() {
-                            ui.add_space(16.0);
+                            ui.add_space(Space::LG);
                             ui.vertical_centered(|ui| {
                                 ui.colored_label(p.text_dim, "No matching commands");
                             });

@@ -1,4 +1,5 @@
 //! History of one file: the commits that touched it and the diff of each.
+use crate::theme::{Radius, TextSize};
 use super::common::{self, Events, Task};
 use super::{BlameView, DiffTool, Feature, FeatureEvent};
 use crate::git::{self, DiffSource, FileRevision};
@@ -142,23 +143,23 @@ impl HistoryView {
                         rect.center(),
                         egui::Align2::CENTER_CENTER,
                         "Load older commits",
-                        FontId::proportional(12.5),
+                        FontId::proportional(TextSize::SM),
                         p.accent,
                     );
                     load_more |= response.clicked();
                     continue;
                 };
                 if selected == Some(i) {
-                    ui.painter().rect_filled(rect, 6.0, p.selected);
+                    ui.painter().rect_filled(rect, Radius::MD, p.selected);
                 } else if response.hovered() {
-                    ui.painter().rect_filled(rect, 6.0, p.hover);
+                    ui.painter().rect_filled(rect, Radius::MD, p.hover);
                 }
                 let width = rect.width() - 40.0;
                 widgets::text_line(
                     ui.painter(),
                     pos2(rect.left() + 10.0, rect.top() + 14.0),
                     width,
-                    &[(&r.commit.subject, FontId::proportional(13.0), p.text)],
+                    &[(&r.commit.subject, FontId::proportional(TextSize::MD), p.text)],
                 );
                 let meta = format!(
                     "{}  ·  {}  ·  {}",
@@ -170,13 +171,13 @@ impl HistoryView {
                     ui.painter(),
                     pos2(rect.left() + 10.0, rect.top() + 31.0),
                     rect.width() - 20.0,
-                    &[(&meta, FontId::proportional(11.0), p.text_dim)],
+                    &[(&meta, FontId::proportional(TextSize::XS), p.text_dim)],
                 );
                 ui.painter().text(
                     pos2(rect.right() - 12.0, rect.top() + 14.0),
                     egui::Align2::CENTER_CENTER,
                     r.change.kind.letter(),
-                    semibold(12.0),
+                    semibold(TextSize::SM),
                     widgets::kind_color(&p, r.change.kind),
                 );
                 let mut hover = format!("{}\n{}", r.commit.subject, r.change.path);
@@ -272,7 +273,7 @@ impl Feature for HistoryView {
                     .resizable(true)
                     .default_size(300.0)
                     .size_range(200.0..=560.0)
-                    .frame(egui::Frame::new().fill(p.sidebar_bg).inner_margin(6))
+                    .frame(egui::Frame::new().fill(p.panel_bg).inner_margin(6))
                     .show(ui, |ui| self.commit_list(ui));
                 let mut inner = FeatureEvent::None;
                 egui::CentralPanel::no_frame().show(ui, |ui| {

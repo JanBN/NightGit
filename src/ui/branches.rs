@@ -1,4 +1,5 @@
 //! Branches page and the quick branch switcher.
+use crate::theme::{Space, TextSize};
 use crate::app::App;
 use crate::azure;
 use crate::git::{BranchInfo, Remote};
@@ -146,12 +147,12 @@ fn menu(
     }
     ui.separator();
     if has_azure {
-        if ui.button("Open branch in Azure DevOps ↗").clicked() {
+        if widgets::external_button(ui, "Open branch in Azure DevOps").clicked() {
             *out = Some(Action::OpenOnAzure(name()));
             ui.close();
         }
         if let Some(id) = az_pr_id {
-            if ui.button(format!("Open PR #{id} in Azure DevOps ↗")).clicked() {
+            if widgets::external_button(ui, format!("Open PR #{id} in Azure DevOps")).clicked() {
                 *out = Some(Action::OpenPrOnAzure(id));
                 ui.close();
             }
@@ -162,12 +163,12 @@ fn menu(
         ui.separator();
     }
     if has_github {
-        if ui.button("Open branch on GitHub ↗").clicked() {
+        if widgets::external_button(ui, "Open branch on GitHub").clicked() {
             *out = Some(Action::OpenOnGitHub(name()));
             ui.close();
         }
         if let Some(id) = gh_pr_id {
-            if ui.button(format!("Open PR #{id} on GitHub ↗")).clicked() {
+            if widgets::external_button(ui, format!("Open PR #{id} on GitHub")).clicked() {
                 *out = Some(Action::OpenPrOnGitHub(id));
                 ui.close();
             }
@@ -208,7 +209,7 @@ fn paint_row(
     let color = if b.is_remote { p.text_dim } else { p.text };
     let galley = painter.layout_job(widgets::elided(
         (right - left) * 0.62,
-        &[(&b.name, semibold(13.5), color)],
+        &[(&b.name, semibold(TextSize::MD), color)],
     ));
     let mut x = left + galley.size().x + 8.0;
     painter.galley(pos2(left, top - galley.size().y / 2.0), galley, color);
@@ -265,7 +266,7 @@ fn paint_row(
             pos2(edge, top),
             egui::Align2::RIGHT_CENTER,
             sync.trim_end(),
-            semibold(12.0),
+            semibold(TextSize::SM),
             p.accent,
         );
         edge = drawn.left() - 8.0;
@@ -273,7 +274,7 @@ fn paint_row(
     if !upstream.is_empty() && edge - x > 60.0 {
         let galley = painter.layout_job(widgets::elided(
             edge - x - 8.0,
-            &[(upstream, FontId::proportional(11.5), p.text_dim)],
+            &[(upstream, FontId::proportional(TextSize::SM), p.text_dim)],
         ));
         let pos = pos2(edge - galley.size().x, top - galley.size().y / 2.0);
         painter.galley(pos, galley, p.text_dim);
@@ -281,7 +282,7 @@ fn paint_row(
 
     let hash = b.hash.get(..8).unwrap_or(&b.hash);
     let meta = format!("{}  ·  {}", b.author, b.date);
-    let small = FontId::proportional(11.5);
+    let small = FontId::proportional(TextSize::SM);
     let meta_drawn = painter.text(
         pos2(right, bottom),
         egui::Align2::RIGHT_CENTER,
@@ -294,7 +295,7 @@ fn paint_row(
         pos2(left, bottom),
         meta_drawn.left() - left - 12.0,
         &[
-            (hash, FontId::monospace(11.0), p.text_dim),
+            (hash, FontId::monospace(TextSize::XS), p.text_dim),
             ("  ", small.clone(), p.text_dim),
             (&b.subject, small, p.text_dim),
         ],
@@ -339,7 +340,7 @@ impl App {
                 ui.selectable_value(&mut self.branch_status, status, label);
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(Space::XS);
 
         let mut action = None;
         let Some((list, remotes)) = slot_content(ui, &self.view.branch_list) else {
@@ -465,7 +466,7 @@ impl App {
                 }
             }
         });
-        ui.add_space(4.0);
+        ui.add_space(Space::XS);
 
         if rows.is_empty() {
             widgets::empty_state(ui, "No branches", "Nothing to show here.");
@@ -888,7 +889,7 @@ impl App {
                 for i in range {
                     let (rect, response) = widgets::list_row(ui, SWITCH_ROW, i == switcher.cursor);
                     let pos = pos2(rect.left() + 10.0, rect.center().y);
-                    let small = FontId::proportional(11.5);
+                    let small = FontId::proportional(TextSize::SM);
                     match rows.get(i) {
                         Some(b) => {
                             let is_fav = self.settings.is_favorite_branch(&repo, &b.name);
@@ -903,8 +904,8 @@ impl App {
                                 pos,
                                 rect.width() - 20.0,
                                 &[
-                                    (star, FontId::proportional(13.0), p.modified),
-                                    (&b.name, FontId::proportional(13.0), p.text),
+                                    (star, FontId::proportional(TextSize::MD), p.modified),
+                                    (&b.name, FontId::proportional(TextSize::MD), p.text),
                                     ("   ", small.clone(), p.text_dim),
                                     (note, small, p.accent),
                                 ],
@@ -915,8 +916,8 @@ impl App {
                             pos,
                             rect.width() - 20.0,
                             &[
-                                ("Create branch  ", FontId::proportional(13.0), p.accent),
-                                (&typed, semibold(13.0), p.text),
+                                ("Create branch  ", FontId::proportional(TextSize::MD), p.accent),
+                                (&typed, semibold(TextSize::MD), p.text),
                             ],
                         ),
                     }
@@ -925,7 +926,7 @@ impl App {
                     }
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(Space::XS);
             ui.label(RichText::new("Enter to switch  ·  Esc to cancel").small().color(p.text_dim));
         });
 

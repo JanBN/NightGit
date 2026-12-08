@@ -1,5 +1,6 @@
 //! Plumbing shared by the feature views: worker tasks, queued events, headers,
 //! buttons and the confirmation dialog.
+use crate::theme::{Space, TextSize};
 use super::FeatureEvent;
 use crate::git::GitResult;
 use crate::theme::Palette;
@@ -126,9 +127,9 @@ pub fn header(
                         widgets::elided_label(
                             ui,
                             &[
-                                (title, semibold(14.0), p.text),
-                                ("   ", egui::FontId::proportional(12.0), p.text_dim),
-                                (context, egui::FontId::proportional(12.0), p.text_dim),
+                                (title, semibold(TextSize::MD), p.text),
+                                ("   ", egui::FontId::proportional(TextSize::SM), p.text_dim),
+                                (context, egui::FontId::proportional(TextSize::SM), p.text_dim),
                             ],
                         )
                         .on_hover_text(format!("{title}\n{context}"));
@@ -165,7 +166,7 @@ pub fn button(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
 
 fn filled(ui: &mut egui::Ui, enabled: bool, text: &str, fill: Color32) -> egui::Response {
     let p = Palette::of(ui);
-    let button = egui::Button::new(RichText::new(text).color(p.accent_text).font(semibold(13.0)))
+    let button = egui::Button::new(RichText::new(text).color(p.accent_text).font(semibold(TextSize::MD)))
         .fill(fill)
         .stroke(Stroke::NONE)
         .min_size(vec2(96.0, 32.0));
@@ -173,12 +174,12 @@ fn filled(ui: &mut egui::Ui, enabled: bool, text: &str, fill: Color32) -> egui::
 }
 
 pub fn primary(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
-    let fill = Palette::of(ui).accent;
+    let fill = Palette::of(ui).accent_fill;
     filled(ui, enabled, text, fill)
 }
 
 pub fn danger(ui: &mut egui::Ui, enabled: bool, text: &str) -> egui::Response {
-    let fill = Palette::of(ui).deleted;
+    let fill = Palette::of(ui).danger_fill;
     filled(ui, enabled, text, fill)
 }
 
@@ -217,12 +218,12 @@ pub fn confirm<A>(ctx: &egui::Context, pending: &mut Option<Confirm<A>>) -> Opti
         .show(ctx, |ui| {
         let p = Palette::of(ui);
         ui.set_width(420.0);
-        ui.label(RichText::new(&question.title).font(semibold(16.0)));
-        ui.add_space(4.0);
+        ui.label(RichText::new(&question.title).font(semibold(TextSize::LG)));
+        ui.add_space(Space::XS);
         egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
             ui.add(egui::Label::new(RichText::new(&question.body).color(p.text_dim)).wrap());
         });
-        ui.add_space(16.0);
+        ui.add_space(Space::LG);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             ui.spacing_mut().button_padding = vec2(14.0, 6.0);

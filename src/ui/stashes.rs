@@ -1,4 +1,5 @@
 //! Stash page: the list on the left, the files of the selected stash on the right.
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::git::{self, Stash};
 use crate::model::{ChangeKind, FileChange};
@@ -143,7 +144,7 @@ impl App {
                                     ui.painter(),
                                     pos2(rect.left() + 10.0, rect.top() + 15.0),
                                     rect.width() - 20.0,
-                                    &[(&s.message, semibold(13.0), p.text)],
+                                    &[(&s.message, semibold(TextSize::MD), p.text)],
                                 );
                                 let meta = format!(
                                     "stash@{{{}}}  ·  {}  ·  {}",
@@ -155,7 +156,7 @@ impl App {
                                     ui.painter(),
                                     pos2(rect.left() + 10.0, rect.bottom() - 14.0),
                                     rect.width() - 20.0,
-                                    &[(&meta, FontId::proportional(11.5), p.text_dim)],
+                                    &[(&meta, FontId::proportional(TextSize::SM), p.text_dim)],
                                 );
                                 if response.clicked() || response.secondary_clicked() {
                                     pick = Some(s.hash.clone());
@@ -214,13 +215,13 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 let Some(files) = slot_content(ui, &self.view.stash_files) else {
                     return;
                 };
                 ui.label(
                     RichText::new(format!("{} file(s)", files.len()))
-                        .font(semibold(12.5))
+                        .font(semibold(TextSize::SM))
                         .color(p.text_dim),
                 );
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -235,9 +236,9 @@ impl App {
                                 Sense::click(),
                             );
                             if opened.as_ref() == Some(&file.path) {
-                                ui.painter().rect_filled(rect, 5.0, p.selected);
+                                ui.painter().rect_filled(rect, Radius::MD, p.selected);
                             } else if response.hovered() {
-                                ui.painter().rect_filled(rect, 5.0, p.hover);
+                                ui.painter().rect_filled(rect, Radius::MD, p.hover);
                             }
                             widgets::file_row(ui, rect, file, 0.0);
                             let response = response.on_hover_text(format!(
@@ -337,7 +338,7 @@ impl App {
         let y = rect.center().y;
         let indent = rect.left() + 4.0;
         if hovered {
-            ui.painter().rect_filled(rect, 5.0, p.hover);
+            ui.painter().rect_filled(rect, Radius::MD, p.hover);
         }
         let chev = Rect::from_center_size(pos2(indent + 6.0, y), vec2(12.0, 12.0));
         let icon = if collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
@@ -347,7 +348,7 @@ impl App {
             pos2(indent + 16.0, y),
             Align2::LEFT_CENTER,
             "Stashes",
-            semibold(12.5),
+            semibold(TextSize::SM),
             p.text,
         );
         let count = list.len().to_string();
@@ -390,9 +391,9 @@ impl App {
                     let is_selected =
                         self.page == Page::Stashes && selected.as_ref() == Some(&s.hash);
                     if is_selected {
-                        ui.painter().rect_filled(rect, 5.0, p.selected);
+                        ui.painter().rect_filled(rect, Radius::MD, p.selected);
                     } else if response.hovered() {
-                        ui.painter().rect_filled(rect, 5.0, p.hover);
+                        ui.painter().rect_filled(rect, Radius::MD, p.hover);
                     }
 
                     let y = rect.center().y;
@@ -408,13 +409,13 @@ impl App {
                         ui.painter(),
                         pos2(msg_x, y),
                         msg_w,
-                        &[(&s.message, FontId::proportional(12.5), p.text)],
+                        &[(&s.message, FontId::proportional(TextSize::SM), p.text)],
                     );
                     ui.painter().text(
                         pos2(rect.right() - 8.0, y),
                         Align2::RIGHT_CENTER,
                         &idx,
-                        FontId::proportional(11.0),
+                        FontId::proportional(TextSize::XS),
                         p.text_dim,
                     );
 

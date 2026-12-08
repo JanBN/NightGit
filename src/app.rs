@@ -1,4 +1,5 @@
 //! Application state, background event handling and the top level layout.
+use crate::theme::{Radius, Space, TextSize};
 use crate::azure::{
     self, AzureRepo,
     api::{PrThread, PullRequest, RepoOverview, WorkItem},
@@ -137,6 +138,8 @@ pub(crate) struct View {
     pub azure_pr_split_ratio: Option<f32>,
     pub azure_pr_comment_counts: HashMap<u64, usize>,
     pub azure_pr_comment_counts_pending: HashSet<u64>,
+    /// When loading a count last failed, so it is retried later and not every frame.
+    pub azure_pr_comment_counts_failed: HashMap<u64, std::time::Instant>,
     pub azure_pr_comment_counts_min_gen: u64,
     pub azure_work_item_cache: HashMap<u64, WorkItem>,
     pub github_repo: Option<(String, GitHubRepo)>,
@@ -380,9 +383,9 @@ impl App {
         if shown || !self.repos.contains_key(&path) {
             return;
         }
-        if self.has_unsaved_work() {
+        if self.has_unsaved_work_in_repo() {
             let ctx = ctx.clone();
-            self.leaving(move |app| app.select(&ctx, path));
+            self.leaving_repo(move |app| app.select(&ctx, path));
             return;
         }
         self.ensure_tab(&path);
@@ -500,9 +503,9 @@ impl App {
             .selected
             .as_ref()
             .is_some_and(|sel| paths.contains(sel));
-        if removing_selected && self.has_unsaved_work() {
+        if removing_selected && self.has_unsaved_work_in_repo() {
             let (ctx, paths) = (ctx.clone(), paths.to_vec());
-            self.leaving(move |app| app.remove_repos(&ctx, &paths));
+            self.leaving_repo(move |app| app.remove_repos(&ctx, &paths));
             return;
         }
         let removed_set: HashSet<&PathBuf> = paths.iter().collect();
@@ -1263,7 +1266,7 @@ impl App {
                         && self.selected() == Some(&repo)
                         && (self.view.azure_repo.is_some() || self.view.github_repo.is_some())
                     {
-                        Some(("Create PR ↗".into(), crate::ui::toasts::ToastAction::CreatePr))
+                        Some(("Create PR".into(), crate::ui::toasts::ToastAction::CreatePr))
                     } else {
                         None
                     };
@@ -1468,14 +1471,14 @@ impl App {
         let has_repo = self.selected().is_some();
 
         ui.vertical_centered(|ui| {
-            ui.add_space(4.0);
+            ui.add_space(Space::XS);
             let item = |ui: &mut egui::Ui, icon: Icon, active: bool, badge: usize, tip: &str| {
                 let size = egui::vec2(32.0, 32.0);
                 let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
                 if resp.hovered() {
-                    ui.painter().rect_filled(rect, 6.0, p.hover);
+                    ui.painter().rect_filled(rect, Radius::MD, p.hover);
                 } else if active {
-                    ui.painter().rect_filled(rect, 6.0, p.selected);
+                    ui.painter().rect_filled(rect, Radius::MD, p.selected);
                 }
                 if active {
                     let bar = egui::Rect::from_min_size(
@@ -1490,7 +1493,7 @@ impl App {
                     let text = if badge > 99 { "99+".to_owned() } else { badge.to_string() };
                     let galley = ui.painter().layout_no_wrap(
                         text,
-                        egui::FontId::proportional(9.5),
+                        egui::FontId::proportional(TextSize::XS),
                         p.accent_text,
                     );
                     let bw = (galley.size().x + 6.0).max(14.0);
@@ -1498,7 +1501,7 @@ impl App {
                         egui::pos2(rect.right() - bw + 2.0, rect.bottom() - 13.0),
                         egui::vec2(bw, 13.0),
                     );
-                    ui.painter().rect_filled(brect, 6.5, p.accent);
+                    ui.painter().rect_filled(brect, 6.5, p.accent_fill);
                     ui.painter().galley(
                         brect.center() - galley.size() / 2.0,
                         galley,
@@ -1522,7 +1525,7 @@ impl App {
             }
 
             if has_repo {
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 if item(
                     ui,
                     Icon::Tree,
@@ -1537,7 +1540,7 @@ impl App {
             }
 
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 let settings_tip = format!(
                     "Settings ({})",
                     self.settings.binding(ShortcutAction::OpenSettings).format()
@@ -1555,7 +1558,7 @@ impl App {
                 }
 
                 if !self.config.show_repos || (has_repo && !self.config.show_scm) {
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                     if widgets::icon_button(ui, Icon::ChevronRight, "Show all sidebars (Ctrl+B)")
                         .clicked()
                     {
@@ -1826,10 +1829,10 @@ impl App {
                         p.bg.gamma_multiply(0.75),
                     );
                     let card = egui::Rect::from_center_size(rect.center(), egui::vec2(340.0, 96.0));
-                    ui.painter().rect_filled(card, 10.0, p.panel_bg);
+                    ui.painter().rect_filled(card, Radius::LG, p.panel_bg);
                     ui.painter().rect_stroke(
                         card,
-                        10.0,
+                        Radius::LG,
                         egui::Stroke::new(2.0, p.accent),
                         egui::StrokeKind::Inside,
                     );
@@ -1837,7 +1840,7 @@ impl App {
                         card.center(),
                         egui::Align2::CENTER_CENTER,
                         "Drop folder(s) to add repositories",
-                        fonts::semibold(15.0),
+                        fonts::semibold(TextSize::LG),
                         p.text,
                     );
                 });
@@ -1853,26 +1856,26 @@ impl App {
             ui.add_space(ui.available_height() * 0.25);
             if let Some(tex) = &self.app_icon {
                 ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(72.0, 72.0)));
-                ui.add_space(12.0);
+                ui.add_space(Space::MD);
             }
-            ui.label(egui::RichText::new("Welcome to RustGit").font(fonts::semibold(24.0)));
-            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Welcome to RustGit").font(fonts::semibold(TextSize::XL)));
+            ui.add_space(Space::XS);
             ui.label(
                 egui::RichText::new("See uncommitted and unpushed work across all repositories.")
                     .color(p.text_dim),
             );
-            ui.add_space(18.0);
+            ui.add_space(Space::LG);
             if widgets::primary_button(ui, "Add repository", 220.0).clicked() {
                 self.pick = Some(false);
             }
-            ui.add_space(4.0);
+            ui.add_space(Space::XS);
             if ui
                 .add(egui::Button::new("Scan folder").min_size(egui::vec2(220.0, 30.0)))
                 .clicked()
             {
                 self.pick = Some(true);
             }
-            ui.add_space(4.0);
+            ui.add_space(Space::XS);
             if ui
                 .add(egui::Button::new("Clone repository").min_size(egui::vec2(220.0, 30.0)))
                 .clicked()
@@ -1880,10 +1883,10 @@ impl App {
                 self.new_clone();
             }
             if self.scanning > 0 {
-                ui.add_space(10.0);
+                ui.add_space(Space::SM);
                 ui.spinner();
             }
-            ui.add_space(28.0);
+            ui.add_space(Space::XL);
             let cmd_sc = self.settings.binding(ShortcutAction::CommandPalette).format();
             let switch_sc = self.settings.binding(ShortcutAction::QuickSwitchRepo).format();
             let repos_sc = self.settings.binding(ShortcutAction::ToggleRepos).format();
@@ -1891,16 +1894,16 @@ impl App {
             Frame::new()
                 .fill(p.panel_bg)
                 .stroke(egui::Stroke::new(1.0, p.border))
-                .corner_radius(8.0)
+                .corner_radius(Radius::LG)
                 .inner_margin(Margin::symmetric(18, 12))
                 .show(ui, |ui| {
                     ui.set_width(320.0);
                     ui.label(
                         egui::RichText::new("QUICK SHORTCUTS")
-                            .font(fonts::semibold(11.0))
+                            .font(fonts::semibold(TextSize::XS))
                             .color(p.text_dim),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(Space::SM);
                     for (label, sc) in [
                         ("Command Palette", cmd_sc.as_str()),
                         ("Quick Switch Repository", switch_sc.as_str()),
@@ -1910,12 +1913,12 @@ impl App {
                         ("Drag & Drop", "Drop any repo folder here"),
                     ] {
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(label).size(12.0).color(p.text));
+                            ui.label(egui::RichText::new(label).size(TextSize::SM).color(p.text));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.label(
                                     egui::RichText::new(sc)
                                         .monospace()
-                                        .size(11.5)
+                                        .size(TextSize::SM)
                                         .color(p.text_dim),
                                 );
                             });
@@ -1939,19 +1942,18 @@ impl eframe::App for App {
         let p = Palette::of(ui);
         self.shortcuts(&ctx);
         // Closing the window would also lose the editor's work.
-        if ctx.input(|i| i.viewport().close_requested()) && self.has_unsaved_work() {
+        if ctx.input(|i| i.viewport().close_requested()) && self.has_unsaved_work_in_repo() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.leaving(|app| app.ctx.send_viewport_cmd(egui::ViewportCommand::Close));
+            self.leaving_repo(|app| app.ctx.send_viewport_cmd(egui::ViewportCommand::Close));
         }
 
         let sidebar = Frame::new()
-            .fill(p.sidebar_bg)
+            .fill(p.panel_bg)
             .inner_margin(Margin::symmetric(8, 8));
         Panel::bottom("status_bar")
             .frame(
                 Frame::new()
-                    .fill(p.sidebar_bg)
-                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .fill(p.panel_bg)
                     .inner_margin(Margin::symmetric(10, 3)),
             )
             .show(ui, |ui| self.status_bar_ui(ui));
@@ -1963,7 +1965,6 @@ impl eframe::App for App {
                 .frame(
                     Frame::new()
                         .fill(p.panel_bg)
-                        .stroke(egui::Stroke::new(1.0, p.border))
                         .inner_margin(Margin::symmetric(12, 8)),
                 )
                 .show(ui, |ui| self.console_ui(ui));
@@ -1973,8 +1974,7 @@ impl eframe::App for App {
             .exact_size(40.0)
             .frame(
                 Frame::new()
-                    .fill(p.sidebar_bg)
-                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .fill(p.panel_bg)
                     .inner_margin(Margin::symmetric(4, 6)),
             )
             .show(ui, |ui| self.activity_bar_ui(ui));

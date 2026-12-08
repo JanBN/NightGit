@@ -1,4 +1,5 @@
 //! Painting lines of code: colors, changed words, horizontal scrolling.
+use crate::theme::{Radius, TextSize};
 use super::highlight::Spans;
 use crate::theme::Palette;
 use egui::text::{LayoutJob, TextFormat};
@@ -11,7 +12,7 @@ pub const MAX_COLUMNS: usize = 2_000;
 const TAB: &str = "    ";
 
 pub fn font() -> FontId {
-    FontId::monospace(12.5)
+    FontId::monospace(TextSize::SM)
 }
 
 pub fn char_width(ui: &egui::Ui) -> f32 {
@@ -96,7 +97,7 @@ pub fn number(ui: &egui::Ui, right: Pos2, n: u32) {
         right,
         egui::Align2::RIGHT_CENTER,
         n,
-        FontId::monospace(11.5),
+        FontId::monospace(TextSize::SM),
         p.text_dim.gamma_multiply(0.75),
     );
 }
@@ -130,5 +131,5 @@ pub fn scrollbar_x(ui: &mut egui::Ui, offset: &mut f32, max: f32, visible: f32) 
     let left = rect.left() + travel * *offset / max;
     let thumb = Rect::from_min_size(pos2(left, rect.top() + 2.0), vec2(width, 6.0));
     let alpha = if response.hovered() || response.dragged() { 0.8 } else { 0.4 };
-    ui.painter().rect_filled(thumb, 3.0, p.text_dim.gamma_multiply(alpha));
+    ui.painter().rect_filled(thumb, Radius::SM, p.text_dim.gamma_multiply(alpha));
 }

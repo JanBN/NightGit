@@ -3,6 +3,7 @@
 //! Lets users browse the repository folder/file tree, fuzzy-search files with
 //! `Ctrl+P`, and inspect a file's Git Blame alongside its File History at the bottom.
 
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::model::ChangeKind;
 use crate::theme::Palette;
@@ -630,7 +631,7 @@ impl App {
                 egui::Frame::window(&ctx.global_style())
                     .fill(p.panel_bg)
                     .stroke(egui::Stroke::new(1.0, p.border))
-                    .corner_radius(10.0)
+                    .corner_radius(Radius::LG)
                     .inner_margin(10.0),
             )
             .show(ctx, |ui| {
@@ -649,15 +650,15 @@ impl App {
                     palette.cursor = 0;
                 }
 
-                ui.add_space(6.0);
+                ui.add_space(Space::SM);
                 ui.separator();
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
 
                 if loading && files.is_empty() {
-                    ui.add_space(24.0);
+                    ui.add_space(Space::XL);
                     ui.vertical_centered(|ui| {
                         ui.spinner();
-                        ui.add_space(6.0);
+                        ui.add_space(Space::SM);
                         ui.colored_label(p.text_dim, "Indexing repository files…");
                     });
                     return;
@@ -667,10 +668,10 @@ impl App {
                     .auto_shrink([false, false])
                     .max_height(320.0)
                     .show(ui, |ui| {
-                        let name_font = FontId::proportional(13.0);
-                        let name_hl_font = semibold(13.0);
-                        let dir_font = FontId::proportional(11.5);
-                        let dir_hl_font = semibold(11.5);
+                        let name_font = FontId::proportional(TextSize::MD);
+                        let name_hl_font = semibold(TextSize::MD);
+                        let dir_font = FontId::proportional(TextSize::SM);
+                        let dir_hl_font = semibold(TextSize::SM);
 
                         for (idx, (fm, path)) in scored.iter().enumerate() {
                             let selected = idx == palette.cursor;
@@ -686,7 +687,7 @@ impl App {
                                     p.accent.gamma_multiply(0.20),
                                 );
                             } else if resp.hovered() {
-                                ui.painter().rect_filled(row_rect, 6.0, p.hover);
+                                ui.painter().rect_filled(row_rect, Radius::MD, p.hover);
                             }
 
                             let (dir, name) = widgets::split_path(path);
@@ -739,7 +740,7 @@ impl App {
                                     pos2(row_rect.right() - 12.0, y),
                                     Align2::CENTER_CENTER,
                                     kind.letter(),
-                                    semibold(11.5),
+                                    semibold(TextSize::SM),
                                     widgets::kind_color(&p, *kind),
                                 );
                             }
@@ -751,12 +752,12 @@ impl App {
                         }
 
                         if scored.is_empty() {
-                            ui.add_space(16.0);
+                            ui.add_space(Space::LG);
                             ui.vertical_centered(|ui| {
                                 ui.colored_label(p.text_dim, "No matching files");
                             });
                         } else if total_matches > scored.len() {
-                            ui.add_space(6.0);
+                            ui.add_space(Space::SM);
                             ui.vertical_centered(|ui| {
                                 ui.colored_label(
                                     p.text_dim,
@@ -822,21 +823,19 @@ impl App {
             .resizable(true)
             .default_size(270.0)
             .size_range(180.0..=500.0)
-            .frame(egui::Frame::new().fill(p.sidebar_bg).inner_margin(Margin::same(8)))
+            .frame(egui::Frame::new().fill(p.panel_bg).inner_margin(Margin::same(8)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("FILES").font(semibold(11.5)).color(p.text_dim));
+                    ui.label(egui::RichText::new("FILES").font(semibold(TextSize::SM)).color(p.text_dim));
                     if let Some(files) = self.view.repo_files.items() {
                         ui.label(
                             egui::RichText::new(format!("({})", files.len()))
-                                .font(FontId::proportional(11.0))
+                                .font(FontId::proportional(TextSize::XS))
                                 .color(p.text_dim),
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button("↻")
-                            .on_hover_text("Refresh file list")
+                        if widgets::icon_button(ui, widgets::Icon::Refresh, "Refresh file list")
                             .clicked()
                         {
                             reload_files = true;
@@ -851,14 +850,14 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(Space::XS);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.view.files.filter)
                         .hint_text("Filter files…  (Ctrl+P)")
                         .desired_width(f32::INFINITY)
                         .margin(egui::Margin::symmetric(8, 5)),
                 );
-                ui.add_space(6.0);
+                ui.add_space(Space::SM);
 
                 let Some(files) = slot_content(ui, &self.view.repo_files) else {
                     return;
@@ -906,7 +905,7 @@ impl App {
                             });
                             matches.truncate(200);
                             if matches.is_empty() {
-                                ui.add_space(12.0);
+                                ui.add_space(Space::MD);
                                 ui.vertical_centered(|ui| {
                                     ui.colored_label(p.text_dim, "No matching files");
                                 });
@@ -1002,11 +1001,11 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.label(egui::RichText::new(name).font(semibold(14.0)).color(p.text));
+                                ui.label(egui::RichText::new(name).font(semibold(TextSize::MD)).color(p.text));
                                 if !subtitle.is_empty() {
                                     ui.label(
                                         egui::RichText::new(&subtitle)
-                                            .font(FontId::proportional(11.5))
+                                            .font(FontId::proportional(TextSize::SM))
                                             .color(p.text_dim),
                                     );
                                 }
@@ -1021,7 +1020,7 @@ impl App {
                                 ] {
                                     let active = mode == m;
                                     let text = egui::RichText::new(label)
-                                        .font(if active { semibold(12.5) } else { FontId::proportional(12.5) })
+                                        .font(if active { semibold(TextSize::SM) } else { FontId::proportional(TextSize::SM) })
                                         .color(if active { p.text } else { p.text_dim });
                                     let btn = egui::Button::new(text)
                                         .fill(if active { p.accent.gamma_multiply(0.22) } else { Color32::TRANSPARENT })
@@ -1034,7 +1033,7 @@ impl App {
                                     }
                                 }
 
-                                ui.add_space(8.0);
+                                ui.add_space(Space::SM);
 
                                 match mode {
                                     FileViewMode::Blame | FileViewMode::Code => {
@@ -1186,23 +1185,21 @@ fn render_dir_node(
         });
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
         if resp.hovered() {
-            ui.painter().rect_filled(rect, 4.0, p.hover);
+            ui.painter().rect_filled(rect, Radius::SM, p.hover);
         }
         let indent = depth as f32 * 14.0 + 6.0;
-        let chevron = if is_open { "▾" } else { "▸" };
-        ui.painter().text(
-            pos2(rect.left() + indent, rect.center().y),
-            Align2::LEFT_CENTER,
-            chevron,
-            FontId::proportional(11.0),
-            p.text_dim,
+        let chevron = if is_open { widgets::Icon::ChevronDown } else { widgets::Icon::ChevronRight };
+        let slot = egui::Rect::from_center_size(
+            pos2(rect.left() + indent + 4.0, rect.center().y),
+            vec2(10.0, 10.0),
         );
+        widgets::paint_icon(ui.painter(), slot, chevron, p.text_dim);
         let text_color = if contains_selected { p.accent } else { p.text };
         widgets::text_line(
             ui.painter(),
             pos2(rect.left() + indent + 14.0, rect.center().y),
             (rect.width() - indent - 20.0).max(10.0),
-            &[(dir_name, FontId::proportional(12.5), text_color)],
+            &[(dir_name, FontId::proportional(TextSize::SM), text_color)],
         );
         if resp.clicked() {
             if is_open {
@@ -1260,14 +1257,14 @@ fn render_file_row(
         resp.scroll_to_me(Some(egui::Align::Center));
     }
     if selected {
-        ui.painter().rect_filled(rect, 4.0, p.selected);
+        ui.painter().rect_filled(rect, Radius::SM, p.selected);
     } else if resp.hovered() {
-        ui.painter().rect_filled(rect, 4.0, p.hover);
+        ui.painter().rect_filled(rect, Radius::SM, p.hover);
     }
     let indent = depth as f32 * 14.0 + 20.0;
     let right_pad = if status.is_some() { 22.0 } else { 8.0 };
     let color = if selected { p.text } else { p.text_dim };
-    let font = if selected { semibold(12.5) } else { FontId::proportional(12.5) };
+    let font = if selected { semibold(TextSize::SM) } else { FontId::proportional(TextSize::SM) };
     widgets::text_line(
         ui.painter(),
         pos2(rect.left() + indent, rect.center().y),
@@ -1279,7 +1276,7 @@ fn render_file_row(
             pos2(rect.right() - 10.0, rect.center().y),
             Align2::CENTER_CENTER,
             kind.letter(),
-            semibold(11.0),
+            semibold(TextSize::XS),
             widgets::kind_color(p, kind),
         );
     }

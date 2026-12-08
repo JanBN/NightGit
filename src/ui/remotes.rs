@@ -1,4 +1,5 @@
 //! Remotes page.
+use crate::theme::TextSize;
 use crate::app::App;
 use crate::azure::AzureRepo;
 use crate::git::Remote;
@@ -36,11 +37,11 @@ fn menu(
         }
     };
     if let Some(url) = az_url {
-        item(ui, "Open in Azure DevOps ↗", Action::OpenAzure(url));
+        item(ui, "Open in Azure DevOps", Action::OpenAzure(url));
         ui.separator();
     }
     if let Some(url) = gh_url {
-        item(ui, "Open on GitHub ↗", Action::OpenGitHub(url));
+        item(ui, "Open on GitHub", Action::OpenGitHub(url));
         ui.separator();
     }
     item(ui, "Edit name / URL…", Action::Edit(r.clone()));
@@ -110,7 +111,7 @@ impl App {
                     let gh_url = gh.as_ref().map(GitHubRepo::repo_url);
                     let galley = ui.painter().layout_job(widgets::elided(
                         width * 0.7,
-                        &[(&r.name, semibold(13.5), p.text)],
+                        &[(&r.name, semibold(TextSize::MD), p.text)],
                     ));
                     let name_w = galley.size().x;
                     ui.painter().galley(pos2(left, rect.top() + 17.0 - galley.size().y / 2.0), galley, p.text);
@@ -140,7 +141,7 @@ impl App {
                         ui.painter(),
                         pos2(left, rect.bottom() - 15.0),
                         width,
-                        &[(&url, FontId::proportional(11.5), p.text_dim)],
+                        &[(&url, FontId::proportional(TextSize::SM), p.text_dim)],
                     );
                     widgets::row_actions(ui, rect, ("remote", &r.name), |ui| {
                         let more = widgets::icon_button(ui, Icon::More, "Remote actions");

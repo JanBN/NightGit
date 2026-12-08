@@ -1,5 +1,6 @@
 //! Azure DevOps page: Pull Requests (with inline thread inspection), Pipelines/Builds,
 //! and My Work Items (with one-click branch creation).
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::azure::api::{BuildStatus, PrThread, PullRequest, WorkItem};
 use crate::azure::{self, AzureRepo};
@@ -46,6 +47,9 @@ impl PrStatusFilter {
     }
 }
 
+/// How long to wait before asking again for a comment count that failed to load.
+const COMMENT_COUNT_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl App {
     pub(crate) fn azure_ui(&mut self, ui: &mut egui::Ui) {
         let p = Palette::of(ui);
@@ -81,13 +85,13 @@ impl App {
                 if ui.button("+ New PR…").clicked() {
                     open_create_pr = true;
                 }
-                if ui.button("Boards ↗").clicked() {
+                if widgets::external_button(ui, "Boards").clicked() {
                     open_url = Some(az.boards_url());
                 }
-                if ui.button("Pipelines ↗").clicked() {
+                if widgets::external_button(ui, "Pipelines").clicked() {
                     open_url = Some(az.pipelines_url());
                 }
-                if ui.button("Repo ↗").clicked() {
+                if widgets::external_button(ui, "Repo").clicked() {
                     open_url = Some(az.repo_url());
                 }
             },
@@ -104,7 +108,7 @@ impl App {
                 let active = self.view.azure_section == sec;
                 let btn = egui::Button::new(
                     RichText::new(label)
-                        .font(semibold(12.0))
+                        .font(semibold(TextSize::SM))
                         .color(if active { p.text } else { p.text_dim }),
                 )
                 .fill(if active { p.selected } else { p.panel_bg });
@@ -120,7 +124,7 @@ impl App {
                 if let Some(Ok(ov)) = &self.view.azure_overview.data {
                     ui.label(
                         RichText::new(format!("Auth: {} ({remote_name})", ov.auth_source))
-                            .font(FontId::proportional(11.0))
+                            .font(FontId::proportional(TextSize::XS))
                             .color(p.text_dim),
                     );
                 } else if matches!(&self.view.azure_overview.data, Some(Err(_))) {
@@ -133,9 +137,9 @@ impl App {
                 }
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(Space::SM);
         ui.separator();
-        ui.add_space(6.0);
+        ui.add_space(Space::SM);
 
         match self.view.azure_section {
             AzureSection::PullRequests => {
@@ -204,7 +208,7 @@ impl App {
                 } else {
                     Stroke::new(1.0, p.border)
                 })
-                .corner_radius(6.0);
+                .corner_radius(Radius::MD);
             let search_resp = ui.add(
                 egui::TextEdit::singleline(&mut self.view.azure_pr_search)
                     .frame(search_frame)
@@ -214,7 +218,7 @@ impl App {
             );
             let mut search_changed = search_resp.changed();
             if !self.view.azure_pr_search.is_empty()
-                && ui.small_button("×").on_hover_text("Clear filter").clicked()
+                && crate::ui::widgets::icon_button(ui, crate::ui::widgets::Icon::Close, "Clear filter").clicked()
             {
                 self.view.azure_pr_search.clear();
                 search_changed = true;
@@ -233,7 +237,7 @@ impl App {
                 self.load_azure_prs(az, f);
             }
         }
-        ui.add_space(4.0);
+        ui.add_space(Space::XS);
 
         let all_prs: Vec<PullRequest> = if self.view.azure_pr_filter == PrStatusFilter::Active {
             let Some(ov) = slot_content(ui, &self.view.azure_overview) else {
@@ -290,6 +294,11 @@ impl App {
             .filter(|id| {
                 !self.view.azure_pr_comment_counts.contains_key(id)
                     && !self.view.azure_pr_comment_counts_pending.contains(id)
+                    && self
+                        .view
+                        .azure_pr_comment_counts_failed
+                        .get(id)
+                        .is_none_or(|at| at.elapsed() >= COMMENT_COUNT_RETRY)
             })
             .take(25)
             .collect();
@@ -332,17 +341,17 @@ impl App {
                             egui::Frame::new()
                                 .fill(frame_fill)
                                 .stroke(Stroke::new(1.0, p.border))
-                                .corner_radius(6.0)
+                                .corner_radius(Radius::MD)
                                 .inner_margin(egui::Margin::same(10))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             RichText::new(format!("#{}", pr.id))
                                                 .monospace()
-                                                .font(semibold(13.0))
+                                                .font(semibold(TextSize::MD))
                                                 .color(p.accent),
                                         );
-                                        ui.label(RichText::new(&pr.title).font(semibold(13.5)).color(p.text));
+                                        ui.label(RichText::new(&pr.title).font(semibold(TextSize::MD)).color(p.text));
                                         if pr.is_draft {
                                             badge(ui, "DRAFT", p.text_dim, p.bg);
                                         }
@@ -361,7 +370,7 @@ impl App {
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
-                                                if pr_action_button(ui, "Open ↗", false, p)
+                                                if pr_action_button(ui, "Open", false, p)
                                                     .on_hover_text("Open pull request in Azure DevOps")
                                                     .clicked()
                                                 {
@@ -384,14 +393,14 @@ impl App {
                                             },
                                         );
                                     });
-                                    ui.add_space(4.0);
+                                    ui.add_space(Space::XS);
                                     ui.horizontal(|ui| {
                                         ui.label(
                                             RichText::new(format!(
                                                 "{}  →  {}   ·   {}   ·   {}",
                                                 pr.source_branch, pr.target_branch, pr.created_by, pr.creation_date
                                             ))
-                                            .font(FontId::proportional(11.5))
+                                            .font(FontId::proportional(TextSize::SM))
                                             .color(p.text_dim),
                                         );
                                         ui.with_layout(
@@ -419,7 +428,7 @@ impl App {
                                         );
                                     });
                                 });
-                            ui.add_space(4.0);
+                            ui.add_space(Space::XS);
                         }
                     });
             },
@@ -455,9 +464,9 @@ impl App {
 
             let mut close_comments = false;
             egui::Frame::new()
-                .fill(p.sidebar_bg)
+                .fill(p.panel_bg)
                 .stroke(Stroke::new(1.0, p.border))
-                .corner_radius(8.0)
+                .corner_radius(Radius::LG)
                 .inner_margin(egui::Margin::same(12))
                 .show(ui, |ui| {
                     ui.set_min_size(ui.available_size());
@@ -465,12 +474,12 @@ impl App {
                         ui.label(
                             RichText::new(format!("PR #{pr_id}"))
                                 .monospace()
-                                .font(semibold(13.0))
+                                .font(semibold(TextSize::MD))
                                 .color(p.accent),
                         );
                         ui.label(
                             RichText::new("Discussion Threads")
-                                .font(semibold(13.5))
+                                .font(semibold(TextSize::MD))
                                 .color(p.text),
                         );
                         if let Some(Ok(threads)) = &self.view.azure_pr_threads.data {
@@ -492,13 +501,13 @@ impl App {
                             );
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if pr_action_button(ui, "✕", false, p)
+                            if pr_action_button(ui, "Close", false, p)
                                 .on_hover_text("Close discussion threads")
                                 .clicked()
                             {
                                 close_comments = true;
                             }
-                            if pr_action_button(ui, "Open in Azure DevOps ↗", false, p).clicked() {
+                            if pr_action_button(ui, "Open in Azure DevOps", false, p).clicked() {
                                 *open_url = Some(az.pull_request_url(pr_id));
                             }
                         });
@@ -506,10 +515,10 @@ impl App {
                     if close_comments {
                         return;
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(Space::SM);
                     if let Some(threads) = slot_content(ui, &self.view.azure_pr_threads) {
                         if threads.is_empty() {
-                            ui.add_space(12.0);
+                            ui.add_space(Space::MD);
                             ui.label(
                                 RichText::new("No review comments on this pull request.")
                                     .color(p.text_dim),
@@ -521,7 +530,7 @@ impl App {
                                 .show(ui, |ui| {
                                     for t in threads {
                                         draw_pr_thread_card(ui, t, p);
-                                        ui.add_space(8.0);
+                                        ui.add_space(Space::SM);
                                     }
                                 });
                         }
@@ -557,7 +566,7 @@ impl App {
             .show(ui, |ui| {
                 for b in &ov.builds {
                     build_row(ui, b, p, open_url);
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                 }
             });
     }
@@ -590,23 +599,23 @@ impl App {
                     egui::Frame::new()
                         .fill(p.panel_bg)
                         .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(6.0)
+                        .corner_radius(Radius::MD)
                         .inner_margin(egui::Margin::same(10))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(format!("#{}", wi.id))
                                         .monospace()
-                                        .font(semibold(13.0))
+                                        .font(semibold(TextSize::MD))
                                         .color(p.accent),
                                 );
                                 badge(ui, &wi.work_item_type, p.text_dim, p.bg);
                                 badge(ui, &wi.state, p.modified, p.bg);
-                                ui.label(RichText::new(&wi.title).font(semibold(13.0)).color(p.text));
+                                ui.label(RichText::new(&wi.title).font(semibold(TextSize::MD)).color(p.text));
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.small_button("Open ↗").clicked() {
+                                        if widgets::external_small(ui, "Open").clicked() {
                                             *open_url = Some(wi.url.clone());
                                         }
                                         if ui.small_button("Create branch…").clicked() {
@@ -616,7 +625,7 @@ impl App {
                                 );
                             });
                         });
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                 }
             });
 
@@ -696,26 +705,23 @@ impl App {
             let auth = azure::auth::resolve(&az);
             let mut results = Vec::with_capacity(pr_ids.len());
             for chunk in pr_ids.chunks(6) {
-                let batch: Vec<(u64, usize)> = std::thread::scope(|s| {
+                let batch: Vec<(u64, Option<usize>)> = std::thread::scope(|s| {
                     let handles: Vec<_> = chunk
                         .iter()
                         .map(|&pr_id| {
                             let az = &az;
                             let auth = &auth;
-                            s.spawn(move || {
+                            let handle = s.spawn(move || {
                                 azure::api::list_pr_threads(az, auth, pr_id)
                                     .ok()
-                                    .map(|threads| {
-                                        let count: usize =
-                                            threads.iter().map(|t| t.comments.len()).sum();
-                                        (pr_id, count)
-                                    })
-                            })
+                                    .map(|threads| threads.iter().map(|t| t.comments.len()).sum())
+                            });
+                            (pr_id, handle)
                         })
                         .collect();
                     handles
                         .into_iter()
-                        .filter_map(|h| h.join().ok().flatten())
+                        .map(|(pr_id, h)| (pr_id, h.join().ok().flatten()))
                         .collect()
                 });
                 results.extend(batch);
@@ -793,13 +799,13 @@ fn build_row(
     egui::Frame::new()
         .fill(p.panel_bg)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(6.0)
+        .corner_radius(Radius::MD)
         .inner_margin(egui::Margin::same(10))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (dot_rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
                 ui.painter().circle_filled(dot_rect.center(), 4.5, state_color);
-                ui.label(RichText::new(&b.definition_name).font(semibold(13.0)).color(p.text));
+                ui.label(RichText::new(&b.definition_name).font(semibold(TextSize::MD)).color(p.text));
                 ui.label(
                     RichText::new(format!("#{}", b.build_number))
                         .monospace()
@@ -809,12 +815,12 @@ fn build_row(
                 if !b.source_branch.is_empty() {
                     ui.label(
                         RichText::new(format!("on {}", b.source_branch))
-                            .font(FontId::proportional(11.5))
+                            .font(FontId::proportional(TextSize::SM))
                             .color(p.text_dim),
                     );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Open ↗").clicked() {
+                    if widgets::external_small(ui, "Open").clicked() {
                         *open_url = Some(b.url.clone());
                     }
                 });
@@ -830,9 +836,9 @@ fn pr_action_button(
 ) -> egui::Response {
     let text = RichText::new(label)
         .font(if active {
-            semibold(11.5)
+            semibold(TextSize::SM)
         } else {
-            FontId::proportional(11.5)
+            FontId::proportional(TextSize::SM)
         })
         .color(if active { p.accent } else { p.text });
     let btn = egui::Button::new(text)
@@ -842,7 +848,7 @@ fn pr_action_button(
             p.bg
         })
         .stroke(Stroke::new(1.0, if active { p.accent } else { p.border }))
-        .corner_radius(5.0)
+        .corner_radius(Radius::MD)
         .min_size(vec2(0.0, 22.0));
     ui.add(btn)
 }
@@ -851,10 +857,10 @@ fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
     egui::Frame::new()
         .fill(bg)
         .stroke(Stroke::new(1.0, fg.linear_multiply(0.5)))
-        .corner_radius(4.0)
+        .corner_radius(Radius::SM)
         .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).font(FontId::proportional(10.5)).color(fg));
+            ui.label(RichText::new(text).font(FontId::proportional(TextSize::XS)).color(fg));
         });
 }
 
@@ -912,7 +918,7 @@ fn draw_pr_thread_card(ui: &mut egui::Ui, t: &PrThread, p: &Palette) {
     egui::Frame::new()
         .fill(p.bg)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(8.0)
+        .corner_radius(Radius::LG)
         .inner_margin(egui::Margin::ZERO)
         .show(ui, |ui| {
             // Card header with subtle gray tint and non-clipping right-aligned status badge.
@@ -928,7 +934,7 @@ fn draw_pr_thread_card(ui: &mut egui::Ui, t: &PrThread, p: &Palette) {
                 .show(ui, |ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         badge(ui, &status_label, status_fg, status_bg);
-                        ui.add_space(8.0);
+                        ui.add_space(Space::SM);
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             if let Some(fp) = &t.file_path {
                                 let clean = fp.trim_start_matches('/');
@@ -945,7 +951,7 @@ fn draw_pr_thread_card(ui: &mut egui::Ui, t: &PrThread, p: &Palette) {
                                 };
                                 ui.label(
                                     RichText::new(file_with_line)
-                                        .font(semibold(12.0))
+                                        .font(semibold(TextSize::SM))
                                         .color(p.accent),
                                 )
                                 .on_hover_text(&full_loc);
@@ -954,7 +960,7 @@ fn draw_pr_thread_card(ui: &mut egui::Ui, t: &PrThread, p: &Palette) {
                                         egui::Label::new(
                                             RichText::new(dir)
                                                 .monospace()
-                                                .font(FontId::monospace(10.5))
+                                                .font(FontId::monospace(TextSize::XS))
                                                 .color(p.text_dim),
                                         )
                                         .truncate(),
@@ -964,7 +970,7 @@ fn draw_pr_thread_card(ui: &mut egui::Ui, t: &PrThread, p: &Palette) {
                             } else {
                                 ui.label(
                                     RichText::new("General PR comment")
-                                        .font(semibold(12.0))
+                                        .font(semibold(TextSize::SM))
                                         .color(p.text_dim),
                                 );
                             }
@@ -986,39 +992,39 @@ fn draw_pr_thread_card(ui: &mut egui::Ui, t: &PrThread, p: &Palette) {
                 .show(ui, |ui| {
                     for (idx, c) in t.comments.iter().enumerate() {
                         if idx > 0 {
-                            ui.add_space(8.0);
+                            ui.add_space(Space::SM);
                             let r = ui.available_rect_before_wrap();
                             ui.painter().hline(
                                 r.x_range(),
                                 ui.cursor().top(),
                                 Stroke::new(1.0, p.border.gamma_multiply(0.65)),
                             );
-                            ui.add_space(8.0);
+                            ui.add_space(Space::SM);
                         }
                         ui.horizontal(|ui| {
                             draw_author_avatar(ui, &c.author, p);
                             ui.add_space(2.0);
                             ui.label(
                                 RichText::new(&c.author)
-                                    .font(semibold(12.0))
+                                    .font(semibold(TextSize::SM))
                                     .color(p.text),
                             );
                             let date_str = format_comment_date(&c.published_date);
                             if !date_str.is_empty() {
                                 ui.label(
                                     RichText::new(format!("·  {date_str}"))
-                                        .font(FontId::proportional(11.0))
+                                        .font(FontId::proportional(TextSize::XS))
                                         .color(p.text_dim),
                                 );
                             }
                         });
-                        ui.add_space(3.0);
+                        ui.add_space(Space::XS);
                         ui.horizontal(|ui| {
-                            ui.add_space(28.0);
+                            ui.add_space(Space::XL);
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(c.content.trim())
-                                        .font(FontId::proportional(12.5))
+                                        .font(FontId::proportional(TextSize::SM))
                                         .color(p.text),
                                 )
                                 .wrap(),
@@ -1088,7 +1094,7 @@ fn draw_author_avatar(ui: &mut egui::Ui, author: &str, p: &Palette) {
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
-        semibold(9.5),
+        semibold(TextSize::XS),
         base,
     );
 }

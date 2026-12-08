@@ -1,5 +1,6 @@
 //! GitHub page: Pull Requests (with inline comments, reply, and merge),
 //! GitHub Actions workflow runs, and Issues (with one-click branch creation).
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::github::api::{
     GhIssue, GhMergeMethod, GhPullRequest, GhWorkflowRun,
@@ -110,16 +111,16 @@ impl App {
                 if ui.button("+ New PR…").clicked() {
                     open_create_pr = true;
                 }
-                if ui.button("Issues ↗").clicked() {
+                if widgets::external_button(ui, "Issues").clicked() {
                     open_url = Some(gh.issues_url());
                 }
-                if ui.button("Actions ↗").clicked() {
+                if widgets::external_button(ui, "Actions").clicked() {
                     open_url = Some(gh.actions_url());
                 }
-                if ui.button("Releases ↗").clicked() {
+                if widgets::external_button(ui, "Releases").clicked() {
                     open_url = Some(gh.releases_url());
                 }
-                if ui.button("Repo ↗").clicked() {
+                if widgets::external_button(ui, "Repo").clicked() {
                     open_url = Some(gh.repo_url());
                 }
             },
@@ -136,7 +137,7 @@ impl App {
                 let active = self.view.github_section == sec;
                 let btn = egui::Button::new(
                     RichText::new(label)
-                        .font(semibold(12.0))
+                        .font(semibold(TextSize::SM))
                         .color(if active { p.text } else { p.text_dim }),
                 )
                 .fill(if active { p.selected } else { p.panel_bg });
@@ -159,7 +160,7 @@ impl App {
                 if let Some(Ok(ov)) = &self.view.github_overview.data {
                     ui.label(
                         RichText::new(format!("Auth: {} ({remote_name})", ov.auth_source))
-                            .font(FontId::proportional(11.0))
+                            .font(FontId::proportional(TextSize::XS))
                             .color(p.text_dim),
                     );
                 } else if matches!(&self.view.github_overview.data, Some(Err(_))) {
@@ -172,9 +173,9 @@ impl App {
                 }
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(Space::SM);
         ui.separator();
-        ui.add_space(6.0);
+        ui.add_space(Space::SM);
 
         match self.view.github_section {
             GitHubSection::PullRequests => {
@@ -225,12 +226,12 @@ impl App {
     ) {
         let mut next_filter = None;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Status:").font(FontId::proportional(11.5)).color(p.text_dim));
+            ui.label(RichText::new("Status:").font(FontId::proportional(TextSize::SM)).color(p.text_dim));
             for f in [GhPrFilter::Open, GhPrFilter::Closed, GhPrFilter::All] {
                 let active = self.view.github_pr_filter == f;
                 let btn = egui::Button::new(
                     RichText::new(f.label())
-                        .font(FontId::proportional(11.5))
+                        .font(FontId::proportional(TextSize::SM))
                         .color(if active { p.text } else { p.text_dim }),
                 )
                 .fill(if active { p.selected } else { p.panel_bg });
@@ -244,7 +245,7 @@ impl App {
             self.view.github_pr_selected = None;
             self.load_github_prs(gh, f);
         }
-        ui.add_space(6.0);
+        ui.add_space(Space::SM);
 
         let prs: Vec<GhPullRequest> = if self.view.github_pr_filter == GhPrFilter::Open {
             match self.view.github_overview.data.as_ref() {
@@ -307,7 +308,7 @@ impl App {
                                 let bg = if is_sel { p.selected } else { p.panel_bg };
                                 let resp = egui::Frame::new()
                                     .fill(bg)
-                                    .corner_radius(6.0)
+                                    .corner_radius(Radius::MD)
                                     .stroke(Stroke::new(
                                         1.0,
                                         if is_sel { p.accent } else { p.border },
@@ -318,7 +319,7 @@ impl App {
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new(format!("#{}", pr.number))
-                                                    .font(semibold(11.5))
+                                                    .font(semibold(TextSize::SM))
                                                     .color(p.accent),
                                             );
                                             let (fg, bbg) = pr_badge_colors(pr, p);
@@ -330,7 +331,7 @@ impl App {
                                         });
                                         ui.label(
                                             RichText::new(&pr.title)
-                                                .font(semibold(12.5))
+                                                .font(semibold(TextSize::SM))
                                                 .color(p.text),
                                         );
                                         ui.horizontal(|ui| {
@@ -339,7 +340,7 @@ impl App {
                                                     "{} → {}  ·  @{}",
                                                     pr.head_ref, pr.base_ref, pr.author
                                                 ))
-                                                .font(FontId::proportional(11.0))
+                                                .font(FontId::proportional(TextSize::XS))
                                                 .color(p.text_dim),
                                             );
                                         });
@@ -349,7 +350,7 @@ impl App {
                                 if resp.clicked() && selected_num != Some(pr.number) {
                                     select_pr = Some(pr.number);
                                 }
-                                ui.add_space(5.0);
+                                ui.add_space(Space::XS);
                             }
                         });
                 },
@@ -366,11 +367,11 @@ impl App {
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(
                                     RichText::new(format!("#{} {}", pr.number, pr.title))
-                                        .font(semibold(15.0))
+                                        .font(semibold(TextSize::LG))
                                         .color(p.text),
                                 );
                             });
-                            ui.add_space(4.0);
+                            ui.add_space(Space::XS);
                             ui.horizontal_wrapped(|ui| {
                                 let (fg, bbg) = pr_badge_colors(pr, p);
                                 badge(ui, pr.status_badge(), fg, bbg);
@@ -379,12 +380,12 @@ impl App {
                                         "{} → {}  ·  opened by @{}",
                                         pr.head_ref, pr.base_ref, pr.author
                                     ))
-                                    .font(FontId::proportional(12.0))
+                                    .font(FontId::proportional(TextSize::SM))
                                     .color(p.text_dim),
                                 );
                             });
                             if !pr.labels.is_empty() || !pr.requested_reviewers.is_empty() {
-                                ui.add_space(4.0);
+                                ui.add_space(Space::XS);
                                 ui.horizontal_wrapped(|ui| {
                                     for lbl in &pr.labels {
                                         let (lfg, lbg) = label_colors(&lbl.color, p);
@@ -400,16 +401,16 @@ impl App {
                                                     .collect::<Vec<_>>()
                                                     .join(", ")
                                             ))
-                                            .font(FontId::proportional(11.5))
+                                            .font(FontId::proportional(TextSize::SM))
                                             .color(p.text_dim),
                                         );
                                     }
                                 });
                             }
 
-                            ui.add_space(8.0);
+                            ui.add_space(Space::SM);
                             ui.horizontal_wrapped(|ui| {
-                                if ui.button("Open on GitHub ↗").clicked() {
+                                if widgets::external_button(ui, "Open on GitHub").clicked() {
                                     *open_url = Some(pr.html_url.clone());
                                 }
                                 if !pr.head_ref.is_empty()
@@ -438,7 +439,7 @@ impl App {
                                     let merge_btn = egui::Button::new(
                                         RichText::new("Merge PR").color(Color32::WHITE),
                                     )
-                                    .fill(p.added);
+                                    .fill(p.success_fill);
                                     if ui
                                         .add_enabled(!pr.draft, merge_btn)
                                         .on_hover_text(if pr.draft {
@@ -454,29 +455,29 @@ impl App {
                             });
 
                             if !pr.body.trim().is_empty() {
-                                ui.add_space(8.0);
+                                ui.add_space(Space::SM);
                                 egui::Frame::new()
                                     .fill(p.panel_bg)
-                                    .corner_radius(6.0)
+                                    .corner_radius(Radius::MD)
                                     .stroke(Stroke::new(1.0, p.border))
                                     .inner_margin(egui::Margin::same(10))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.label(
                                             RichText::new(pr.body.trim())
-                                                .font(FontId::proportional(12.0))
+                                                .font(FontId::proportional(TextSize::SM))
                                                 .color(p.text),
                                         );
                                     });
                             }
 
-                            ui.add_space(10.0);
+                            ui.add_space(Space::SM);
                             ui.label(
                                 RichText::new("Comments & Review")
-                                    .font(semibold(12.5))
+                                    .font(semibold(TextSize::SM))
                                     .color(p.text),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(Space::XS);
 
                             if self.view.github_pr_comments.loading {
                                 ui.spinner();
@@ -484,14 +485,14 @@ impl App {
                                 if comments.is_empty() {
                                     ui.label(
                                         RichText::new("No comments yet.")
-                                            .font(FontId::proportional(11.5))
+                                            .font(FontId::proportional(TextSize::SM))
                                             .color(p.text_dim),
                                     );
                                 } else {
                                     for c in comments {
                                         egui::Frame::new()
                                             .fill(p.panel_bg)
-                                            .corner_radius(6.0)
+                                            .corner_radius(Radius::MD)
                                             .stroke(Stroke::new(1.0, p.border))
                                             .inner_margin(egui::Margin::same(8))
                                             .show(ui, |ui| {
@@ -499,7 +500,7 @@ impl App {
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.label(
                                                         RichText::new(format!("@{}", c.author))
-                                                            .font(semibold(11.5))
+                                                            .font(semibold(TextSize::SM))
                                                             .color(p.accent),
                                                     );
                                                     if let Some(path) = &c.path {
@@ -513,30 +514,30 @@ impl App {
                                                 ui.add_space(2.0);
                                                 ui.label(
                                                     RichText::new(c.body.trim())
-                                                        .font(FontId::proportional(12.0))
+                                                        .font(FontId::proportional(TextSize::SM))
                                                         .color(p.text),
                                                 );
                                             });
-                                        ui.add_space(4.0);
+                                        ui.add_space(Space::XS);
                                     }
                                 }
                             } else if let Some(Err(e)) = &self.view.github_pr_comments.data {
                                 ui.label(
                                     RichText::new(e)
-                                        .font(FontId::proportional(11.5))
+                                        .font(FontId::proportional(TextSize::SM))
                                         .color(p.deleted),
                                 );
                             }
 
                             // Comment composer
-                            ui.add_space(8.0);
+                            ui.add_space(Space::SM);
                             ui.add(
                                 egui::TextEdit::multiline(&mut self.view.github_comment_draft)
                                     .hint_text("Write a comment on this PR…")
                                     .desired_rows(3)
                                     .desired_width(f32::INFINITY),
                             );
-                            ui.add_space(4.0);
+                            ui.add_space(Space::XS);
                             ui.horizontal(|ui| {
                                 let can_post = !self.view.github_comment_draft.trim().is_empty();
                                 if ui
@@ -611,7 +612,7 @@ impl App {
             .show(ui, |ui| {
                 for r in &runs {
                     workflow_run_row(ui, r, p, open_url);
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                 }
             });
     }
@@ -626,12 +627,12 @@ impl App {
     ) {
         let mut reload = false;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("State:").font(FontId::proportional(11.5)).color(p.text_dim));
+            ui.label(RichText::new("State:").font(FontId::proportional(TextSize::SM)).color(p.text_dim));
             for f in [GhIssueFilter::Open, GhIssueFilter::Closed, GhIssueFilter::All] {
                 let active = self.view.github_issue_filter == f;
                 let btn = egui::Button::new(
                     RichText::new(f.label())
-                        .font(FontId::proportional(11.5))
+                        .font(FontId::proportional(TextSize::SM))
                         .color(if active { p.text } else { p.text_dim }),
                 )
                 .fill(if active { p.selected } else { p.panel_bg });
@@ -648,7 +649,7 @@ impl App {
                 reload = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("New Issue ↗").clicked() {
+                if widgets::external_button(ui, "New Issue").clicked() {
                     *open_url = Some(format!("{}/new", gh.issues_url()));
                 }
             });
@@ -660,7 +661,7 @@ impl App {
                 self.view.github_issue_assigned_only,
             );
         }
-        ui.add_space(6.0);
+        ui.add_space(Space::SM);
 
         let Some(items) = slot_content(ui, &self.view.github_issues) else {
             return;
@@ -682,7 +683,7 @@ impl App {
                 for issue in &items_cloned {
                     egui::Frame::new()
                         .fill(p.panel_bg)
-                        .corner_radius(6.0)
+                        .corner_radius(Radius::MD)
                         .stroke(Stroke::new(1.0, p.border))
                         .inner_margin(egui::Margin::symmetric(10, 8))
                         .show(ui, |ui| {
@@ -690,7 +691,7 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(format!("#{}", issue.number))
-                                        .font(semibold(12.0))
+                                        .font(semibold(TextSize::SM))
                                         .color(p.accent),
                                 );
                                 let (fg, bbg) = if issue.state == "open" {
@@ -701,13 +702,13 @@ impl App {
                                 badge(ui, &issue.state, fg, bbg);
                                 ui.label(
                                     RichText::new(&issue.title)
-                                        .font(semibold(12.5))
+                                        .font(semibold(TextSize::SM))
                                         .color(p.text),
                                 );
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.small_button("Open ↗").clicked() {
+                                        if widgets::external_small(ui, "Open").clicked() {
                                             *open_url = Some(issue.html_url.clone());
                                         }
                                         if ui
@@ -721,7 +722,7 @@ impl App {
                                 );
                             });
                             if !issue.labels.is_empty() || !issue.assignees.is_empty() {
-                                ui.add_space(3.0);
+                                ui.add_space(Space::XS);
                                 ui.horizontal_wrapped(|ui| {
                                     for lbl in &issue.labels {
                                         let (lfg, lbg) = label_colors(&lbl.color, p);
@@ -738,14 +739,14 @@ impl App {
                                                     .collect::<Vec<_>>()
                                                     .join(", ")
                                             ))
-                                            .font(FontId::proportional(11.0))
+                                            .font(FontId::proportional(TextSize::XS))
                                             .color(p.text_dim),
                                         );
                                     }
                                 });
                             }
                         });
-                    ui.add_space(4.0);
+                    ui.add_space(Space::XS);
                 }
             });
 
@@ -896,7 +897,7 @@ fn workflow_run_row(
     };
     egui::Frame::new()
         .fill(p.panel_bg)
-        .corner_radius(6.0)
+        .corner_radius(Radius::MD)
         .stroke(Stroke::new(1.0, p.border))
         .inner_margin(egui::Margin::symmetric(10, 7))
         .show(ui, |ui| {
@@ -906,33 +907,33 @@ fn workflow_run_row(
                 ui.painter().circle_filled(rect.center(), 4.5, dot_color);
                 ui.label(
                     RichText::new(&r.name)
-                        .font(semibold(12.5))
+                        .font(semibold(TextSize::SM))
                         .color(p.text),
                 );
                 if r.run_number > 0 {
                     ui.label(
                         RichText::new(format!("#{}", r.run_number))
-                            .font(FontId::monospace(11.5))
+                            .font(FontId::monospace(TextSize::SM))
                             .color(p.text_dim),
                     );
                 }
                 badge(ui, r.status_label(), dot_color, dot_color.gamma_multiply(0.15));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Open ↗").clicked() {
+                    if widgets::external_small(ui, "Open").clicked() {
                         *open_url = Some(r.html_url.clone());
                     }
                     if !r.head_sha.is_empty() {
                         let short = &r.head_sha[..r.head_sha.len().min(7)];
                         ui.label(
                             RichText::new(short)
-                                .font(FontId::monospace(11.0))
+                                .font(FontId::monospace(TextSize::XS))
                                 .color(p.text_dim),
                         );
                     }
                     if !r.head_branch.is_empty() {
                         ui.label(
                             RichText::new(format!("{} ({})", r.head_branch, r.event))
-                                .font(FontId::proportional(11.5))
+                                .font(FontId::proportional(TextSize::SM))
                                 .color(p.text_dim),
                         );
                     }
@@ -941,7 +942,7 @@ fn workflow_run_row(
             if !r.display_title.is_empty() && r.display_title != r.name {
                 ui.label(
                     RichText::new(&r.display_title)
-                        .font(FontId::proportional(11.5))
+                        .font(FontId::proportional(TextSize::SM))
                         .color(p.text_dim),
                 );
             }
@@ -978,9 +979,9 @@ fn label_colors(hex: &str, p: &Palette) -> (Color32, Color32) {
 fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
     egui::Frame::new()
         .fill(bg)
-        .corner_radius(4.0)
+        .corner_radius(Radius::SM)
         .inner_margin(egui::Margin::symmetric(5, 1))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).font(FontId::proportional(10.5)).color(fg));
+            ui.label(RichText::new(text).font(FontId::proportional(TextSize::XS)).color(fg));
         });
 }

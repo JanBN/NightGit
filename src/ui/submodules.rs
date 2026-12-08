@@ -1,4 +1,5 @@
 //! Submodules page.
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::git::{Submodule, SubmoduleState};
 use crate::launcher::Tool;
@@ -169,7 +170,7 @@ impl App {
                 ui.add(egui::Spinner::new().size(14.0));
             }
         });
-        ui.add_space(8.0);
+        ui.add_space(Space::SM);
 
         if add {
             self.dialog = Some(Dialog::SubmoduleAdd {
@@ -215,10 +216,10 @@ impl App {
                     .hint_text("Filter submodules by path, URL, or branch…")
                     .desired_width(260.0),
             );
-            if !self.view.submodule_filter.is_empty() && ui.small_button("×").clicked() {
+            if !self.view.submodule_filter.is_empty() && crate::ui::widgets::icon_button(ui, crate::ui::widgets::Icon::Close, "Clear filter").clicked() {
                 self.view.submodule_filter.clear();
             }
-            ui.add_space(8.0);
+            ui.add_space(Space::SM);
             ui.label(RichText::new(format!("{total} total")).small().color(p.text_dim));
             if uninit > 0 {
                 ui.label(RichText::new(format!("· {uninit} uninitialized")).small().color(p.text_dim));
@@ -233,7 +234,7 @@ impl App {
                 ui.label(RichText::new(format!("· {conflicted} conflicted")).small().color(p.conflict));
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(Space::SM);
 
         let query = self.view.submodule_filter.trim().to_ascii_lowercase();
         let filtered: Vec<&Submodule> = list
@@ -265,7 +266,7 @@ impl App {
                     let (rect, resp) =
                         ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
                     let bg = if resp.hovered() { p.hover } else { p.bg };
-                    ui.painter().rect_filled(rect, 6.0, bg);
+                    ui.painter().rect_filled(rect, Radius::MD, bg);
                     ui.painter().hline(
                         rect.x_range(),
                         rect.bottom(),
@@ -339,11 +340,11 @@ impl App {
                         pos2(left, top),
                         avail,
                         &[
-                            (&s.path, semibold(13.5), p.text),
-                            ("   ", FontId::proportional(11.5), p.text_dim),
-                            (st_label, semibold(11.5), st_color),
-                            (&commit_info, FontId::proportional(11.5), p.text_dim),
-                            (&dirty_str, semibold(11.5), p.modified),
+                            (&s.path, semibold(TextSize::MD), p.text),
+                            ("   ", FontId::proportional(TextSize::SM), p.text_dim),
+                            (st_label, semibold(TextSize::SM), st_color),
+                            (&commit_info, FontId::proportional(TextSize::SM), p.text_dim),
+                            (&dirty_str, semibold(TextSize::SM), p.modified),
                         ],
                     );
 
@@ -362,8 +363,8 @@ impl App {
                         pos2(left, bottom),
                         avail,
                         &[
-                            (url_line, FontId::proportional(11.5), p.text_dim),
-                            (&track_line, FontId::proportional(11.5), p.accent),
+                            (url_line, FontId::proportional(TextSize::SM), p.text_dim),
+                            (&track_line, FontId::proportional(TextSize::SM), p.accent),
                         ],
                     );
 
