@@ -194,6 +194,8 @@ pub struct App {
     pub(crate) focus_filter: bool,
     pub(crate) repo_selected: HashSet<PathBuf>,
     pub(crate) repo_anchor: Option<PathBuf>,
+    /// The last click landed in the repository sidebar, so Del applies to it.
+    pub(crate) repo_list_active: bool,
     pub(crate) repo_drag: Option<crate::ui::repos::RepoDragItem>,
     pub(crate) scanning: usize,
     /// Folder dialog requested by a button: `Some(true)` = scan.
@@ -311,6 +313,7 @@ impl App {
             focus_filter: false,
             repo_selected: HashSet::new(),
             repo_anchor: None,
+            repo_list_active: false,
             repo_drag: None,
             scanning: 0,
             pick: None,
@@ -599,14 +602,6 @@ impl App {
         if matches!(self.view.overlay.as_ref().map(|o| &o.kind), Some(OverlayKind::CommitFile { .. }))
         {
             self.view.overlay = None;
-        }
-        if let Some(idx) = self.view.active_diff_tab
-            && matches!(
-                self.view.diff_tabs.get(idx).map(|t| &t.kind),
-                Some(OverlayKind::CommitFile { .. })
-            )
-        {
-            self.view.active_diff_tab = None;
         }
         self.view.graph.clear_selection();
     }

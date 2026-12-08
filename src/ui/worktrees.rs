@@ -1,4 +1,5 @@
 //! Worktrees page.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Space, TextSize};
 use crate::app::{App, repo_name};
 use crate::git::Worktree;
@@ -153,7 +154,7 @@ impl App {
                 selectable_paths.iter().all(|p| self.worktree_selected.contains(p));
             ui.horizontal(|ui| {
                 ui.add_space(Space::XS);
-                if ui.checkbox(&mut all_selected, "Select all").changed() {
+                if ui.checkbox(&mut all_selected, "Select all").pointer().changed() {
                     if all_selected {
                         self.worktree_selected.extend(selectable_paths.iter().cloned());
                     } else {
@@ -266,7 +267,7 @@ impl App {
                     );
                     let mut checked = is_checked;
                     let mut cb = cb_ui
-                        .add_enabled(can_select, egui::Checkbox::without_text(&mut checked));
+                        .add_enabled(can_select, egui::Checkbox::without_text(&mut checked)).pointer();
                     if !can_select {
                         let reason = if t.is_main { "Main worktree" } else { "Current worktree" };
                         cb = cb.on_disabled_hover_text(reason);

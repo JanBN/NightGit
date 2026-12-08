@@ -1,4 +1,5 @@
 //! Command Palette (Ctrl+K): quick keyboard access to navigation, git ops, and settings.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::settings_db::ShortcutAction;
@@ -278,6 +279,7 @@ impl App {
                                 vec2(ui.available_width(), 28.0),
                                 Sense::click(),
                             );
+                            let resp = resp.pointer();
                             if i == palette.cursor {
                                 ui.painter().rect_filled(row_rect, Radius::MD, p.selected);
                             } else if resp.hovered() {

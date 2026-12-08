@@ -323,6 +323,17 @@ pub fn arrow_button(ui: &mut Ui, text: &str, icon: Icon, leading: bool) -> Respo
     with_icon(ui, text.into(), icon, leading, false)
 }
 
+/// Hand cursor over something that reacts to a click. Disabled widgets keep the arrow.
+pub trait Pointer {
+    fn pointer(self) -> Self;
+}
+
+impl Pointer for Response {
+    fn pointer(self) -> Self {
+        self.on_hover_cursor(CursorIcon::PointingHand)
+    }
+}
+
 /// Square frameless button showing an icon.
 pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
@@ -344,7 +355,7 @@ fn paint_icon_button(ui: &Ui, rect: Rect, response: Response, icon: Icon, toolti
     let color = if enabled { p.text } else { p.text_dim.gamma_multiply(0.5) };
     paint_icon(ui.painter(), rect, icon, color);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tooltip));
-    response.on_hover_text(tooltip)
+    response.pointer().on_hover_text(tooltip)
 }
 
 /// Bordered button with icon, label and an optional count.
@@ -522,6 +533,126 @@ pub fn empty_state(ui: &mut Ui, title: &str, text: &str) {
     });
 }
 
+pub const TAB_HEIGHT: f32 = 32.0;
+
+/// Thin scrollbar of the tab rows, visible only while the mouse is over them.
+pub fn tab_scroll_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        bar_width: 5.0,
+        floating_width: 3.0,
+        bar_inner_margin: 0.0,
+        bar_outer_margin: 1.0,
+        ..egui::style::ScrollStyle::floating()
+    }
+}
+
+/// Rounded repository tab strip with `<` `>` buttons and a thin scrollbar. Returns the visible area of the tabs.
+pub fn tab_strip(ui: &mut Ui, id_salt: &str, width: f32, add_tabs: impl FnOnce(&mut Ui)) -> Rect {
+    let p = Palette::of(ui);
+    let ctx = ui.ctx().clone();
+    let bar_radius = egui::CornerRadius::same(Radius::LG as u8);
+    let button_w = 26.0;
+    let scroll_step = 160.0;
+
+    let (bar, _) = ui.allocate_exact_size(vec2(width, TAB_HEIGHT), Sense::hover());
+    ui.painter().rect_filled(bar, bar_radius, p.panel_bg);
+
+    // Last frame's scroll state tells which of the buttons have somewhere to go.
+    let key = ui.make_persistent_id(id_salt);
+    let content_key = key.with("content_w");
+    let offset_x = ctx
+        .data_mut(|d| d.get_temp::<egui::Id>(key))
+        .and_then(|id| egui::scroll_area::State::load(&ctx, id))
+        .map_or(0.0, |state| state.clamped_offset().x);
+    let content_w: f32 = ctx.data_mut(|d| d.get_temp(content_key).unwrap_or(0.0));
+    let viewport_w = (width - button_w * 2.0 - 2.0).max(40.0);
+
+    let left = Rect::from_min_size(bar.min, vec2(button_w, TAB_HEIGHT));
+    let right = Rect::from_min_size(
+        pos2(bar.right() - button_w, bar.top()),
+        vec2(button_w, TAB_HEIGHT),
+    );
+    let mut delta = 0.0;
+    for (rect, direction, enabled) in [
+        (left, -1.0, offset_x > 0.5),
+        (right, 1.0, offset_x < (content_w - viewport_w).max(0.0) - 0.5),
+    ] {
+        let response = ui
+            .interact(rect, key.with(("scroll", direction > 0.0)), Sense::click())
+            .on_hover_cursor(if enabled { CursorIcon::PointingHand } else { CursorIcon::Default })
+            .on_hover_text(if direction < 0.0 { "Scroll tabs left" } else { "Scroll tabs right" });
+        let hovered = enabled && response.hovered();
+        if hovered {
+            let corners = if direction < 0.0 {
+                egui::CornerRadius { nw: 8, sw: 8, ne: 0, se: 0 }
+            } else {
+                egui::CornerRadius { nw: 0, sw: 0, ne: 8, se: 8 }
+            };
+            ui.painter().rect_filled(rect, corners, p.hover);
+        }
+        let color = if !enabled {
+            p.text_dim.gamma_multiply(0.35)
+        } else if hovered {
+            p.text
+        } else {
+            p.text_dim
+        };
+        paint_chevron(ui.painter(), rect.center(), direction, color);
+        let edge = if direction < 0.0 { rect.right() } else { rect.left() };
+        ui.painter().vline(edge, bar.y_range(), Stroke::new(1.0, p.border));
+        if enabled && response.clicked() {
+            delta = -direction * scroll_step;
+        }
+    }
+
+    let middle = Rect::from_min_size(
+        pos2(left.right() + 1.0, bar.top()),
+        vec2(viewport_w, TAB_HEIGHT),
+    );
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(middle)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.set_clip_rect(middle.intersect(ui.clip_rect()));
+    child.spacing_mut().scroll = tab_scroll_style();
+    let output = egui::ScrollArea::horizontal()
+        .id_salt(id_salt)
+        .show(&mut child, |ui| {
+            if delta != 0.0 {
+                ui.scroll_with_delta(vec2(delta, 0.0));
+            }
+            // A vertical mouse wheel scrolls the tabs sideways.
+            if ui.rect_contains_pointer(middle) {
+                let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                if dy.abs() > 0.0 {
+                    ui.scroll_with_delta(vec2(dy, 0.0));
+                }
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                add_tabs(ui);
+            });
+        });
+    ctx.data_mut(|d| {
+        d.insert_temp(key, output.id);
+        d.insert_temp(content_key, output.content_size.x);
+    });
+
+    // The border goes on top so the tab fills stay framed.
+    ui.painter().rect_stroke(bar, bar_radius, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    output.inner_rect
+}
+
+/// `<` (`direction = -1.0`) or `>` (`direction = 1.0`) centered at `c`.
+fn paint_chevron(painter: &Painter, c: Pos2, direction: f32, color: Color32) {
+    let dx = 2.5 * direction;
+    let dy = 3.5;
+    let stroke = Stroke::new(1.4, color);
+    painter.line_segment([pos2(c.x - dx, c.y - dy), pos2(c.x + dx, c.y)], stroke);
+    painter.line_segment([pos2(c.x + dx, c.y), pos2(c.x - dx, c.y + dy)], stroke);
+}
+
 /// Navigation tab with an accent underline; `count` > 0 adds a counter.
 pub fn tab(ui: &mut Ui, label: &str, count: usize, selected: bool) -> Response {
     let p = Palette::of(ui);
@@ -584,7 +715,7 @@ pub fn diff_tab(ui: &mut Ui, label: &str, selected: bool, preview: bool) -> (Res
         pos2(card.right() - pad_right - close_w * 0.5, card.center().y),
         vec2(16.0, 16.0),
     );
-    let close_resp = ui.interact(close_rect, response.id.with("close"), Sense::click());
+    let close_resp = ui.interact(close_rect, response.id.with("close"), Sense::click()).pointer();
     let tab_hovered = response.hovered() || close_resp.hovered();
 
     let bg = if selected {

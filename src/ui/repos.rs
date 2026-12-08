@@ -1,4 +1,5 @@
 //! Left sidebar: all repositories with groups, sorting, favorites, and drag-and-drop.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::{App, RepoState, path_key, repo_name};
 use crate::config::{RepoEntry, RepoGroup, RepoSort};
@@ -1387,7 +1388,7 @@ impl App {
 
         let with_work = self.repos.values().filter(|s| has_work(s)).count();
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.only_changes, "Only with changes")
+            ui.checkbox(&mut self.only_changes, "Only with changes").pointer()
                 .on_hover_text("Uncommitted or unpushed work");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
@@ -1469,6 +1470,21 @@ impl App {
             self.repo_anchor = None;
         }
 
+        if ui.input(|i| i.pointer.any_pressed()) {
+            self.repo_list_active = ui.rect_contains_pointer(ui.max_rect());
+        }
+        if self.repo_list_active
+            && !self.typing
+            && self.dialog.is_none()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && !self.repo_selected.is_empty()
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete))
+        {
+            action = Some(SidebarAction::RemoveRepos(
+                self.selected_repos_in_order(&rows),
+            ));
+        }
+
         let groups_menu = self.hierarchical_groups();
         let pointer_pos = ui.input(|i| i.pointer.interact_pos());
         let mut drop_target: Option<(DropTarget, Rect)> = None;
@@ -1485,6 +1501,7 @@ impl App {
                                 vec2(ui.available_width(), GROUP_ROW),
                                 Sense::click(),
                             );
+                            let response = response.pointer();
                             paint_favorites_header(ui, rect, *count, *collapsed, response.hovered());
                             if response.clicked() {
                                 action = Some(SidebarAction::ToggleFavoritesCollapse);
@@ -1509,6 +1526,7 @@ impl App {
                                 vec2(ui.available_width(), GROUP_ROW),
                                 Sense::click_and_drag(),
                             );
+                            let response = response.pointer();
                             paint_group_row(
                                 ui,
                                 rect,
@@ -1657,6 +1675,7 @@ impl App {
                                 vec2(ui.available_width(), ROW),
                                 sense,
                             );
+                            let response = response.pointer();
                             let selected = self.config.selected.as_ref() == Some(path);
                             let multi_selected = !*child
                                 && self.repo_selected.contains(path)

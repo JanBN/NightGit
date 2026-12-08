@@ -1,4 +1,5 @@
 //! Stash page: the list on the left, the files of the selected stash on the right.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::git::{self, Stash};
@@ -140,6 +141,7 @@ impl App {
                             for s in &list[range] {
                                 let is_selected = selected.as_ref() == Some(&s.hash);
                                 let (rect, response) = widgets::list_row(ui, ROW, is_selected);
+                                let response = response.pointer();
                                 widgets::text_line(
                                     ui.painter(),
                                     pos2(rect.left() + 10.0, rect.top() + 15.0),
@@ -235,6 +237,7 @@ impl App {
                                 vec2(ui.available_width(), FILE_ROW),
                                 Sense::click(),
                             );
+                            let response = response.pointer();
                             if opened.as_ref() == Some(&file.path) {
                                 ui.painter().rect_filled(rect, Radius::MD, p.selected);
                             } else if response.hovered() {
@@ -334,6 +337,7 @@ impl App {
         // Section header matching Source Control's Staged/Changes headers.
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), SCM_HEADER), Sense::click());
+        let response = if !list.is_empty() { response.pointer() } else { response };
         let hovered = ui.rect_contains_pointer(rect);
         let y = rect.center().y;
         let indent = rect.left() + 4.0;
@@ -388,6 +392,7 @@ impl App {
                 for s in &list[range] {
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(ui.available_width(), SCM_ROW), Sense::click());
+                    let response = response.pointer();
                     let is_selected =
                         self.page == Page::Stashes && selected.as_ref() == Some(&s.hash);
                     if is_selected {

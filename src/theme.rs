@@ -147,6 +147,8 @@ pub fn setup(ctx: &egui::Context) {
             s.interaction.selectable_labels = false;
 
             let v = &mut s.visuals;
+            // egui applies this to buttons only; other clickables use `widgets::Pointer`.
+            v.interact_cursor = Some(egui::CursorIcon::PointingHand);
             v.panel_fill = p.panel_bg;
             v.window_fill = p.raised;
             v.window_stroke = Stroke::new(1.0, p.border);

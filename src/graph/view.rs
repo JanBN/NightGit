@@ -522,6 +522,10 @@ impl GraphView {
             );
         }
 
+        if response.hovered() && hovered_row.is_some() {
+            ui.set_cursor_icon(CursorIcon::PointingHand);
+        }
+
         let mut action = None;
         if response.clicked() || response.secondary_clicked() {
             response.request_focus();

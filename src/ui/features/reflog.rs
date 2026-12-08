@@ -1,4 +1,5 @@
 //! Where HEAD or a branch has been, and ways to get back there.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use super::common::{self, Confirm, Events, Task};
 use super::{Feature, FeatureEvent};
@@ -244,6 +245,7 @@ impl ReflogView {
                     let entry = &data.entries[i];
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                    let response = response.pointer();
                     if self.selected == Some(i) {
                         ui.painter().rect_filled(rect, Radius::MD, p.selected);
                     } else if response.hovered() {

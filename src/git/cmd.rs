@@ -319,7 +319,12 @@ impl Git<'_> {
             }
         };
         let out = Output { code: status.code().unwrap_or(-1), stdout, stderr };
-        let err = (out.code != 0).then(|| out.error());
+        // `git config --get` answers "not set" with a silent exit 1: not a failure.
+        let unset_key = out.code == 1
+            && out.stderr.is_empty()
+            && self.args.first().is_some_and(|a| a == "config")
+            && self.args.iter().any(|a| a == "--get");
+        let err = (out.code != 0 && !unset_key).then(|| out.error());
         record(out.code, out.message(), err);
         Ok(out)
     }

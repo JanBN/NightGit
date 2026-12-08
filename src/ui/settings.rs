@@ -1,5 +1,6 @@
 //! Settings modal: Theme (System/Dark/Light), Diff layout (Inline/Side-by-Side),
 //! and customizable keyboard shortcuts persisted in SQLite (`settings.db`).
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Space, TextSize};
 use crate::app::App;
 use crate::azure;
@@ -199,7 +200,7 @@ impl App {
                 ui.add_space(Space::XS);
                 let mut open_new_tab = self.settings.open_diffs_in_new_tab;
                 if ui
-                    .checkbox(&mut open_new_tab, "Open diffs in new tab")
+                    .checkbox(&mut open_new_tab, "Open diffs in new tab").pointer()
                     .on_hover_text(
                         "When off, clicking a file opens it in a single preview tab (italic). \
                          Ctrl+Click or Middle-click always opens a permanent tab.",

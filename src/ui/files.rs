@@ -3,6 +3,7 @@
 //! Lets users browse the repository folder/file tree, fuzzy-search files with
 //! `Ctrl+P`, and inspect a file's Git Blame alongside its File History at the bottom.
 
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::model::ChangeKind;
@@ -679,6 +680,7 @@ impl App {
                                 vec2(ui.available_width(), 28.0),
                                 Sense::click(),
                             );
+                            let resp = resp.pointer();
                             if selected {
                                 resp.scroll_to_me(Some(egui::Align::Center));
                                 ui.painter().rect_filled(
@@ -1184,6 +1186,7 @@ fn render_dir_node(
             s.strip_prefix(&dir_path).is_some_and(|rest| rest.starts_with('/'))
         });
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+        let resp = resp.pointer();
         if resp.hovered() {
             ui.painter().rect_filled(rect, Radius::SM, p.hover);
         }
@@ -1253,6 +1256,7 @@ fn render_file_row(
     p: &Palette,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+    let resp = resp.pointer();
     if scroll_to {
         resp.scroll_to_me(Some(egui::Align::Center));
     }

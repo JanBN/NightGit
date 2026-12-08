@@ -1,4 +1,5 @@
 //! "Fetch all" / "Pull all" across the sidebar, with a per-repository summary.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::{App, repo_name};
 use crate::git::{BulkOp, BulkResult, PullOutcome};
@@ -187,6 +188,7 @@ impl App {
                                 vec2(ui.available_width(), ROW),
                                 Sense::click(),
                             );
+                            let response = response.pointer();
                             if response.hovered() {
                                 ui.painter().rect_filled(rect, Radius::MD, p.hover);
                             }

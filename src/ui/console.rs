@@ -1,4 +1,5 @@
 //! Git Activity / Command Console: live log of executed git commands, durations, and raw output.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::git::{self, GitCommandEntry};
@@ -29,7 +30,7 @@ impl ConsoleState {
 
     pub fn error_count(&mut self) -> usize {
         self.refresh_cache();
-        self.cached_entries.iter().filter(|e| e.exit_code != 0).count()
+        self.cached_entries.iter().filter(|e| e.error.is_some()).count()
     }
 }
 
@@ -53,9 +54,9 @@ impl App {
                     .hint_text("Filter commands…")
                     .desired_width(180.0),
             );
-            ui.checkbox(&mut self.console.writes_only, "Writes only")
+            ui.checkbox(&mut self.console.writes_only, "Writes only").pointer()
                 .on_hover_text("Hide read-only polling commands (status, log, diff)");
-            ui.checkbox(&mut self.console.only_errors, "Errors only");
+            ui.checkbox(&mut self.console.only_errors, "Errors only").pointer();
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 close = widgets::icon_button(ui, Icon::Close, "Hide Console").clicked();
@@ -88,7 +89,7 @@ impl App {
             .cached_entries
             .iter()
             .rev()
-            .filter(|e| !self.console.only_errors || e.exit_code != 0)
+            .filter(|e| !self.console.only_errors || e.error.is_some())
             .filter(|e| !self.console.writes_only || !e.read_only)
             .filter(|e| {
                 query.is_empty()
@@ -131,6 +132,7 @@ impl App {
                                     vec2(ui.available_width(), 22.0),
                                     Sense::click(),
                                 );
+                                let resp = resp.pointer();
                                 if is_sel {
                                     ui.painter().rect_filled(rect, Radius::SM, p.selected);
                                 } else if resp.hovered() {
@@ -140,7 +142,7 @@ impl App {
                                     self.console.selected_id = Some(entry.id);
                                 }
 
-                                let ok = entry.exit_code == 0;
+                                let ok = entry.error.is_none();
                                 let badge_col = if ok { p.added } else { p.deleted };
                                 let mut x = rect.min.x + 6.0;
                                 let cy = rect.center().y;
@@ -221,7 +223,7 @@ impl App {
                         } else {
                             format!("exit {} · {} ms", entry.exit_code, entry.duration_ms)
                         };
-                        let col = if entry.exit_code == 0 { p.added } else { p.deleted };
+                        let col = if entry.error.is_none() { p.added } else { p.deleted };
                         ui.label(RichText::new(status_text).font(semibold(TextSize::SM)).color(col));
                         ui.label(
                             RichText::new(if entry.read_only { "read-only" } else { "write" })

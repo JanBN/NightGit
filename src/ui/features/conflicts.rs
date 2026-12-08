@@ -1,5 +1,6 @@
 //! Three way merge editor: ours and theirs side by side, the editable result
 //! below, whole file choices for everything that cannot be merged by line.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use super::common::{self, Confirm, Events, Task};
 use super::highlight::{self, Spans};
@@ -797,6 +798,7 @@ impl ConflictEditor {
                 for i in range {
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                    let response = response.pointer();
                     let file = files.get(i);
                     let path = file.map_or_else(
                         || self.resolved[i - files.len()].as_str(),

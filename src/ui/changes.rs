@@ -1,5 +1,6 @@
 //! The change lists of Source Control: Merge / Staged / Changes sections, tree or flat,
 //! with multi selection. Rows are flattened once per change and then virtualized.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::model::{ChangeKind, FileChange, RepoStatus};
@@ -376,6 +377,7 @@ impl App {
                     let section = row.section;
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
+                    let response = response.pointer();
                     let hovered = ui.rect_contains_pointer(rect);
                     if let Some((src_sec, _)) = &active_drag {
                         let valid_drop = (*src_sec == Section::Changes && section == Section::Staged)
@@ -619,7 +621,7 @@ impl App {
                                     action = Some(Action::OpenFile(change.path.clone()));
                                 }
                             }
-                            if response.middle_clicked() {
+                            if response.middle_clicked() || response.double_clicked() {
                                 action = Some(Action::OpenInNewTab(change.clone(), staged));
                             } else if response.clicked() {
                                 clicked = Some((index, ui.input(|i| i.modifiers)));

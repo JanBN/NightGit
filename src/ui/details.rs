@@ -1,4 +1,5 @@
 //! Bottom panel with the selected commit: message, metadata and changed files.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::azure::{self, FileVersion};
@@ -153,6 +154,7 @@ impl App {
                                                     vec2(ui.available_width(), 24.0),
                                                     Sense::click(),
                                                 );
+                                                let response = response.pointer();
                                                 if response.hovered() {
                                                     ui.painter().rect_filled(rect, Radius::MD, p.hover);
                                                 }
@@ -208,6 +210,7 @@ impl App {
                                                     vec2(ui.available_width(), 24.0),
                                                     Sense::click(),
                                                 );
+                                                let response = response.pointer();
                                                 if open.as_ref() == Some(&file.path) {
                                                     ui.painter().rect_filled(rect, Radius::MD, p.selected);
                                                 } else if response.hovered() {
@@ -223,11 +226,11 @@ impl App {
                                                     None => file.path.clone(),
                                                 };
                                                 let tip = format!(
-                                                    "{tip}\nCtrl+Click or Middle-click to open in new tab"
+                                                    "{tip}\nDouble-click, Ctrl+Click or Middle-click to open in new tab"
                                                 );
                                                 let response = response.on_hover_text(tip);
                                                 let cmd = ui.input(|i| i.modifiers.command);
-                                                if response.middle_clicked() {
+                                                if response.middle_clicked() || response.double_clicked() {
                                                     open_file = Some((files.clone(), idx, true));
                                                 } else if response.clicked() {
                                                     open_file = Some((files.clone(), idx, cmd));

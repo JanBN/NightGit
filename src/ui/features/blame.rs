@@ -1,4 +1,5 @@
 //! Who last changed each line, with a way back through older versions.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::TextSize;
 use super::common::{self, Events, Task};
 use super::highlight::{self, Spans};
@@ -341,6 +342,7 @@ impl BlameView {
                     let line = &data.lines[i];
                     let (rect, response) =
                         ui.allocate_exact_size(vec2(width, code::ROW), Sense::click());
+                    let response = response.pointer();
                     let first = data.starts[i];
                     let new = uncommitted(&line.hash);
                     if self.show_blame {

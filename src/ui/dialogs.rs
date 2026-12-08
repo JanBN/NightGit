@@ -1,4 +1,5 @@
 //! Modal confirmations and input dialogs.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Space, TextSize};
 use crate::app::App;
 use crate::azure::{
@@ -594,7 +595,7 @@ impl App {
                 }
                 Dialog::DeleteBranch { name, force, .. } => {
                     ui.add(egui::Label::new(format!("Delete the local branch {name}?")).wrap());
-                    ui.checkbox(force, "Force delete, even if it is not fully merged");
+                    ui.checkbox(force, "Force delete, even if it is not fully merged").pointer();
                     if *force {
                         note(ui, "Commits that exist only on this branch may be lost.", p.deleted);
                     }
@@ -602,7 +603,7 @@ impl App {
                 Dialog::NewBranch { start, name, switch, .. } => {
                     ui.colored_label(p.text_dim, format!("Starting at {}", short(start)));
                     can_confirm = name_input(ui, name, "Branch name");
-                    ui.checkbox(switch, "Switch to the new branch");
+                    ui.checkbox(switch, "Switch to the new branch").pointer();
                     enter_confirms = true;
                 }
                 Dialog::RenameBranch { old, name, .. } => {
@@ -625,12 +626,12 @@ impl App {
                         format!("Switch to {} while you have uncommitted changes.", short(target));
                     note(ui, text, p.text);
                     ui.add_space(Space::XS);
-                    ui.radio_value(carry, true, "Bring my changes along (stash, switch, re-apply)");
+                    ui.radio_value(carry, true, "Bring my changes along (stash, switch, re-apply)").pointer();
                     ui.radio_value(
                         carry,
                         false,
                         "Plain checkout (git refuses if a changed file differs)",
-                    );
+                    ).pointer();
                 }
                 Dialog::Merge { rev, options, message, preview, .. } => {
                     note(ui, format!("Merge {} into {current}", short(rev)), p.text);
@@ -643,12 +644,12 @@ impl App {
                         (MergeMode::FastForwardOnly, "Fast-forward only"),
                         (MergeMode::Squash, "Squash into staged changes"),
                     ] {
-                        ui.radio_value(&mut options.mode, mode, label);
+                        ui.radio_value(&mut options.mode, mode, label).pointer();
                     }
                     let commits =
                         !matches!(options.mode, MergeMode::Squash | MergeMode::FastForwardOnly);
                     ui.add_enabled_ui(commits, |ui| {
-                        ui.checkbox(&mut options.no_commit, "Stop before committing");
+                        ui.checkbox(&mut options.no_commit, "Stop before committing").pointer();
                         ui.add(
                             egui::TextEdit::singleline(message)
                                 .hint_text("Merge commit message (optional)")
@@ -670,7 +671,7 @@ impl App {
                     egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                         for item in items.iter_mut() {
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut item.checked, &item.name);
+                                ui.checkbox(&mut item.checked, &item.name).pointer();
                                 if item.merged {
                                     ui.label(RichText::new("merged").small().color(p.added));
                                 }
@@ -716,7 +717,7 @@ impl App {
                             });
                         if local.iter().any(|(_, merged)| !merged) {
                             ui.add_space(Space::XS);
-                            ui.checkbox(force, "Force delete unmerged branches (-D)");
+                            ui.checkbox(force, "Force delete unmerged branches (-D)").pointer();
                             if *force {
                                 note(
                                     ui,
@@ -756,13 +757,13 @@ impl App {
                 }
                 Dialog::StashSave { message, untracked, keep_index, files, .. } => {
                     text_input(ui, message, "Message (optional)");
-                    ui.checkbox(untracked, "Include untracked files");
-                    ui.checkbox(keep_index, "Keep staged changes in place");
+                    ui.checkbox(untracked, "Include untracked files").pointer();
+                    ui.checkbox(keep_index, "Keep staged changes in place").pointer();
                     ui.add_space(Space::XS);
                     let chosen = files.iter().filter(|f| f.1).count();
                     let mut all = chosen == files.len();
                     let label = format!("{chosen} of {} file(s)", files.len());
-                    if ui.checkbox(&mut all, label).changed() {
+                    if ui.checkbox(&mut all, label).pointer().changed() {
                         files.iter_mut().for_each(|f| f.1 = all);
                     }
                     let row = ui.spacing().interact_size.y;
@@ -776,7 +777,7 @@ impl App {
                                 ui.add_enabled(
                                     *untracked || change.kind != ChangeKind::Untracked,
                                     egui::Checkbox::new(on, label),
-                                );
+                                ).pointer();
                             }
                         },
                     );
@@ -839,7 +840,7 @@ impl App {
                         let text =
                             format!("It has {dirty} uncommitted change(s) that would be lost.");
                         note(ui, text, p.deleted);
-                        ui.checkbox(force, "Remove anyway and lose these changes");
+                        ui.checkbox(force, "Remove anyway and lose these changes").pointer();
                         can_confirm = *force;
                     }
                 }
@@ -874,7 +875,7 @@ impl App {
                         can_confirm = false;
                     } else if targets.iter().any(|t| t.dirty > 0) {
                         ui.add_space(Space::XS);
-                        ui.checkbox(force, "Remove anyway and lose uncommitted changes");
+                        ui.checkbox(force, "Remove anyway and lose uncommitted changes").pointer();
                         can_confirm = *force;
                     }
                 }
@@ -964,7 +965,9 @@ impl App {
                                     }
                                 }
                             }
-                        });
+                        })
+                        .header_response
+                        .pointer();
                     egui::CollapsingHeader::new("Pick from GitHub…")
                         .default_open(false)
                         .show(ui, |ui| {
@@ -1027,7 +1030,9 @@ impl App {
                                     }
                                 }
                             }
-                        });
+                        })
+                        .header_response
+                        .pointer();
                     ui.add_space(Space::XS);
                     field(ui, "Repository URL or path");
                     if text_input(ui, url, "https://… or git@…").changed() && !*name_edited {
@@ -1038,7 +1043,7 @@ impl App {
                     field(ui, "Folder name");
                     *name_edited |= text_input(ui, name, "Name of the new folder").changed();
                     ui.add_space(Space::SM);
-                    ui.checkbox(recurse_submodules, "Include submodules (--recurse-submodules)");
+                    ui.checkbox(recurse_submodules, "Include submodules (--recurse-submodules)").pointer();
                     can_confirm = !url.trim().is_empty()
                         && !name.trim().is_empty()
                         && Path::new(parent.trim()).is_absolute();
@@ -1071,7 +1076,7 @@ impl App {
                     text_input(ui, work_items, "e.g. 12345, 12346");
                     ui.add_space(Space::XS);
                     ui.horizontal(|ui| {
-                        ui.checkbox(is_draft, "Create as Draft");
+                        ui.checkbox(is_draft, "Create as Draft").pointer();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if crate::ui::widgets::external_small(ui, "Open in Browser instead").clicked() {
                                 open_az_browser = Some(az.create_pr_url(source, Some(target)));
@@ -1107,7 +1112,7 @@ impl App {
                     );
                     ui.add_space(Space::XS);
                     ui.horizontal(|ui| {
-                        ui.checkbox(is_draft, "Create as Draft");
+                        ui.checkbox(is_draft, "Create as Draft").pointer();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if crate::ui::widgets::external_small(ui, "Open on GitHub instead").clicked() {
                                 open_gh_browser = Some(gh.create_pr_url(source, Some(target)));
@@ -1164,7 +1169,7 @@ impl App {
                     let branch_changed = branch.trim() != old_branch.trim();
                     if url_changed {
                         ui.add_space(Space::SM);
-                        ui.checkbox(sync, "Sync URL into local .git/config (git submodule sync)");
+                        ui.checkbox(sync, "Sync URL into local .git/config (git submodule sync)").pointer();
                     }
                     can_confirm = !url.trim().is_empty() && (url_changed || branch_changed);
                     enter_confirms = true;
@@ -1219,13 +1224,13 @@ impl App {
                         del_action,
                         DeleteGroupAction::Ungroup,
                         "Move repositories out of group",
-                    );
+                    ).pointer();
                     ui.add_enabled_ui(!other_groups.is_empty(), |ui| {
                         ui.radio_value(
                             del_action,
                             DeleteGroupAction::MoveToGroup,
                             "Move repositories to another group",
-                        );
+                        ).pointer();
                     });
                     if *del_action == DeleteGroupAction::MoveToGroup && !other_groups.is_empty() {
                         ui.indent("delete-group-target-indent", |ui| {
@@ -1248,14 +1253,16 @@ impl App {
                                             label,
                                         );
                                     }
-                                });
+                                })
+                                .response
+                                .pointer();
                         });
                     }
                     ui.radio_value(
                         del_action,
                         DeleteGroupAction::RemoveRepos,
                         "Also remove repositories from list",
-                    );
+                    ).pointer();
                     if *del_action == DeleteGroupAction::RemoveRepos {
                         ui.add_space(Space::XS);
                         note(

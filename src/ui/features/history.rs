@@ -1,4 +1,5 @@
 //! History of one file: the commits that touched it and the diff of each.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, TextSize};
 use super::common::{self, Events, Task};
 use super::{BlameView, DiffTool, Feature, FeatureEvent};
@@ -138,6 +139,7 @@ impl HistoryView {
             for i in range {
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                let response = response.pointer();
                 let Some(r) = list.get(i) else {
                     ui.painter().text(
                         rect.center(),

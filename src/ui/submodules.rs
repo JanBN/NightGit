@@ -1,4 +1,5 @@
 //! Submodules page.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::git::{Submodule, SubmoduleState};
@@ -265,6 +266,7 @@ impl App {
                     let initialized = s.state != SubmoduleState::Uninitialized && abs.is_dir();
                     let (rect, resp) =
                         ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::click());
+                    let resp = if initialized { resp.pointer() } else { resp };
                     let bg = if resp.hovered() { p.hover } else { p.bg };
                     ui.painter().rect_filled(rect, Radius::MD, bg);
                     ui.painter().hline(

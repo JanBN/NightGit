@@ -1,4 +1,5 @@
 //! Compare two refs: commits on either side, changed files, and inline/full-screen diff.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::git::{self, Comparison};
@@ -209,6 +210,7 @@ enum CommitAction {
 fn commit_row(ui: &mut egui::Ui, c: &Commit, selected: bool) -> Option<CommitAction> {
     let p = Palette::of(ui);
     let (rect, response) = widgets::list_row(ui, COMMIT_ROW, selected);
+    let response = response.pointer();
     let width = rect.width() - 20.0;
     widgets::text_line(
         ui.painter(),
@@ -355,7 +357,7 @@ impl App {
             ui.label(RichText::new("Compare").color(p.text_dim));
             changed |= ref_picker(ui, "compare-right", &mut c.right, &mut c.right_query, &refs);
             changed |= ui
-                .checkbox(&mut c.merge_base, "Since common ancestor")
+                .checkbox(&mut c.merge_base, "Since common ancestor").pointer()
                 .on_hover_text("Only what the compared side changed, like a pull request")
                 .changed();
         });
@@ -524,6 +526,7 @@ impl App {
                                         vec2(ui.available_width(), FILE_ROW),
                                         Sense::click(),
                                     );
+                                    let response = response.pointer();
                                     if active_file.as_ref() == Some(&file.path) {
                                         ui.painter().rect_filled(rect, Radius::MD, p.selected);
                                     } else if response.hovered() {
@@ -535,10 +538,11 @@ impl App {
                                         file.path
                                     ));
                                     let cmd = ui.input(|i| i.modifiers.command);
-                                    if response.middle_clicked() || (response.clicked() && cmd) {
+                                    if response.middle_clicked()
+                                        || response.double_clicked()
+                                        || (response.clicked() && cmd)
+                                    {
                                         open_fullscreen = Some((files_vec.clone(), idx, true));
-                                    } else if response.double_clicked() {
-                                        open_fullscreen = Some((files_vec.clone(), idx, false));
                                     } else if response.clicked() {
                                         select_file = Some(file.clone());
                                     }

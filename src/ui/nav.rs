@@ -1035,19 +1035,20 @@ impl App {
             ui.cursor().min,
             egui::vec2(ui.available_width(), 30.0),
         );
-        egui::ScrollArea::horizontal()
-            .id_salt("page-diff-tabs-scroll")
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
-                // Convert vertical mouse wheel to horizontal scrolling when hovering the tab strip.
-                if ui.rect_contains_pointer(strip_rect) {
-                    let dy = ui.input(|i| i.smooth_scroll_delta.y);
-                    if dy.abs() > 0.0 {
-                        ui.scroll_with_delta(egui::vec2(dy, 0.0));
+        ui.scope(|ui| {
+            ui.spacing_mut().scroll = widgets::tab_scroll_style();
+            egui::ScrollArea::horizontal()
+                .id_salt("page-diff-tabs-scroll")
+                .show(ui, |ui| {
+                    // Convert vertical mouse wheel to horizontal scrolling when hovering the tab strip.
+                    if ui.rect_contains_pointer(strip_rect) {
+                        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                        if dy.abs() > 0.0 {
+                            ui.scroll_with_delta(egui::vec2(dy, 0.0));
+                        }
                     }
-                }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
                     for (page, label, count) in [
                         (Page::Graph, "History", 0),
                         (Page::Branches, "Branches", 0),
@@ -1150,8 +1151,9 @@ impl App {
                             });
                         }
                     }
+                    });
                 });
-            });
+        });
         let y = ui.min_rect().bottom();
         ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, p.border));
         if let Some(idx) = pin_diff

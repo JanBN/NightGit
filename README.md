@@ -1,0 +1,108 @@
+# RustGit
+
+**A totally vibe coded, blazingly fast™ git client written in Rust.** 🦀⚡
+
+A native desktop GUI for Windows, built with [egui](https://github.com/emilk/egui). No Electron, no web view, just your system `git` and a lot of prompting.
+
+![RustGit in light and dark theme](docs/screenshot.png)
+
+## Features
+
+**History**
+- Commit graph with branches, tags and remotes, virtualized so only visible rows get painted
+- Search commits, filter by branch or author
+- Cherry-pick, revert, reset (soft / mixed / hard), tag and branch from any commit
+- File history, blame and reflog
+
+**Changes and commits**
+- Stage, unstage and discard whole files, hunks or single lines
+- Side-by-side or inline diffs with syntax highlighting, in preview or permanent tabs
+- Amend, undo last commit, commit templates and type prefixes (`feat:`, `fix:` …)
+
+**Branches, merging and friends**
+- Create, rename, delete, compare and track branches
+- Merge with conflict preview, and a built-in conflict editor
+- Interactive rebase without ever opening a text editor
+- Stashes, worktrees, submodules and remotes
+- Fetch, pull, push and force push with lease
+
+**Many repositories at once**
+- Sidebar with groups, favorites, sorting and drag-and-drop
+- Pinnable, colored repository tabs
+- *Fetch all* / *Pull all* with a per-repository summary
+- Scan a folder to add every repository in it
+
+**GitHub and Azure DevOps**
+- GitHub: pull requests (comment, reply, merge), Actions runs and issues
+- Azure DevOps: pull requests, pipelines and work items
+- Create a branch from an issue or work item in one click
+- GitHub Enterprise and Azure DevOps Server hosts are supported
+
+**Quality of life**
+- Light, dark and system theme, UI zoom and compact density
+- Command palette (`Ctrl+K`), quick file open (`Ctrl+P`), rebindable shortcuts
+- Open a repository in VS Code, Cursor, Antigravity, Claude Code, Terminal or Explorer
+- Git activity console, so you can see what it actually runs
+
+## Requirements
+
+- Windows (the app uses Windows APIs, other platforms are not supported)
+- [Git](https://git-scm.com/download/win) available on `PATH`
+- [Rust](https://rustup.rs) 1.96 or newer, to build it
+
+## Build
+
+```powershell
+git clone https://github.com/JanBN/RustGit.git
+```
+
+```powershell
+cd RustGit
+```
+
+```powershell
+.\build.bat
+```
+
+The result is `dist\RustGit.exe`, a single executable you can put anywhere.
+
+Or use Cargo directly:
+
+```powershell
+cargo run --release
+```
+
+You can pass a repository path to open it right away:
+
+```powershell
+.\dist\RustGit.exe C:\path\to\repo
+```
+
+### Tests
+
+```powershell
+cargo test
+```
+
+The git tests run against throwaway repositories in the temp folder. Set `RUSTGIT_TEST_DIR` to put them somewhere else.
+
+## Signing in to GitHub / Azure DevOps
+
+Local git features need no account. For the integrations, RustGit uses the first credential it finds:
+
+| Service | Sources |
+| --- | --- |
+| GitHub | Token saved in Settings, GitHub CLI (`gh`), Git Credential Manager |
+| Azure DevOps | PAT saved in Settings, Git Credential Manager, Azure CLI (`az`) |
+
+Tokens saved in Settings are stored in Windows Credential Manager.
+
+## Where settings live
+
+Settings are stored in `%APPDATA%\RustGit`. Set `RUSTGIT_CONFIG_DIR` to use a different folder.
+
+Commit author avatars are looked up on Gravatar and GitHub and cached on disk.
+
+## Disclaimer
+
+This project is vibe coded. It runs real git commands on your real repositories, so push your work before you try anything adventurous.

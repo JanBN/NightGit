@@ -94,6 +94,24 @@ fn commit_all(repo: &Path, message: &str) {
 const CZ: &str = "složka s mezerou/příliš žluťoučký kůň.txt";
 
 #[test]
+fn unset_config_key_is_not_a_logged_failure() {
+    let t = Temp::new("unset-config");
+    let r = t.0.as_path();
+    init(r);
+    let failed = |args: &[&str]| {
+        assert_ne!(read(r, args).output().unwrap().code, 0);
+        let log = command_log();
+        let last = log.iter().rev().find(|e| e.repo_path == r).unwrap();
+        last.error.is_some()
+    };
+    assert!(!failed(&["config", "--get", "rustgit.unset"]));
+    assert!(!failed(&["config", "--path", "--get", "rustgit.unset"]));
+    // A malformed key also exits 1, but git says why.
+    assert!(failed(&["config", "--get", "nosection"]));
+    assert!(failed(&["rev-parse", "--verify", "no-such-ref"]));
+}
+
+#[test]
 fn empty_repo() {
     let t = Temp::new("empty");
     let r = t.0.as_path();

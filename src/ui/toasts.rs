@@ -1,4 +1,5 @@
 //! Transient notifications in the bottom right corner.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::theme::Palette;
 use crate::ui::fonts::semibold;
@@ -110,7 +111,7 @@ impl Toasts {
                     ui.painter().rect_filled(bar, 2.0, color);
                     if action_clicked {
                         dismissed = Some(i);
-                    } else if response.interact(Sense::click()).on_hover_text("Click to dismiss").clicked() {
+                    } else if response.interact(Sense::click()).pointer().on_hover_text("Click to dismiss").clicked() {
                         dismissed = Some(i);
                     }
                     ui.add_space(Space::XS);

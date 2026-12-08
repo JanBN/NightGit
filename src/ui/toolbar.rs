@@ -1,4 +1,5 @@
 //! Main toolbar (open-in tools, history filters, find) and the "operation in progress" banner.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Space, TextSize};
 use crate::app::{App, repo_name};
 use crate::launcher::Tool;
@@ -336,10 +337,12 @@ impl App {
                                 .selectable_value(&mut options.author, value, author)
                                 .changed();
                         }
-                    });
+                    })
+                    .response
+                    .pointer();
 
                 reload |= ui
-                    .checkbox(&mut options.include_remotes, "Remote")
+                    .checkbox(&mut options.include_remotes, "Remote").pointer()
                     .on_hover_text("Show remote branches")
                     .changed();
 

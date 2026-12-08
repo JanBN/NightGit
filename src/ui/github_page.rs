@@ -1,5 +1,6 @@
 //! GitHub page: Pull Requests (with inline comments, reply, and merge),
 //! GitHub Actions workflow runs, and Issues (with one-click branch creation).
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::github::api::{
@@ -346,7 +347,8 @@ impl App {
                                         });
                                     })
                                     .response
-                                    .interact(egui::Sense::click());
+                                    .interact(egui::Sense::click())
+                                    .pointer();
                                 if resp.clicked() && selected_num != Some(pr.number) {
                                     select_pr = Some(pr.number);
                                 }
@@ -435,7 +437,9 @@ impl App {
                                                     m.label(),
                                                 );
                                             }
-                                        });
+                                        })
+                                        .response
+                                        .pointer();
                                     let merge_btn = egui::Button::new(
                                         RichText::new("Merge PR").color(Color32::WHITE),
                                     )
@@ -643,7 +647,7 @@ impl App {
             }
             ui.separator();
             if ui
-                .checkbox(&mut self.view.github_issue_assigned_only, "Assigned to me")
+                .checkbox(&mut self.view.github_issue_assigned_only, "Assigned to me").pointer()
                 .changed()
             {
                 reload = true;

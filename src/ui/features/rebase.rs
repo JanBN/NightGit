@@ -1,4 +1,5 @@
 //! Interactive rebase: reorder, reword, squash, fixup and drop commits.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use super::common::{self, Confirm, Events, Task};
 use super::{ConflictEditor, Feature, FeatureEvent};
@@ -509,7 +510,7 @@ impl RebaseEditor {
                     vec2(width, ROW),
                 );
                 let id = ui.scope_id().with(("commit", &item.commit.hash));
-                let response = ui.interact(rect, id, Sense::click_and_drag());
+                let response = ui.interact(rect, id, Sense::click_and_drag()).pointer();
                 if self.selected == i {
                     ui.painter().rect_filled(rect.shrink(1.0), Radius::MD, p.selected);
                 } else if response.hovered() {
@@ -560,7 +561,9 @@ impl RebaseEditor {
                                 kind = Some((i, value));
                             }
                         }
-                    });
+                    })
+                    .response
+                    .pointer();
                 let y = rect.center().y;
                 let melded = matches!(item.kind, Kind::Squash | Kind::Fixup);
                 let indent = if melded { 16.0 } else { 0.0 };
@@ -680,7 +683,7 @@ impl RebaseEditor {
             .show(ui, |ui| {
                 if kind == Kind::Squash {
                     let changed = ui
-                        .checkbox(&mut item.custom, "Write the combined message myself")
+                        .checkbox(&mut item.custom, "Write the combined message myself").pointer()
                         .changed();
                     if changed && item.custom {
                         item.message = default.clone();
@@ -728,7 +731,7 @@ impl RebaseEditor {
             .frame(egui::Frame::new().fill(p.panel_bg).inner_margin(egui::Margin::symmetric(12, 8)))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.autostash, "Auto-stash uncommitted changes");
+                    ui.checkbox(&mut self.autostash, "Auto-stash uncommitted changes").pointer();
                     if dirty > 0 {
                         let color = if self.autostash { p.text_dim } else { p.deleted };
                         ui.label(RichText::new(format!("({dirty} changed)")).color(color));

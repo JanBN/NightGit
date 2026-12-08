@@ -1,5 +1,6 @@
 //! The diff tool: unified or side by side, syntax and word highlighting,
 //! staging / unstaging / discarding of hunks and lines.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use super::common::{self, Confirm, Events, Task};
 use super::diffdoc::{self, Cell, LineId, Row};
@@ -1026,6 +1027,9 @@ impl DiffTool {
                             FontId::proportional(TextSize::SM),
                             p.text_dim,
                         );
+                        if hovered && response.hovered() {
+                            ui.set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
                         if response.clicked()
                             && response.interact_pointer_pos().is_some_and(|q| rect.contains(q))
                         {
@@ -1397,11 +1401,11 @@ impl DiffTool {
             match self.image_mode {
                 ImageDiffMode::Swipe => {
                     ui.label(RichText::new("Split:").color(p.text_dim));
-                    ui.add(egui::Slider::new(&mut self.swipe_pos, 0.0..=1.0).show_value(false));
+                    ui.add(egui::Slider::new(&mut self.swipe_pos, 0.0..=1.0).show_value(false)).pointer();
                 }
                 ImageDiffMode::OnionSkin => {
                     ui.label(RichText::new("Blend:").color(p.text_dim));
-                    ui.add(egui::Slider::new(&mut self.onion_alpha, 0.0..=1.0).show_value(false));
+                    ui.add(egui::Slider::new(&mut self.onion_alpha, 0.0..=1.0).show_value(false)).pointer();
                 }
                 _ => {}
             }
@@ -1481,6 +1485,7 @@ impl DiffTool {
             }
             ImageDiffMode::Swipe => {
                 let (rect, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
+                let resp = resp.on_hover_and_drag_cursor(egui::CursorIcon::ResizeHorizontal);
                 let (Some(old), Some(new)) = (&tex.old, &tex.new) else { return };
                 let sz = new.resolution_vec2().max(old.resolution_vec2());
                 let scale = ((rect.width() - 16.0) / sz.x).min((rect.height() - 16.0) / sz.y).min(1.0);

@@ -1,4 +1,5 @@
 //! Source control sidebar: branch header, sync buttons and the commit box.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::git;
@@ -554,6 +555,7 @@ impl App {
                 }
             });
             let (rect, response) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+            let response = response.pointer();
             ui.painter().rect_filled(rect, Radius::MD, p.accent_fill);
             widgets::paint_icon(ui.painter(), rect, Icon::ChevronDown, p.accent_text);
             response.widget_info(|| {
@@ -574,7 +576,7 @@ impl App {
                     }
                 }
                 ui.separator();
-                if ui.checkbox(&mut amend, "Amend last commit").changed() {
+                if ui.checkbox(&mut amend, "Amend last commit").pointer().changed() {
                     ui.close();
                 }
             });

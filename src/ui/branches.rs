@@ -1,4 +1,5 @@
 //! Branches page and the quick branch switcher.
+use crate::ui::widgets::Pointer as _;
 use crate::theme::{Space, TextSize};
 use crate::app::App;
 use crate::azure;
@@ -388,7 +389,7 @@ impl App {
                 .add_enabled(
                     !selectable_keys.is_empty(),
                     egui::Checkbox::new(&mut all_visible, cb_label),
-                )
+                ).pointer()
                 .changed()
             {
                 if all_visible {
@@ -483,6 +484,7 @@ impl App {
                     let key = (b.name.clone(), b.is_remote);
                     let is_checked = self.branch_selected.contains(&key);
                     let (rect, response) = widgets::list_row(ui, ROW, is_checked);
+                    let response = if !b.is_current { response.pointer() } else { response };
                     let has_azure = self.view.azure_repo.is_some();
                     let has_github = self.view.github_repo.is_some();
                     let remote_names: Vec<&str> = remotes.iter().map(|r| r.name.as_str()).collect();
@@ -541,7 +543,7 @@ impl App {
                     let mut checked = is_checked;
                     let can_select = selectable(b);
                     let mut cb = cb_ui
-                        .add_enabled(can_select, egui::Checkbox::without_text(&mut checked));
+                        .add_enabled(can_select, egui::Checkbox::without_text(&mut checked)).pointer();
                     if !can_select {
                         let reason = if b.is_current {
                             "Current branch"
@@ -888,6 +890,7 @@ impl App {
             scroll.show_rows(ui, SWITCH_ROW, total, |ui, range| {
                 for i in range {
                     let (rect, response) = widgets::list_row(ui, SWITCH_ROW, i == switcher.cursor);
+                    let response = response.pointer();
                     let pos = pos2(rect.left() + 10.0, rect.center().y);
                     let small = FontId::proportional(TextSize::SM);
                     match rows.get(i) {
