@@ -170,7 +170,7 @@ fn spawn(program: &Path, args: &[OsString]) -> std::io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        // Inherited when RustGit itself is started from an editor or an agent.
+        // Inherited when NightGit itself is started from an editor or an agent.
         .env_remove("ELECTRON_RUN_AS_NODE")
         .env_remove("CLAUDECODE")
         .creation_flags(CREATE_NO_WINDOW);

@@ -212,7 +212,7 @@ impl Repo {
     fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let name = format!(
-            "rustgit-features-{}-{}",
+            "nightgit-features-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::SeqCst)
         );

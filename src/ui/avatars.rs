@@ -43,7 +43,7 @@ impl Default for AvatarCache {
         let cache_dir = config_dir().map(|d| d.join("avatars"));
 
         thread::Builder::new()
-            .name("rustgit-avatars".into())
+            .name("nightgit-avatars".into())
             .spawn(move || {
                 while let Ok(req) = req_rx.recv() {
                     let img = load_or_fetch(&req.urls, req.cache_path.as_deref());

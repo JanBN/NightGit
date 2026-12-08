@@ -1,4 +1,4 @@
-//! SQLite-backed user settings (%APPDATA%\RustGit\settings.db):
+//! SQLite-backed user settings (%APPDATA%\NightGit\settings.db):
 //! theme mode (system/dark/light), diff layout (side-by-side/inline), and custom keyboard shortcuts.
 use crate::app::path_key;
 use crate::config::config_dir;
@@ -842,7 +842,7 @@ mod tests {
 
     #[test]
     fn sqlite_round_trip_and_changed_only_shortcuts() {
-        let base = std::env::var_os("RUSTGIT_TEST_DIR")
+        let base = std::env::var_os("NIGHTGIT_TEST_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         let dir = base.join(format!("rg-settings-db-{}", std::process::id()));

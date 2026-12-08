@@ -46,7 +46,7 @@ fn menu(ui: &mut egui::Ui, s: &Submodule, abs: &PathBuf, out: &mut Option<Action
         }
     };
     let initialized = s.state != SubmoduleState::Uninitialized && abs.is_dir();
-    item(ui, "Open in RustGit", initialized, Action::OpenHere(abs.clone()));
+    item(ui, "Open in NightGit", initialized, Action::OpenHere(abs.clone()));
     ui.separator();
     if !initialized {
         item(ui, "Init", true, Action::Init(s.path.clone()));
@@ -297,7 +297,7 @@ impl App {
                     if btn("Update", "Update submodule (--init --recursive)", idle_net) {
                         action = Some(Action::Update { path: s.path.clone(), remote: false, force: false });
                     }
-                    if initialized && btn("Open", "Open submodule as repository in RustGit", true) {
+                    if initialized && btn("Open", "Open submodule as repository in NightGit", true) {
                         action = Some(Action::OpenHere(abs.clone()));
                     }
                     if let Some(&tool) = tools.first()

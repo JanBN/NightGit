@@ -24,8 +24,9 @@ fn load_app_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result {
+    config::migrate_old_config();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("RustGit")
+        .with_title("NightGit")
         .with_inner_size([1500.0, 920.0])
         .with_min_inner_size([900.0, 560.0]);
     if let Some(icon) = load_app_icon() {
@@ -36,7 +37,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "RustGit",
+        "NightGit",
         options,
         Box::new(|cc| Ok(Box::new(app::App::new(cc)))),
     )

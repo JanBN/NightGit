@@ -238,7 +238,7 @@ fn load_welcome_icon(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     let img = image::load_from_memory(bytes).ok()?.into_rgba8();
     let (w, h) = img.dimensions();
     let color_img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img);
-    Some(ctx.load_texture("rustgit-app-icon", color_img, egui::TextureOptions::LINEAR))
+    Some(ctx.load_texture("nightgit-app-icon", color_img, egui::TextureOptions::LINEAR))
 }
 
 impl App {
@@ -394,7 +394,7 @@ impl App {
         self.ensure_tab(&path);
         self.scroll_to_active_tab = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-            "{} — RustGit",
+            "{} — NightGit",
             repo_name(&path)
         )));
         if self.config.selected.as_ref() != Some(&path) {
@@ -488,7 +488,7 @@ impl App {
             if let Some(next) = self.config.repos.first().map(|r| r.path.clone()) {
                 self.select(ctx, next);
             } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Title("RustGit".into()));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title("NightGit".into()));
             }
         }
     }
@@ -1853,7 +1853,7 @@ impl App {
                 ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(72.0, 72.0)));
                 ui.add_space(Space::MD);
             }
-            ui.label(egui::RichText::new("Welcome to RustGit").font(fonts::semibold(TextSize::XL)));
+            ui.label(egui::RichText::new("Welcome to NightGit").font(fonts::semibold(TextSize::XL)));
             ui.add_space(Space::XS);
             ui.label(
                 egui::RichText::new("See uncommitted and unpushed work across all repositories.")

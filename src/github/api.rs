@@ -179,7 +179,7 @@ fn agent() -> ureq::Agent {
 
 fn apply_headers<B>(req: ureq::RequestBuilder<B>, auth: &GitHubAuth) -> ureq::RequestBuilder<B> {
     let req = req
-        .header("User-Agent", "RustGit")
+        .header("User-Agent", "NightGit")
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28");
     if let Some(h) = auth.header_value() {

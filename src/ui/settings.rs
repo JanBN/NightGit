@@ -488,7 +488,7 @@ impl App {
                 ui.add_space(Space::MD);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new("Saved to SQLite (settings.db)")
+                        RichText::new(concat!("NightGit v", env!("CARGO_PKG_VERSION"), " · Saved to SQLite (settings.db)"))
                             .font(FontId::proportional(TextSize::XS))
                             .color(p.text_dim),
                     );

@@ -144,7 +144,7 @@ pub enum CheckoutOutcome {
 /// files too), switch, and re-apply. If switching fails nothing changes.
 pub fn checkout_with_stash(repo: &Path, target: &str) -> GitResult<CheckoutOutcome> {
     check_name(target)?;
-    let message = format!("RustGit: changes carried to {target}");
+    let message = format!("NightGit: changes carried to {target}");
     let options = StashOptions { message, include_untracked: true, ..Default::default() };
     // `None` when there is nothing to save: then no older stash must be popped.
     let Some(hash) = stash_save(repo, &options)? else {

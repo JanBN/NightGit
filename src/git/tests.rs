@@ -1,5 +1,5 @@
 //! Integration tests against throwaway repositories in the temp folder.
-//! Set RUSTGIT_TEST_DIR to choose where they are created.
+//! Set NIGHTGIT_TEST_DIR to choose where they are created.
 mod pro;
 
 use super::*;
@@ -11,7 +11,7 @@ struct Temp(PathBuf);
 impl Temp {
     fn new(name: &str) -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
-        let base = std::env::var_os("RUSTGIT_TEST_DIR")
+        let base = std::env::var_os("NIGHTGIT_TEST_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         // Spaces, '&' and Czech/Slovak letters on purpose.
@@ -104,8 +104,8 @@ fn unset_config_key_is_not_a_logged_failure() {
         let last = log.iter().rev().find(|e| e.repo_path == r).unwrap();
         last.error.is_some()
     };
-    assert!(!failed(&["config", "--get", "rustgit.unset"]));
-    assert!(!failed(&["config", "--path", "--get", "rustgit.unset"]));
+    assert!(!failed(&["config", "--get", "nightgit.unset"]));
+    assert!(!failed(&["config", "--path", "--get", "nightgit.unset"]));
     // A malformed key also exits 1, but git says why.
     assert!(failed(&["config", "--get", "nosection"]));
     assert!(failed(&["rev-parse", "--verify", "no-such-ref"]));

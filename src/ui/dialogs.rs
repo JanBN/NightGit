@@ -1267,7 +1267,7 @@ impl App {
                         ui.add_space(Space::XS);
                         note(
                             ui,
-                            "Repositories are only removed from RustGit; no files on disk are deleted.",
+                            "Repositories are only removed from NightGit; no files on disk are deleted.",
                             p.text_dim,
                         );
                     }

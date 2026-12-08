@@ -118,7 +118,7 @@ impl App {
                         widgets::empty_state(
                             ui,
                             "No matching git commands",
-                            "Commands executed by RustGit appear here with timing and output.",
+                            "Commands executed by NightGit appear here with timing and output.",
                         );
                         return;
                     }

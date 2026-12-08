@@ -1,10 +1,10 @@
-# RustGit
+# NightGit
 
-**A totally vibe coded, blazingly fast™ git client written in Rust.** 🦀⚡
+**A totally vibe coded, blazingly fast™ git client written in Rust. Built in one night.** 🌙🦀
 
 A native desktop GUI for Windows, built with [egui](https://github.com/emilk/egui). No Electron, no web view, just your system `git` and a lot of prompting.
 
-![RustGit in light and dark theme](docs/screenshot.png)
+![NightGit in light and dark theme](docs/screenshot.png)
 
 ## Features
 
@@ -53,18 +53,18 @@ A native desktop GUI for Windows, built with [egui](https://github.com/emilk/egu
 ## Build
 
 ```powershell
-git clone https://github.com/JanBN/RustGit.git
+git clone https://github.com/JanBN/NightGit.git
 ```
 
 ```powershell
-cd RustGit
+cd NightGit
 ```
 
 ```powershell
-.\build.bat
+.\build.bat nobump
 ```
 
-The result is `dist\RustGit.exe`, a single executable you can put anywhere.
+The result is `dist\NightGit.exe`, a single executable you can put anywhere.
 
 Or use Cargo directly:
 
@@ -75,8 +75,21 @@ cargo run --release
 You can pass a repository path to open it right away:
 
 ```powershell
-.\dist\RustGit.exe C:\path\to\repo
+.\dist\NightGit.exe C:\path\to\repo
 ```
+
+### Versioning
+
+The version lives in one place, `version` in `Cargo.toml`, and is shown at the bottom of Settings. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
+| Command | Version change |
+| --- | --- |
+| `build.bat` | patch: 0.1.0 → 0.1.1 |
+| `build.bat minor` | minor: 0.1.3 → 0.2.0 |
+| `build.bat major` | major: 0.4.2 → 1.0.0 |
+| `build.bat nobump` | none |
+
+A failed build leaves the version unchanged. To release, update the changelog, commit, and tag the commit `vX.Y.Z`.
 
 ### Tests
 
@@ -84,11 +97,11 @@ You can pass a repository path to open it right away:
 cargo test
 ```
 
-The git tests run against throwaway repositories in the temp folder. Set `RUSTGIT_TEST_DIR` to put them somewhere else.
+The git tests run against throwaway repositories in the temp folder. Set `NIGHTGIT_TEST_DIR` to put them somewhere else.
 
 ## Signing in to GitHub / Azure DevOps
 
-Local git features need no account. For the integrations, RustGit uses the first credential it finds:
+Local git features need no account. For the integrations, NightGit uses the first credential it finds:
 
 | Service | Sources |
 | --- | --- |
@@ -99,7 +112,7 @@ Tokens saved in Settings are stored in Windows Credential Manager.
 
 ## Where settings live
 
-Settings are stored in `%APPDATA%\RustGit`. Set `RUSTGIT_CONFIG_DIR` to use a different folder.
+Settings are stored in `%APPDATA%\NightGit`. Set `NIGHTGIT_CONFIG_DIR` to use a different folder.
 
 Commit author avatars are looked up on Gravatar and GitHub and cached on disk.
 

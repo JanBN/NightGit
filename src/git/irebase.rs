@@ -142,7 +142,7 @@ fn todo(repo: &Path, steps: &[RebaseStep]) -> GitResult<(String, Vec<String>)> {
             let expected = signature(repo, &group[0].hash)?;
             todo.push_str(&format!(
                 "exec test \"$(git log -1 --no-show-signature '{SIGNATURE}' HEAD | git hash-object --stdin)\" != {expected} \
-                 || git commit --amend --allow-empty --cleanup=whitespace -F \"$(git rev-parse --git-path rustgit-rebase/msg-{})\"\n",
+                 || git commit --amend --allow-empty --cleanup=whitespace -F \"$(git rev-parse --git-path nightgit-rebase/msg-{})\"\n",
                 messages.len()
             ));
             messages.push(format!("{}\n", message.trim_end()));
@@ -183,7 +183,7 @@ pub fn rebase_interactive(
     }
 
     let (todo, messages) = todo(repo, steps)?;
-    let dir = git_dir(repo).ok_or("Not a git repository.")?.join("rustgit-rebase");
+    let dir = git_dir(repo).ok_or("Not a git repository.")?.join("nightgit-rebase");
     let fail = |e: std::io::Error| format!("Cannot prepare the rebase: {e}");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(fail)?;
@@ -209,7 +209,7 @@ pub fn rebase_interactive(
     args.push(if base.is_empty() { "--root" } else { base });
     // Run by git's own shell inside the work tree: no Windows path to quote.
     let out = write(repo, &args)
-        .env("GIT_SEQUENCE_EDITOR", "cp \"$(git rev-parse --git-path rustgit-rebase/todo)\"")
+        .env("GIT_SEQUENCE_EDITOR", "cp \"$(git rev-parse --git-path nightgit-rebase/todo)\"")
         .output()?;
 
     if operation_in_progress(repo) == Some("rebase") {
