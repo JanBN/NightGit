@@ -28,6 +28,7 @@ pub enum Icon {
     ChevronRight,
     Tree,
     List,
+    Search,
     GoToFile,
     Sort,
     Settings,
@@ -144,6 +145,10 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             for y in [-4.0, 0.0, 4.0] {
                 line(&[(-5.5, y), (5.5, y)]);
             }
+        }
+        Icon::Search => {
+            painter.circle_stroke(at(-1.2, -1.2), 3.8, s);
+            line(&[(1.5, 1.5), (5.5, 5.5)]);
         }
         Icon::Tree => {
             line(&[(-5.5, -4.5), (5.5, -4.5)]);

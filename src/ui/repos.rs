@@ -13,7 +13,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-const ROW: f32 = 46.0;
+const ROW: f32 = 52.0;
 const GROUP_ROW: f32 = 28.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,7 +44,8 @@ enum ListRow {
         depth: usize,
         collapsed: bool,
         repo_count: usize,
-        work_count: usize,
+        dirty_count: usize,
+        ahead_commits: usize,
     },
     Repo {
         path: PathBuf,
@@ -179,12 +180,16 @@ enum SidebarAction {
     SetAllGroupsCollapsed(bool),
 }
 
+fn has_dirty(state: &RepoState) -> bool {
+    state.operation.is_some() || state.status.as_ref().is_some_and(|s| s.change_count() > 0)
+}
+
+fn ahead_commits(state: &RepoState) -> usize {
+    state.status.as_ref().map_or(0, |s| s.ahead as usize)
+}
+
 fn has_work(state: &RepoState) -> bool {
-    state.operation.is_some()
-        || state
-            .status
-            .as_ref()
-            .is_some_and(|s| s.change_count() > 0 || s.ahead > 0)
+    has_dirty(state) || ahead_commits(state) > 0
 }
 
 fn compare_entries(
@@ -221,7 +226,7 @@ fn compare_groups(
     a: &RepoGroup,
     b: &RepoGroup,
     sort: RepoSort,
-    work_counts: &HashMap<String, usize>,
+    stats: &HashMap<String, GroupStats>,
 ) -> Ordering {
     let name_a = a.name.to_lowercase();
     let name_b = b.name.to_lowercase();
@@ -229,28 +234,44 @@ fn compare_groups(
         RepoSort::Manual => a.order.cmp(&b.order).then_with(|| name_a.cmp(&name_b)),
         RepoSort::NameDesc => name_b.cmp(&name_a),
         RepoSort::PendingWork => {
-            let busy_a = work_counts.get(&a.id).copied().unwrap_or(0) > 0;
-            let busy_b = work_counts.get(&b.id).copied().unwrap_or(0) > 0;
+            let busy_a = stats.get(&a.id).is_some_and(|s| s.work > 0);
+            let busy_b = stats.get(&b.id).is_some_and(|s| s.work > 0);
             busy_b.cmp(&busy_a).then_with(|| name_a.cmp(&name_b))
         }
         RepoSort::NameAsc | RepoSort::Branch => name_a.cmp(&name_b),
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct GroupStats {
+    repos: usize,
+    work: usize,
+    dirty: usize,
+    ahead_commits: usize,
+}
+
 fn group_stats_in(
     config: &crate::config::Config,
     repos: &HashMap<PathBuf, RepoState>,
-) -> (HashMap<String, usize>, HashMap<String, usize>) {
-    let mut direct_repos: HashMap<String, usize> = HashMap::new();
-    let mut direct_work: HashMap<String, usize> = HashMap::new();
+) -> HashMap<String, GroupStats> {
+    let mut direct: HashMap<String, GroupStats> = HashMap::new();
     for entry in &config.repos {
         if entry.favorite {
             continue;
         }
         if let Some(gid) = &entry.group_id {
-            *direct_repos.entry(gid.clone()).or_default() += 1;
-            if repos.get(&entry.path).is_some_and(has_work) {
-                *direct_work.entry(gid.clone()).or_default() += 1;
+            let s = direct.entry(gid.clone()).or_default();
+            s.repos += 1;
+            if let Some(state) = repos.get(&entry.path) {
+                let dirty = has_dirty(state);
+                let ahead = ahead_commits(state);
+                if dirty {
+                    s.dirty += 1;
+                }
+                s.ahead_commits += ahead;
+                if dirty || ahead > 0 {
+                    s.work += 1;
+                }
             }
         }
     }
@@ -258,56 +279,37 @@ fn group_stats_in(
     for g in &config.repo_groups {
         children_map.entry(g.parent_id.clone()).or_default().push(g.id.clone());
     }
-    let mut total_repos = HashMap::new();
-    let mut total_work = HashMap::new();
+    let mut totals = HashMap::new();
     fn walk(
         id: &str,
         children_map: &HashMap<Option<String>, Vec<String>>,
-        direct_repos: &HashMap<String, usize>,
-        direct_work: &HashMap<String, usize>,
-        total_repos: &mut HashMap<String, usize>,
-        total_work: &mut HashMap<String, usize>,
+        direct: &HashMap<String, GroupStats>,
+        totals: &mut HashMap<String, GroupStats>,
         visited: &mut HashSet<String>,
-    ) -> (usize, usize) {
+    ) -> GroupStats {
         if !visited.insert(id.to_owned()) {
-            return (0, 0);
+            return GroupStats::default();
         }
-        let mut rc = direct_repos.get(id).copied().unwrap_or(0);
-        let mut wc = direct_work.get(id).copied().unwrap_or(0);
+        let mut acc = direct.get(id).copied().unwrap_or_default();
         if let Some(kids) = children_map.get(&Some(id.to_owned())) {
             for kid in kids {
-                let (kr, kw) = walk(
-                    kid,
-                    children_map,
-                    direct_repos,
-                    direct_work,
-                    total_repos,
-                    total_work,
-                    visited,
-                );
-                rc += kr;
-                wc += kw;
+                let k = walk(kid, children_map, direct, totals, visited);
+                acc.repos += k.repos;
+                acc.work += k.work;
+                acc.dirty += k.dirty;
+                acc.ahead_commits += k.ahead_commits;
             }
         }
-        total_repos.insert(id.to_owned(), rc);
-        total_work.insert(id.to_owned(), wc);
-        (rc, wc)
+        totals.insert(id.to_owned(), acc);
+        acc
     }
     let mut visited = HashSet::new();
     for g in &config.repo_groups {
         if g.parent_id.is_none() {
-            walk(
-                &g.id,
-                &children_map,
-                &direct_repos,
-                &direct_work,
-                &mut total_repos,
-                &mut total_work,
-                &mut visited,
-            );
+            walk(&g.id, &children_map, &direct, &mut totals, &mut visited);
         }
     }
-    (total_repos, total_work)
+    totals
 }
 
 fn build_rows(
@@ -391,7 +393,7 @@ fn build_rows(
     }
 
     // 2. Grouped & ungrouped non-favorite repositories.
-    let (total_repos, total_work) = group_stats_in(config, repos);
+    let group_stats = group_stats_in(config, repos);
     let mut groups_by_parent: HashMap<Option<String>, Vec<&RepoGroup>> = HashMap::new();
     for g in &config.repo_groups {
         let parent = g
@@ -402,7 +404,7 @@ fn build_rows(
         groups_by_parent.entry(parent).or_default().push(g);
     }
     for list in groups_by_parent.values_mut() {
-        list.sort_by(|a, b| compare_groups(a, b, config.repo_sort, &total_work));
+        list.sort_by(|a, b| compare_groups(a, b, config.repo_sort, &group_stats));
     }
 
     let mut repos_by_group: HashMap<Option<String>, Vec<(&RepoEntry, Vec<PathBuf>)>> =
@@ -470,8 +472,7 @@ fn build_rows(
         manual_sort: bool,
         groups_by_parent: &HashMap<Option<String>, Vec<&RepoGroup>>,
         repos_by_group: &HashMap<Option<String>, Vec<(&RepoEntry, Vec<PathBuf>)>>,
-        total_repos: &HashMap<String, usize>,
-        total_work: &HashMap<String, usize>,
+        group_stats: &HashMap<String, GroupStats>,
         rows: &mut Vec<ListRow>,
         visited: &mut HashSet<String>,
     ) {
@@ -492,13 +493,15 @@ fn build_rows(
             }
         }
         let collapsed = g.collapsed && needle.is_empty();
+        let stats = group_stats.get(&g.id).copied().unwrap_or_default();
         rows.push(ListRow::Group {
             id: g.id.clone(),
             name: g.name.clone(),
             depth,
             collapsed,
-            repo_count: total_repos.get(&g.id).copied().unwrap_or(0),
-            work_count: total_work.get(&g.id).copied().unwrap_or(0),
+            repo_count: stats.repos,
+            dirty_count: stats.dirty,
+            ahead_commits: stats.ahead_commits,
         });
         if !collapsed {
             emit_level(
@@ -509,8 +512,7 @@ fn build_rows(
                 manual_sort,
                 groups_by_parent,
                 repos_by_group,
-                total_repos,
-                total_work,
+                group_stats,
                 rows,
                 visited,
             );
@@ -560,8 +562,7 @@ fn build_rows(
         manual_sort: bool,
         groups_by_parent: &HashMap<Option<String>, Vec<&RepoGroup>>,
         repos_by_group: &HashMap<Option<String>, Vec<(&RepoEntry, Vec<PathBuf>)>>,
-        total_repos: &HashMap<String, usize>,
-        total_work: &HashMap<String, usize>,
+        group_stats: &HashMap<String, GroupStats>,
         rows: &mut Vec<ListRow>,
         visited: &mut HashSet<String>,
     ) {
@@ -592,8 +593,7 @@ fn build_rows(
                         manual_sort,
                         groups_by_parent,
                         repos_by_group,
-                        total_repos,
-                        total_work,
+                        group_stats,
                         rows,
                         visited,
                     ),
@@ -613,8 +613,7 @@ fn build_rows(
                     manual_sort,
                     groups_by_parent,
                     repos_by_group,
-                    total_repos,
-                    total_work,
+                    group_stats,
                     rows,
                     visited,
                 );
@@ -636,8 +635,7 @@ fn build_rows(
         config.repo_sort == RepoSort::Manual,
         &groups_by_parent,
         &repos_by_group,
-        &total_repos,
-        &total_work,
+        &group_stats,
         &mut rows,
         &mut visited,
     );
@@ -826,7 +824,7 @@ fn move_level_item_in(
 }
 
 impl App {
-    fn group_stats(&self) -> (HashMap<String, usize>, HashMap<String, usize>) {
+    fn group_stats(&self) -> HashMap<String, GroupStats> {
         group_stats_in(&self.config, &self.repos)
     }
 
@@ -842,9 +840,9 @@ impl App {
             let p = g.parent_id.as_ref().filter(|id| valid.contains(id.as_str())).cloned();
             by_parent.entry(p).or_default().push(g);
         }
-        let (_, total_work) = self.group_stats();
+        let group_stats = self.group_stats();
         for list in by_parent.values_mut() {
-            list.sort_by(|a, b| compare_groups(a, b, self.config.repo_sort, &total_work));
+            list.sort_by(|a, b| compare_groups(a, b, self.config.repo_sort, &group_stats));
         }
         let mut out = Vec::new();
         fn walk(
@@ -875,7 +873,7 @@ impl App {
         }
         // Snapshot the current visual order into `order` fields so nothing jumps unexpectedly.
         let sort = self.config.repo_sort;
-        let (_, total_work) = self.group_stats();
+        let group_stats = self.group_stats();
 
         let mut favs: Vec<usize> = self
             .config
@@ -914,7 +912,7 @@ impl App {
                         &self.config.repo_groups[a],
                         &self.config.repo_groups[b],
                         sort,
-                        &total_work,
+                        &group_stats,
                     )
                 });
                 for idx in indices {
@@ -1375,7 +1373,7 @@ impl App {
         let search = ui.add(
             egui::TextEdit::singleline(&mut self.filter)
                 .id(search_id)
-                .hint_text("Search  (Ctrl+P)")
+                .hint_text("Search  (Ctrl+Shift+O)")
                 .desired_width(f32::INFINITY)
                 .margin(egui::Margin::symmetric(8, 5)),
         );
@@ -1501,7 +1499,8 @@ impl App {
                             depth,
                             collapsed,
                             repo_count,
-                            work_count,
+                            dirty_count,
+                            ahead_commits,
                         } => {
                             let (rect, response) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), GROUP_ROW),
@@ -1514,7 +1513,8 @@ impl App {
                                 *depth,
                                 *collapsed,
                                 *repo_count,
-                                *work_count,
+                                *dirty_count,
+                                *ahead_commits,
                                 response.hovered(),
                             );
                             if response.drag_started() {
@@ -2318,8 +2318,8 @@ impl App {
                     self.move_level_item(LevelItemKey::Group(&id), step);
                 }
                 SidebarAction::DeleteGroup(id) => {
-                    let (total_repos, _) = self.group_stats();
-                    let repo_count = total_repos.get(&id).copied().unwrap_or(0);
+                    let group_stats = self.group_stats();
+                    let repo_count = group_stats.get(&id).map_or(0, |s| s.repos);
                     let subgroup_count = self
                         .config
                         .repo_groups
@@ -2388,7 +2388,7 @@ impl App {
             painter.line_segment([pos2(x, rect.center().y), pos2(x + 7.0, rect.center().y)], line);
             rect.min.x += 17.0;
         }
-        let card = rect.shrink2(vec2(0.0, 1.0));
+        let card = rect.shrink2(vec2(0.0, 2.0));
         if selected {
             painter.rect_filled(card, 7.0, p.selected);
             let bar = Rect::from_min_size(card.min + vec2(0.0, 9.0), vec2(3.0, card.height() - 18.0));
@@ -2416,9 +2416,9 @@ impl App {
             return None;
         };
 
-        let top = rect.top() + 15.0;
-        let bottom = rect.bottom() - 14.0;
-        let mut right = rect.right() - 8.0;
+        let top = rect.top() + 16.0;
+        let bottom = rect.bottom() - 15.0;
+        let mut right = rect.right() - 10.0;
         let mut right_bottom = right;
 
         if let Some(status) = &state.status {
@@ -2441,19 +2441,25 @@ impl App {
                 sync.push_str(&format!(" ↓{}", status.behind));
             }
             if !sync.is_empty() {
-                let drawn = painter.text(
-                    pos2(right_bottom, bottom),
-                    egui::Align2::RIGHT_CENTER,
+                let sync_color = if status.ahead > 0 { p.added } else { p.accent };
+                right_bottom -= widgets::badge(
+                    painter,
+                    right_bottom,
+                    bottom,
                     sync.trim(),
-                    semibold(11.5),
-                    p.accent,
-                );
-                right_bottom = drawn.left() - 6.0;
+                    sync_color.gamma_multiply(0.18),
+                    sync_color,
+                ) + 6.0;
             } else if status.upstream.is_none() && !status.detached && !status.head.is_empty() {
-                let icon_rect =
-                    Rect::from_center_size(pos2(right_bottom - 6.0, bottom), vec2(12.0, 12.0));
-                widgets::paint_icon(painter, icon_rect, Icon::Publish, p.accent);
-                right_bottom -= 18.0;
+                let width = 22.0;
+                let pill_rect = Rect::from_min_size(
+                    pos2(right_bottom - width, bottom - 8.5),
+                    vec2(width, 17.0),
+                );
+                painter.rect_filled(pill_rect, 8.5, p.added.gamma_multiply(0.18));
+                let icon_rect = Rect::from_center_size(pill_rect.center(), vec2(12.0, 12.0));
+                widgets::paint_icon(painter, icon_rect, Icon::Publish, p.added);
+                right_bottom -= width + 6.0;
             }
         }
         if state.busy() {
@@ -2491,7 +2497,7 @@ impl App {
             wt_pill_rect = Some(pill_rect);
         }
 
-        let mut left = rect.left() + 11.0;
+        let mut left = rect.left() + 12.0;
         if favorite {
             widgets::paint_star(painter, pos2(left + 5.0, top), 6.0, p.modified, true);
             left += 15.0;
@@ -2513,7 +2519,7 @@ impl App {
         } else {
             ("…".to_owned(), p.text_dim)
         };
-        let left = rect.left() + 11.0;
+        let left = rect.left() + 12.0;
         widgets::text_line(
             painter,
             pos2(left, bottom),
@@ -2584,7 +2590,8 @@ fn paint_group_row(
     depth: usize,
     collapsed: bool,
     repo_count: usize,
-    work_count: usize,
+    dirty_count: usize,
+    ahead_commits: usize,
     hover: bool,
 ) {
     let p = Palette::of(ui);
@@ -2610,11 +2617,11 @@ fn paint_group_row(
         p.accent.gamma_multiply(0.85),
     );
     let mut right = rect.right() - 10.0;
-    if work_count > 0 {
+    if dirty_count > 0 {
         let drawn = painter.text(
             pos2(right, y),
             egui::Align2::RIGHT_CENTER,
-            format!("{work_count} / {repo_count}"),
+            format!("{dirty_count} / {repo_count}"),
             FontId::proportional(11.0),
             p.modified,
         );
@@ -2628,6 +2635,16 @@ fn paint_group_row(
             p.text_dim,
         );
         right = drawn.left() - 6.0;
+    }
+    if ahead_commits > 0 {
+        right -= widgets::badge(
+            painter,
+            right,
+            y,
+            &format!("↑{ahead_commits}"),
+            p.added.gamma_multiply(0.18),
+            p.added,
+        ) + 6.0;
     }
     widgets::text_line(
         painter,
@@ -2766,5 +2783,32 @@ mod tests {
 
         assert!(reorder_selected(&mut items, MoveStep::Bottom, is_sel));
         assert_eq!(items, vec![0, 1, 3, 2, 4]);
+    }
+
+    #[test]
+    fn group_stats_tracks_dirty_and_ahead_commits() {
+        let mut cfg = crate::config::Config::default();
+        let gid = cfg.create_group("AI".into(), None);
+        cfg.repos.push(entry(r"C:\r\clean", false, Some(&gid), 0));
+        cfg.repos.push(entry(r"C:\r\ahead_only", false, Some(&gid), 1));
+        cfg.repos.push(entry(r"C:\r\both", false, Some(&gid), 2));
+
+        let mut repos = HashMap::new();
+        repos.insert(PathBuf::from(r"C:\r\clean"), state_with_branch("main", 0));
+        repos.insert(PathBuf::from(r"C:\r\ahead_only"), state_with_branch("main", 3));
+        let mut both = state_with_branch("main", 11);
+        both.status.as_mut().unwrap().unstaged.push(crate::model::FileChange {
+            path: "a.rs".into(),
+            old_path: None,
+            kind: crate::model::ChangeKind::Modified,
+        });
+        repos.insert(PathBuf::from(r"C:\r\both"), both);
+
+        let stats = group_stats_in(&cfg, &repos);
+        let s = stats.get(&gid).copied().unwrap();
+        assert_eq!(s.repos, 3);
+        assert_eq!(s.dirty, 1);
+        assert_eq!(s.ahead_commits, 14);
+        assert_eq!(s.work, 2);
     }
 }

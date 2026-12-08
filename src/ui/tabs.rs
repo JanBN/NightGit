@@ -572,23 +572,25 @@ impl App {
                             });
                             let badge_w = badge_g
                                 .as_ref()
-                                .map(|g| (g.size().x + 10.0).max(18.0) + 6.0)
+                                .map(|g| 6.0 + (g.size().x + 10.0).max(18.0))
                                 .unwrap_or(0.0);
 
                             let sync_text = match (ahead, behind) {
                                 (0, 0) => String::new(),
-                                (a, 0) => format!(" ↑{a}"),
-                                (0, b) => format!(" ↓{b}"),
-                                (a, b) => format!(" ↑{a}↓{b}"),
+                                (a, 0) => format!("↑{a}"),
+                                (0, b) => format!("↓{b}"),
+                                (a, b) => format!("↑{a}↓{b}"),
                             };
-                            let sync_w = if sync_text.is_empty() {
-                                0.0
-                            } else {
+                            let sync_color = if ahead > 0 { p.added } else { p.accent };
+                            let sync_g = (!sync_text.is_empty()).then(|| {
                                 ui.painter()
-                                    .layout_no_wrap(sync_text.clone(), FontId::proportional(11.0), p.accent)
-                                    .size()
-                                    .x
-                            };
+                                    .layout_no_wrap(sync_text.clone(), semibold(10.5), sync_color)
+                            });
+                            let sync_gap = if badge_g.is_some() { 4.0 } else { 6.0 };
+                            let sync_w = sync_g
+                                .as_ref()
+                                .map(|g| sync_gap + (g.size().x + 10.0).max(18.0))
+                                .unwrap_or(0.0);
                             let icon_w = 18.0;
                             let close_w = if can_close_tab { 18.0 } else { 0.0 };
                             let right_pad = if can_close_tab { 8.0 } else { 12.0 };
@@ -674,45 +676,11 @@ impl App {
                             x += title_g.size().x;
 
                             if let Some(bg_g) = badge_g {
-                                let pill_w = (bg_g.size().x + 10.0).max(18.0);
-                                let pill_h = 16.0;
-                                let pill_rect = Rect::from_center_size(
-                                    pos2(x + 6.0 + pill_w * 0.5, cy),
-                                    vec2(pill_w, pill_h),
-                                );
-                                ui.painter().rect_filled(
-                                    pill_rect,
-                                    CornerRadius::same(8),
-                                    p.modified.gamma_multiply(0.16),
-                                );
-                                ui.painter().rect_stroke(
-                                    pill_rect,
-                                    CornerRadius::same(8),
-                                    Stroke::new(0.75, p.modified.gamma_multiply(0.45)),
-                                    egui::StrokeKind::Inside,
-                                );
-                                ui.painter().galley(
-                                    pos2(
-                                        pill_rect.center().x - bg_g.size().x * 0.5,
-                                        pill_rect.center().y - bg_g.size().y * 0.5,
-                                    ),
-                                    bg_g,
-                                    Color32::TRANSPARENT,
-                                );
-                                x += pill_w + 6.0;
+                                x += paint_tab_pill(ui.painter(), x, cy, 6.0, bg_g, p.modified);
                             }
 
-                            if !sync_text.is_empty() {
-                                let sg = ui.painter().layout_no_wrap(
-                                    sync_text.clone(),
-                                    FontId::proportional(11.0),
-                                    p.accent,
-                                );
-                                ui.painter().galley(
-                                    pos2(x + 2.0, cy - sg.size().y * 0.5),
-                                    sg,
-                                    Color32::TRANSPARENT,
-                                );
+                            if let Some(sg) = sync_g {
+                                paint_tab_pill(ui.painter(), x, cy, sync_gap, sg, sync_color);
                             }
 
                             let mut close_clicked = false;
@@ -898,7 +866,7 @@ impl App {
                                             info.push_str(&format!("  •  {change_count} changed"));
                                         }
                                         if !sync_text.is_empty() {
-                                            info.push_str(&format!("  • {sync_text}"));
+                                            info.push_str(&format!("  •  {sync_text}"));
                                         }
                                         ui.label(egui::RichText::new(info).small().color(p.accent));
                                     }
@@ -1239,4 +1207,38 @@ fn paint_list_icon(painter: &egui::Painter, c: egui::Pos2, color: Color32) {
     for dy in [-3.0, 0.0, 3.0] {
         painter.line_segment([pos2(c.x - 4.5, c.y + dy), pos2(c.x + 4.5, c.y + dy)], stroke);
     }
+}
+
+/// Draw a rounded status pill after `x` with `gap` spacing; returns total width consumed.
+fn paint_tab_pill(
+    painter: &egui::Painter,
+    x: f32,
+    cy: f32,
+    gap: f32,
+    galley: std::sync::Arc<egui::Galley>,
+    color: Color32,
+) -> f32 {
+    let pill_w = (galley.size().x + 10.0).max(18.0);
+    let pill_h = 16.0;
+    let pill_rect = Rect::from_center_size(pos2(x + gap + pill_w * 0.5, cy), vec2(pill_w, pill_h));
+    painter.rect_filled(
+        pill_rect,
+        CornerRadius::same(8),
+        color.gamma_multiply(0.16),
+    );
+    painter.rect_stroke(
+        pill_rect,
+        CornerRadius::same(8),
+        Stroke::new(0.75, color.gamma_multiply(0.45)),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(
+        pos2(
+            pill_rect.center().x - galley.size().x * 0.5,
+            pill_rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        Color32::TRANSPARENT,
+    );
+    gap + pill_w
 }

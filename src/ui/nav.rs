@@ -23,6 +23,7 @@ pub enum Page {
     Worktrees,
     Remotes,
     Submodules,
+    Files,
     Azure,
 }
 
@@ -212,6 +213,7 @@ impl App {
                 self.jobs.load(id, move || Data::Remotes(git::remote_list(&repo)));
             }
             Page::Submodules => self.load_submodules(),
+            Page::Files => self.load_repo_files(),
             Page::Azure => {
                 if self.view.azure_overview.data.is_none() {
                     self.refresh_azure();
@@ -227,6 +229,15 @@ impl App {
         let id = self.id();
         self.view.submodule_list.start(id);
         self.jobs.load(id, move || Data::Submodules(git::submodules(&repo)));
+    }
+
+    pub(crate) fn load_repo_files(&mut self) {
+        let Some(repo) = self.selected().cloned() else {
+            return;
+        };
+        let id = self.id();
+        self.view.repo_files.start(id);
+        self.jobs.load(id, move || Data::RepoFiles(git::repo_files(&repo)));
     }
 
     pub(crate) fn load_stashes(&mut self) {
@@ -261,6 +272,11 @@ impl App {
             Data::Submodules(d) => {
                 view.submodule_list.accept(generation, d);
             }
+            Data::RepoFiles(d) => {
+                if view.repo_files.accept(generation, d) {
+                    view.files.invalidate_tree();
+                }
+            }
             Data::Comparison(d) => {
                 view.compare.result.accept(generation, d);
             }
@@ -287,7 +303,11 @@ impl App {
     }
 
     pub(crate) fn open_overlay(&mut self, kind: OverlayKind, view: impl Feature + 'static) {
-        let overlay = Overlay { kind, view: Box::new(view) };
+        self.open_boxed_overlay(kind, Box::new(view));
+    }
+
+    pub(crate) fn open_boxed_overlay(&mut self, kind: OverlayKind, view: Box<dyn Feature>) {
+        let overlay = Overlay { kind, view };
         self.leaving(move |app| app.view.overlay = Some(overlay));
     }
 
@@ -525,6 +545,7 @@ impl App {
                 (Page::Worktrees, "Worktrees", 0),
                 (Page::Submodules, "Submodules", submodules),
                 (Page::Remotes, "Remotes", 0),
+                (Page::Files, "Files", 0),
             ] {
                 if widgets::tab(ui, label, count, self.page == page).clicked() {
                     target = Some(page);

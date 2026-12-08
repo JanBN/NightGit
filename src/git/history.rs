@@ -194,3 +194,21 @@ pub fn reset_keep(repo: &Path, hash: &str) -> GitResult<String> {
     check_name(hash)?;
     Ok(super::cmd::write(repo, &["reset", "--keep", hash, "--"]).run()?.message())
 }
+
+/// All tracked and non-ignored untracked files in the repository, sorted by path.
+pub fn repo_files(repo: &Path) -> GitResult<Vec<String>> {
+    let out = read(
+        repo,
+        &["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    )
+    .run()?;
+    let mut files: Vec<String> = out
+        .text()
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    files.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    files.dedup();
+    Ok(files)
+}

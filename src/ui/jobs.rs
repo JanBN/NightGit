@@ -555,6 +555,7 @@ pub enum Data {
     Worktrees(GitResult<Vec<Worktree>>),
     Remotes(GitResult<Vec<Remote>>),
     Submodules(GitResult<Vec<Submodule>>),
+    RepoFiles(GitResult<Vec<String>>),
     Comparison(GitResult<Comparison>),
     MergePreview(GitResult<MergePreview>),
     AzureOverview(GitResult<RepoOverview>),

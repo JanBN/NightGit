@@ -21,6 +21,7 @@ enum CmdKind {
     StashDialog,
     SwitchBranch,
     SwitchRepo,
+    QuickOpenFile,
     ToggleRepos,
     ToggleScm,
     ToggleConsole,
@@ -85,6 +86,8 @@ impl App {
             CmdItem { label: "Go to Stashes".into(), shortcut: Some(ShortcutAction::TabStashes), kind: CmdKind::Go(Page::Stashes) },
             CmdItem { label: "Go to Worktrees".into(), shortcut: None, kind: CmdKind::Go(Page::Worktrees) },
             CmdItem { label: "Go to Remotes".into(), shortcut: Some(ShortcutAction::TabRemotes), kind: CmdKind::Go(Page::Remotes) },
+            CmdItem { label: "Go to Files".into(), shortcut: None, kind: CmdKind::Go(Page::Files) },
+            CmdItem { label: "Quick Open File…".into(), shortcut: Some(ShortcutAction::QuickOpenFile), kind: CmdKind::QuickOpenFile },
             CmdItem { label: "Open Reflog".into(), shortcut: None, kind: CmdKind::Reflog },
             CmdItem { label: "Fetch from Remote".into(), shortcut: Some(ShortcutAction::Fetch), kind: CmdKind::Op(Op::Fetch) },
             CmdItem { label: "Pull".into(), shortcut: Some(ShortcutAction::Pull), kind: CmdKind::Op(Op::Pull) },
@@ -294,6 +297,7 @@ impl App {
                     }
                     self.focus_filter = true;
                 }
+                CmdKind::QuickOpenFile => self.open_file_palette(),
                 CmdKind::ToggleRepos => self.toggle_repos_sidebar(),
                 CmdKind::ToggleScm => self.toggle_scm_sidebar(),
                 CmdKind::ToggleConsole => self.console.open = !self.console.open,

@@ -5,6 +5,7 @@ use crate::azure::{
 };
 use crate::config::{Config, RepoEntry};
 use crate::settings_db::{SettingsDb, ShortcutAction};
+use crate::ui::files::{FilePalette, FilesState};
 use crate::ui::palette::CommandPalette;
 use crate::ui::settings::SettingsModal;
 use crate::graph::{GraphAction, GraphView};
@@ -107,6 +108,8 @@ pub(crate) struct View {
     pub remote_list: Slot<Vec<Remote>>,
     pub submodule_list: Slot<Vec<Submodule>>,
     pub submodule_filter: String,
+    pub repo_files: Slot<Vec<String>>,
+    pub files: FilesState,
     pub signatures: HashMap<String, CommitSignature>,
     pub signing_config: Option<SigningConfig>,
     pub commit_template: Option<Option<String>>,
@@ -121,7 +124,7 @@ pub(crate) struct View {
     pub azure_pr_selected: Option<u64>,
     pub azure_work_item_cache: HashMap<u64, WorkItem>,
     pub details_filter: String,
-    pub details_tree: bool,
+    pub details_folded: HashSet<String>,
     pub nav_back: Vec<Page>,
     pub nav_forward: Vec<Page>,
 }
@@ -131,6 +134,7 @@ pub struct App {
     pub(crate) settings: SettingsDb,
     pub(crate) settings_modal: Option<SettingsModal>,
     pub(crate) command_palette: Option<CommandPalette>,
+    pub(crate) file_palette: Option<FilePalette>,
     pub(crate) jobs: Jobs,
     rx: Receiver<Msg>,
     pub(crate) repos: HashMap<PathBuf, RepoState>,
@@ -177,6 +181,7 @@ pub struct App {
     pub(crate) cloning: usize,
     /// A text field had the focus at the end of the last frame.
     pub(crate) typing: bool,
+    app_icon: Option<egui::TextureHandle>,
 }
 
 /// Comparison key for paths on a case-insensitive file system.
@@ -191,6 +196,14 @@ pub(crate) fn repo_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+fn load_welcome_icon(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let bytes = include_bytes!("../assets/icon.png");
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    let color_img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img);
+    Some(ctx.load_texture("rustgit-app-icon", color_img, egui::TextureOptions::LINEAR))
 }
 
 impl App {
@@ -239,6 +252,7 @@ impl App {
             settings,
             settings_modal: None,
             command_palette: None,
+            file_palette: None,
             jobs,
             rx,
             repos,
@@ -280,6 +294,7 @@ impl App {
             bulk: None,
             cloning: 0,
             typing: false,
+            app_icon: load_welcome_icon(&cc.egui_ctx),
         };
         app.apply_theme(&cc.egui_ctx);
         app.jobs.tools();
@@ -644,6 +659,7 @@ impl App {
         let dialog = match action {
             GraphAction::SelectCommit(hash) => {
                 self.view.overlay = None;
+                self.view.details_folded.clear();
                 let cached_sig = self.view.signatures.get(&hash).cloned();
                 self.view.details = Some(Details {
                     hash: hash.clone(),
@@ -1386,6 +1402,9 @@ impl App {
         if hit(&self.settings, ShortcutAction::CommandPalette) {
             self.open_command_palette();
         }
+        if hit(&self.settings, ShortcutAction::QuickOpenFile) {
+            self.open_file_palette();
+        }
         if hit(&self.settings, ShortcutAction::OpenSettings) {
             self.open_settings();
         }
@@ -1512,6 +1531,7 @@ impl App {
             && self.switcher.is_none()
             && self.settings_modal.is_none()
             && self.command_palette.is_none()
+            && self.file_palette.is_none()
             && !self.typing
             && !egui::Popup::is_any_open(ctx)
             && ctx.memory(|m| m.top_modal_layer().is_none());
@@ -1560,7 +1580,9 @@ impl App {
                 )
                 .show(ui, |ui| self.details_ui(ui));
         }
-        let page = self.view.overlay.is_none() && self.page != Page::Graph;
+        let page = self.view.overlay.is_none()
+            && self.page != Page::Graph
+            && self.page != Page::Files;
         let margin = if page { Margin::symmetric(14, 10) } else { Margin::ZERO };
         egui::CentralPanel::default_margins()
             .frame(Frame::new().fill(p.bg).inner_margin(margin))
@@ -1576,6 +1598,7 @@ impl App {
                     Page::Worktrees => self.worktrees_ui(ui),
                     Page::Remotes => self.remotes_ui(ui),
                     Page::Submodules => self.submodules_ui(ui),
+                    Page::Files => self.files_ui(ui),
                     Page::Azure => self.azure_ui(ui),
                     Page::Graph => {
                         if let Some(error) = &self.view.log_error {
@@ -1638,7 +1661,11 @@ impl App {
     fn welcome_ui(&mut self, ui: &mut egui::Ui) {
         let p = Palette::of(ui);
         ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.3);
+            ui.add_space(ui.available_height() * 0.25);
+            if let Some(tex) = &self.app_icon {
+                ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(72.0, 72.0)));
+                ui.add_space(12.0);
+            }
             ui.label(egui::RichText::new("Welcome to RustGit").font(fonts::semibold(24.0)));
             ui.add_space(4.0);
             ui.label(
@@ -1792,6 +1819,7 @@ impl eframe::App for App {
 
         self.escape(&ctx);
         self.command_palette_ui(&ctx);
+        self.file_palette_ui(&ctx);
         self.settings_ui(&ctx);
         self.switcher_ui(&ctx);
         self.bulk_ui(&ctx);

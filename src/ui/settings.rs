@@ -185,6 +185,58 @@ impl App {
                 ui.separator();
                 ui.add_space(8.0);
 
+                // File lists section.
+                ui.label(RichText::new("FILE LISTS").font(semibold(11.5)).color(p.text_dim));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Source Control files");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        for (label, flat) in [("Flat list", true), ("Folder tree", false)] {
+                            let active = self.config.flat_changes == flat;
+                            let btn = egui::Button::new(label)
+                                .fill(if active { p.selected } else { p.panel_bg });
+                            if ui.add(btn).clicked() {
+                                self.config.flat_changes = flat;
+                                self.save_config();
+                            }
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Commit details files");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        for (label, tree) in [("Flat list", false), ("Folder tree", true)] {
+                            let active = self.settings.details_tree == tree;
+                            let btn = egui::Button::new(label)
+                                .fill(if active { p.selected } else { p.panel_bg });
+                            if ui.add(btn).clicked() {
+                                self.settings.set_details_tree(tree);
+                            }
+                        }
+                    });
+                });
+                if let Some(w) = self.settings.details_split_width {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Commit files pane width");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Reset").clicked() {
+                                self.settings.set_details_split_width(None);
+                            }
+                            ui.label(
+                                RichText::new(format!("{w:.0} px"))
+                                    .monospace()
+                                    .color(p.text_dim),
+                            );
+                        });
+                    });
+                }
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(8.0);
+
                 // Keyboard shortcuts section.
                 ui.label(
                     RichText::new("KEYBOARD SHORTCUTS")

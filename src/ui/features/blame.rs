@@ -92,6 +92,9 @@ pub struct BlameView {
     selected: Option<usize>,
     offset_x: f32,
     events: Events,
+    embedded: bool,
+    show_blame: bool,
+    history_request: Option<Option<String>>,
 }
 
 impl BlameView {
@@ -109,9 +112,52 @@ impl BlameView {
             selected: None,
             offset_x: 0.0,
             events: Events::default(),
+            embedded: false,
+            show_blame: true,
+            history_request: None,
         };
         view.reload();
         view
+    }
+
+    pub fn embedded(mut self) -> Self {
+        self.embedded = true;
+        self
+    }
+
+    pub fn set_show_blame(&mut self, show: bool) {
+        self.show_blame = show;
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    pub fn go_back(&mut self) {
+        if let Some(target) = self.back.pop() {
+            self.go(target);
+        }
+    }
+
+    pub fn rev(&self) -> Option<&str> {
+        self.target.rev.as_deref()
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.load.running() || self.follow.running()
+    }
+
+    pub fn take_history_request(&mut self) -> Option<Option<String>> {
+        self.history_request.take()
+    }
+
+    pub fn set_rev(&mut self, rev: Option<String>) {
+        if self.target.rev == rev {
+            return;
+        }
+        self.back.push(self.target.clone());
+        let path = self.target.path.clone();
+        self.go(Target { path, rev });
     }
 
     fn reload(&mut self) {
@@ -245,11 +291,16 @@ impl BlameView {
             self.events.toast("Commit hash copied");
         }
         if history {
-            let mut view = HistoryView::new(self.repo.clone(), self.target.path.clone(), &self.ctx);
-            if !new {
-                view = view.at(line.hash.clone());
+            if self.embedded {
+                self.history_request = Some((!new).then(|| line.hash.clone()));
+            } else {
+                let mut view =
+                    HistoryView::new(self.repo.clone(), self.target.path.clone(), &self.ctx);
+                if !new {
+                    view = view.at(line.hash.clone());
+                }
+                self.events.push(FeatureEvent::Open(Box::new(view)));
             }
-            self.events.push(FeatureEvent::Open(Box::new(view)));
         }
         if let Some(what) = follow {
             self.follow(what, line.hash);
@@ -268,7 +319,8 @@ impl BlameView {
         };
         let cw = code::char_width(ui);
         let width = ui.available_width();
-        let gutter = INFO + cw * 6.0 + 16.0;
+        let info_w = if self.show_blame { INFO } else { 0.0 };
+        let gutter = info_w + cw * 6.0 + 16.0;
         let visible = width - gutter;
         let max_x = data.columns as f32 * cw + 40.0 - visible;
         code::scroll_x(ui, ui.available_rect_before_wrap(), &mut self.offset_x, max_x);
@@ -290,51 +342,59 @@ impl BlameView {
                         ui.allocate_exact_size(vec2(width, code::ROW), Sense::click());
                     let first = data.starts[i];
                     let new = uncommitted(&line.hash);
-                    let info = egui::Rect::from_min_size(rect.min, vec2(INFO, rect.height()));
-                    ui.painter().rect_filled(info, 0.0, p.sidebar_bg);
+                    if self.show_blame {
+                        let info = egui::Rect::from_min_size(rect.min, vec2(INFO, rect.height()));
+                        ui.painter().rect_filled(info, 0.0, p.sidebar_bg);
+                    }
                     if selected_hash == Some(line.hash.as_str()) {
                         ui.painter().rect_filled(rect, 0.0, p.accent.gamma_multiply(0.14));
                     } else if response.hovered() {
                         ui.painter().rect_filled(rect, 0.0, p.hover.gamma_multiply(0.6));
                     }
-                    // Newer commits are more intense.
-                    let (oldest, newest) = data.ages;
-                    let age = if newest > oldest {
-                        (line.timestamp - oldest) as f32 / (newest - oldest) as f32
-                    } else {
-                        1.0
-                    };
-                    let color =
-                        if new { p.modified } else { p.accent.gamma_multiply(0.2 + 0.8 * age) };
-                    let bar = egui::Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
-                    ui.painter().rect_filled(bar, 0.0, color);
                     let y = rect.center().y;
-                    if i == first {
-                        if i > 0 {
-                            let stroke = egui::Stroke::new(1.0, p.border);
-                            ui.painter().hline(rect.x_range(), rect.top(), stroke);
+                    if self.show_blame {
+                        // Newer commits are more intense.
+                        let (oldest, newest) = data.ages;
+                        let age = if newest > oldest {
+                            (line.timestamp - oldest) as f32 / (newest - oldest) as f32
+                        } else {
+                            1.0
+                        };
+                        let color =
+                            if new { p.modified } else { p.accent.gamma_multiply(0.2 + 0.8 * age) };
+                        let bar = egui::Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
+                        ui.painter().rect_filled(bar, 0.0, color);
+                        if i == first {
+                            if i > 0 {
+                                let stroke = egui::Stroke::new(1.0, p.border);
+                                ui.painter().hline(rect.x_range(), rect.top(), stroke);
+                            }
+                            let who = if new { "Uncommitted" } else { line.author.as_str() };
+                            widgets::text_line(
+                                ui.painter(),
+                                pos2(rect.left() + 10.0, y),
+                                INFO - 110.0,
+                                &[
+                                    (who, semibold(11.5), p.text),
+                                    ("  ", FontId::proportional(11.5), p.text_dim),
+                                    // git invents a summary for uncommitted lines.
+                                    (
+                                        if new { "" } else { &line.subject },
+                                        FontId::proportional(11.5),
+                                        p.text_dim,
+                                    ),
+                                ],
+                            );
+                            // Date without the time.
+                            let day = line.date.rsplit_once(' ').map_or("", |(d, _)| d);
+                            ui.painter().text(
+                                pos2(rect.left() + INFO - 8.0, y),
+                                egui::Align2::RIGHT_CENTER,
+                                day,
+                                FontId::proportional(11.0),
+                                p.text_dim,
+                            );
                         }
-                        let who = if new { "Uncommitted" } else { line.author.as_str() };
-                        widgets::text_line(
-                            ui.painter(),
-                            pos2(rect.left() + 10.0, y),
-                            INFO - 110.0,
-                            &[
-                                (who, semibold(11.5), p.text),
-                                ("  ", FontId::proportional(11.5), p.text_dim),
-                                // git invents a summary for uncommitted lines.
-                                (if new { "" } else { &line.subject }, FontId::proportional(11.5), p.text_dim),
-                            ],
-                        );
-                        // Date without the time.
-                        let day = line.date.rsplit_once(' ').map_or("", |(d, _)| d);
-                        ui.painter().text(
-                            pos2(rect.left() + INFO - 8.0, y),
-                            egui::Align2::RIGHT_CENTER,
-                            day,
-                            FontId::proportional(11.0),
-                            p.text_dim,
-                        );
                     }
                     code::number(ui, pos2(rect.left() + gutter - 12.0, y), line.line);
                     let mut text = rect;
@@ -394,17 +454,19 @@ impl Feature for BlameView {
         let mut history = false;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let close = common::header(ui, &format!("Blame {name}"), &context, true, |ui| {
-                history = ui.button("History").clicked();
-                if !self.back.is_empty() {
-                    back = ui.button("Back").clicked();
+            if !self.embedded {
+                let close = common::header(ui, &format!("Blame {name}"), &context, true, |ui| {
+                    history = ui.button("History").clicked();
+                    if !self.back.is_empty() {
+                        back = ui.button("Back").clicked();
+                    }
+                    if self.load.running() || self.follow.running() {
+                        ui.spinner();
+                    }
+                });
+                if close {
+                    self.events.push(FeatureEvent::Close);
                 }
-                if self.load.running() || self.follow.running() {
-                    ui.spinner();
-                }
-            });
-            if close {
-                self.events.push(FeatureEvent::Close);
             }
             self.footer(ui);
             self.body(ui);
@@ -419,7 +481,7 @@ impl Feature for BlameView {
         if common::escape(&ctx) {
             if self.selected.is_some() {
                 self.selected = None;
-            } else {
+            } else if !self.embedded {
                 self.events.push(FeatureEvent::Close);
             }
         }

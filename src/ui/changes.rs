@@ -54,6 +54,8 @@ pub struct Changes {
     /// Status revision, layout, and filter the rows were built from.
     built: Option<(u64, bool, String)>,
     pub filter: String,
+    pub filter_open: bool,
+    pub focus_filter: bool,
     files: [Vec<FileChange>; 3],
     rows: Vec<Row>,
     collapsed: HashSet<Section>,
@@ -300,22 +302,49 @@ impl App {
         let Some(status) = &state.status else { return };
         let writable = state.allows(&Op::StageAll);
         let flat = self.config.flat_changes;
-        let has_any = !status.staged.is_empty() || !status.unstaged.is_empty();
-        if has_any || !self.view.changes.filter.is_empty() {
-            let p = Palette::of(ui);
-            ui.horizontal(|ui| {
-                let has_q = !self.view.changes.filter.is_empty();
-                let w = (ui.available_width() - if has_q { 22.0 } else { 0.0 }).max(60.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.view.changes.filter)
-                        .hint_text("Filter changed files…")
-                        .desired_width(w),
-                );
-                if has_q && widgets::icon_button(ui, Icon::Close, "Clear filter").clicked() {
-                    self.view.changes.filter.clear();
-                }
-                let _ = p;
-            });
+        if self.view.changes.filter_open {
+            let yellow = if ui.visuals().dark_mode {
+                egui::Color32::from_rgb(0xf5, 0xc4, 0x00)
+            } else {
+                egui::Color32::from_rgb(0xd9, 0x8a, 0x00)
+            };
+            let filter_id = egui::Id::unique("changes-filter");
+            let has_q = !self.view.changes.filter.is_empty();
+            let row_w = ui.available_width();
+            ui.allocate_ui_with_layout(
+                vec2(row_w, 28.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    let close_tip = if has_q { "Clear filter" } else { "Hide filter" };
+                    if widgets::icon_button(ui, Icon::Close, close_tip).clicked() {
+                        if has_q {
+                            self.view.changes.filter.clear();
+                            self.view.changes.focus_filter = true;
+                        } else {
+                            self.view.changes.filter_open = false;
+                        }
+                    }
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.view.changes.filter)
+                            .id(filter_id)
+                            .hint_text("Filter changed files…")
+                            .desired_width(f32::INFINITY)
+                            .clip_text(true)
+                            .margin(egui::Margin::symmetric(8, 5)),
+                    );
+                    if std::mem::take(&mut self.view.changes.focus_filter) {
+                        resp.request_focus();
+                    }
+                    if has_q {
+                        ui.painter().rect_stroke(
+                            resp.rect,
+                            4.0,
+                            Stroke::new(1.8, yellow),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                },
+            );
             ui.add_space(4.0);
         }
         let list = &mut self.view.changes;

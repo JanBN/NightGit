@@ -11,6 +11,7 @@ pub mod compare;
 pub mod console;
 pub mod details;
 pub mod dialogs;
+pub mod files;
 pub mod fonts;
 pub mod jobs;
 pub mod nav;

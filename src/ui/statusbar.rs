@@ -60,7 +60,7 @@ impl App {
                             ui,
                             Icon::Publish,
                             "Publish",
-                            p.accent,
+                            p.added,
                             "Publish branch (push and set upstream)",
                         )
                         .clicked()
@@ -75,7 +75,9 @@ impl App {
                             (0, b) => format!("↓{b}"),
                             (a, b) => format!("↑{a} ↓{b}"),
                         };
-                        let color = if status.ahead > 0 || status.behind > 0 {
+                        let color = if status.ahead > 0 {
+                            p.added
+                        } else if status.behind > 0 {
                             p.accent
                         } else {
                             p.text_dim
@@ -187,7 +189,7 @@ impl App {
                 }
 
                 ui.label(
-                    RichText::new("Ctrl+B Sidebars  ·  Ctrl+P Repos")
+                    RichText::new("Ctrl+B Sidebars  ·  Ctrl+P Files")
                         .font(FontId::proportional(11.0))
                         .color(p.text_dim),
                 );

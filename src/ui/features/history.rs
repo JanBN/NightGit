@@ -23,6 +23,7 @@ pub struct HistoryView {
     diff: Option<DiffTool>,
     scroll_to: bool,
     events: Events,
+    embedded: bool,
 }
 
 impl HistoryView {
@@ -38,9 +39,38 @@ impl HistoryView {
             diff: None,
             scroll_to: false,
             events: Events::default(),
+            embedded: false,
         };
         view.reload();
         view
+    }
+
+    pub fn embedded(mut self) -> Self {
+        self.embedded = true;
+        self
+    }
+
+    pub fn select_hash(&mut self, hash: &str) {
+        self.selected = Some(hash.to_string());
+        self.scroll_to = true;
+        if let Some(i) = self.index() {
+            self.select(i);
+        }
+    }
+
+    pub fn selected_revision(&self) -> Option<&FileRevision> {
+        self.index().and_then(|i| self.list().get(i))
+    }
+
+    pub fn is_busy(&self) -> bool {
+        self.load.running()
+    }
+
+    pub fn commit_count(&self) -> Option<usize> {
+        match &self.revisions {
+            Some(Ok(list)) => Some(list.len()),
+            _ => None,
+        }
     }
 
     /// Select this commit once the history has loaded.
@@ -174,7 +204,7 @@ impl Feature for HistoryView {
     fn show(&mut self, ui: &mut egui::Ui) -> FeatureEvent {
         let ctx = ui.ctx().clone();
         self.poll();
-        if common::keys_free(&ctx) {
+        if !self.embedded && common::keys_free(&ctx) {
             let up = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp));
             let down = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown));
             if (up || down)
@@ -195,35 +225,40 @@ impl Feature for HistoryView {
             Some(Ok(list)) => format!("{dir}   ·   {} commit(s)", list.len()),
             _ => dir.to_string(),
         };
-        let selected = self.index().map(|i| self.list()[i].clone());
-        let mut blame = false;
-        let mut copy = false;
-        let close = ui
-            .scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                common::header(ui, &format!("History of {name}"), &count, true, |ui| {
-                    let some = selected.is_some();
-                    blame = common::button(ui, some, "Blame at this commit").clicked();
-                    copy = common::button(ui, some, "Copy hash").clicked();
-                    if self.load.running() {
-                        ui.spinner();
-                    }
+        if !self.embedded {
+            let selected = self.index().map(|i| self.list()[i].clone());
+            let mut blame = false;
+            let mut copy = false;
+            let close = ui
+                .scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    common::header(ui, &format!("History of {name}"), &count, true, |ui| {
+                        let some = selected.is_some();
+                        blame = common::button(ui, some, "Blame at this commit").clicked();
+                        copy = common::button(ui, some, "Copy hash").clicked();
+                        if self.load.running() {
+                            ui.spinner();
+                        }
+                    })
                 })
-            })
-            .inner;
-        if let Some(r) = selected {
-            if copy {
-                ctx.copy_text(r.commit.hash.clone());
-                self.events.toast("Commit hash copied");
+                .inner;
+            if let Some(r) = selected {
+                if copy {
+                    ctx.copy_text(r.commit.hash.clone());
+                    self.events.toast("Commit hash copied");
+                }
+                if blame {
+                    let view = BlameView::new(
+                        self.repo.clone(),
+                        r.change.path.clone(),
+                        Some(r.commit.hash.clone()),
+                        &ctx,
+                    );
+                    self.events.push(FeatureEvent::Open(Box::new(view)));
+                }
             }
-            if blame {
-                let view = BlameView::new(
-                    self.repo.clone(),
-                    r.change.path.clone(),
-                    Some(r.commit.hash.clone()),
-                    &ctx,
-                );
-                self.events.push(FeatureEvent::Open(Box::new(view)));
+            if close || common::escape(&ctx) {
+                self.events.push(FeatureEvent::Close);
             }
         }
         match &self.revisions {
@@ -251,10 +286,11 @@ impl Feature for HistoryView {
                 }
             }
         }
-        if close || common::escape(&ctx) {
-            self.events.push(FeatureEvent::Close);
+        if self.embedded {
+            self.events.next(&ctx)
+        } else {
+            self.events.next(&ctx)
         }
-        self.events.next(&ctx)
     }
 
     fn refresh(&mut self) {

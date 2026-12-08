@@ -112,6 +112,7 @@ impl KeyBinding {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShortcutAction {
     CommandPalette,
+    QuickOpenFile,
     OpenSettings,
     QuickSwitchRepo,
     ToggleRepos,
@@ -134,8 +135,9 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 20] = [
+    pub const ALL: [ShortcutAction; 21] = [
         ShortcutAction::CommandPalette,
+        ShortcutAction::QuickOpenFile,
         ShortcutAction::OpenSettings,
         ShortcutAction::QuickSwitchRepo,
         ShortcutAction::ToggleRepos,
@@ -160,6 +162,7 @@ impl ShortcutAction {
     pub fn id(self) -> &'static str {
         match self {
             Self::CommandPalette => "command_palette",
+            Self::QuickOpenFile => "quick_open_file",
             Self::OpenSettings => "open_settings",
             Self::QuickSwitchRepo => "quick_switch_repo",
             Self::ToggleRepos => "toggle_repos",
@@ -189,6 +192,7 @@ impl ShortcutAction {
     pub fn label(self) -> &'static str {
         match self {
             Self::CommandPalette => "Command Palette",
+            Self::QuickOpenFile => "Quick Open File",
             Self::OpenSettings => "Open Settings",
             Self::QuickSwitchRepo => "Switch Repository",
             Self::ToggleRepos => "Toggle Repositories Sidebar",
@@ -217,8 +221,9 @@ impl ShortcutAction {
         const ALT: Modifiers = Modifiers::ALT;
         match self {
             Self::CommandPalette => KeyBinding::new(CMD, Key::K),
+            Self::QuickOpenFile => KeyBinding::new(CMD, Key::P),
             Self::OpenSettings => KeyBinding::new(CMD, Key::Comma),
-            Self::QuickSwitchRepo => KeyBinding::new(CMD, Key::P),
+            Self::QuickSwitchRepo => KeyBinding::new(CMD_SHIFT, Key::O),
             Self::ToggleRepos => KeyBinding::new(CMD, Key::Num1),
             Self::ToggleScm => KeyBinding::new(CMD, Key::Num2),
             Self::CycleSidebars => KeyBinding::new(CMD, Key::B),
@@ -246,6 +251,10 @@ pub struct SettingsDb {
     pub diff_side_by_side: bool,
     pub ui_scale: f32,
     pub compact_mode: bool,
+    /// Commit details panel shows changed files as a collapsible folder tree instead of flat.
+    pub details_tree: bool,
+    /// Custom width of the left (files) pane in the commit details panel; `None` uses the default.
+    pub details_split_width: Option<f32>,
     /// Only shortcuts that differ from their default are stored here and in SQLite.
     pub custom_shortcuts: HashMap<ShortcutAction, KeyBinding>,
     /// Favorite branches per repository (keyed by normalized `path_key`).
@@ -262,6 +271,8 @@ impl Default for SettingsDb {
             diff_side_by_side: false,
             ui_scale: 1.0,
             compact_mode: false,
+            details_tree: false,
+            details_split_width: None,
             custom_shortcuts: HashMap::new(),
             favorite_branches: HashMap::new(),
             azure_custom_hosts: Vec::new(),
@@ -302,6 +313,17 @@ impl SettingsDb {
                 }
                 "compact_mode" => {
                     store.compact_mode = v == "1" || v == "true";
+                }
+                "details_tree" => {
+                    store.details_tree = v == "1" || v == "true";
+                }
+                "details_split_width" => {
+                    if let Ok(w) = v.parse::<f32>()
+                        && w.is_finite()
+                        && w >= 120.0
+                    {
+                        store.details_split_width = Some(w);
+                    }
                 }
                 "azure_custom_hosts" => {
                     store.azure_custom_hosts = v
@@ -354,6 +376,20 @@ impl SettingsDb {
     pub fn set_compact_mode(&mut self, compact: bool) {
         self.compact_mode = compact;
         self.save_pref("compact_mode", if compact { "1" } else { "0" });
+    }
+
+    pub fn set_details_tree(&mut self, tree: bool) {
+        self.details_tree = tree;
+        self.save_pref("details_tree", if tree { "1" } else { "0" });
+    }
+
+    pub fn set_details_split_width(&mut self, width: Option<f32>) {
+        let width = width.filter(|w| w.is_finite() && *w >= 120.0);
+        self.details_split_width = width;
+        match width {
+            Some(w) => self.save_pref("details_split_width", &format!("{w:.1}")),
+            None => self.delete_pref("details_split_width"),
+        }
     }
 
     pub fn set_azure_custom_hosts(&mut self, hosts: Vec<String>) {
@@ -442,6 +478,14 @@ impl SettingsDb {
                 "INSERT OR REPLACE INTO preferences (key, value) VALUES (?1, ?2)",
                 &[key, value],
             );
+        }
+    }
+
+    fn delete_pref(&self, key: &str) {
+        if let Some(path) = &self.path
+            && let Some(db) = SqliteDb::open(path)
+        {
+            db.exec_params("DELETE FROM preferences WHERE key = ?1", &[key]);
         }
     }
 }

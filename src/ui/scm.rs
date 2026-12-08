@@ -27,6 +27,7 @@ impl App {
 
         let flat = self.config.flat_changes;
         let mut toggle_view = false;
+        let mut toggle_filter = false;
         let mut collapse = false;
         ui.horizontal(|ui| {
             ui.label(
@@ -47,6 +48,26 @@ impl App {
                     (Icon::List, "View changes as a list")
                 };
                 toggle_view = widgets::icon_button(ui, icon, tip).clicked();
+                let filter_tip = if self.view.changes.filter_open {
+                    "Hide changed files filter"
+                } else {
+                    "Filter changed files"
+                };
+                let search_resp = widgets::icon_button(ui, Icon::Search, filter_tip);
+                if !self.view.changes.filter.is_empty() {
+                    let yellow = if ui.visuals().dark_mode {
+                        egui::Color32::from_rgb(0xf5, 0xc4, 0x00)
+                    } else {
+                        egui::Color32::from_rgb(0xd9, 0x8a, 0x00)
+                    };
+                    ui.painter().rect_stroke(
+                        search_resp.rect,
+                        5.0,
+                        egui::Stroke::new(1.5, yellow),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                toggle_filter = search_resp.clicked();
             });
         });
         if collapse {
@@ -56,6 +77,12 @@ impl App {
         if toggle_view {
             self.config.flat_changes = !flat;
             self.save_config();
+        }
+        if toggle_filter {
+            self.view.changes.filter_open = !self.view.changes.filter_open;
+            if self.view.changes.filter_open {
+                self.view.changes.focus_filter = true;
+            }
         }
         let Some(state) = self.repos.get(&repo) else {
             return;
