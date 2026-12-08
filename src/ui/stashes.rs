@@ -1,0 +1,409 @@
+//! Stash page: the list on the left, the files of the selected stash on the right.
+use crate::app::App;
+use crate::git::{self, Stash};
+use crate::model::{ChangeKind, FileChange};
+use crate::theme::Palette;
+use crate::ui::dialogs::Dialog;
+use crate::ui::fonts::semibold;
+use crate::ui::jobs::{Data, Op};
+use crate::ui::nav::{OverlayKind, Page, Slot, slot_content};
+use crate::ui::toasts::ToastKind;
+use crate::ui::widgets::{self, Icon};
+use egui::{Align2, FontId, Rect, RichText, Sense, pos2, vec2};
+use std::path::PathBuf;
+
+const ROW: f32 = 46.0;
+const FILE_ROW: f32 = 25.0;
+const SCM_HEADER: f32 = 24.0;
+const SCM_ROW: f32 = 26.0;
+
+#[derive(Clone, Copy)]
+enum Action {
+    Apply,
+    Pop,
+    Branch,
+    Drop,
+}
+
+impl App {
+    /// Keep a valid selection after the list was re-read.
+    pub(crate) fn keep_stash_selection(&mut self) {
+        let list = self.view.stash_list.items();
+        let selected = self.view.stash_selected.as_ref();
+        let keep = list.is_some_and(|l| l.iter().any(|s| Some(&s.hash) == selected));
+        if !keep {
+            match list.and_then(|l| l.first()).map(|s| s.hash.clone()) {
+                Some(hash) => self.select_stash(hash),
+                None => {
+                    self.view.stash_selected = None;
+                    self.view.stash_files = Slot::default();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn select_stash(&mut self, hash: String) {
+        let Some(repo) = self.selected().cloned() else {
+            return;
+        };
+        self.view.stash_selected = Some(hash.clone());
+        self.view.stash_files = Slot::default();
+        let id = self.id();
+        self.view.stash_files.start(id);
+        self.jobs.load(id, move || Data::StashFiles(git::stash_files(&repo, &hash)));
+    }
+
+    /// Dialog with the options of "git stash push".
+    pub(crate) fn new_stash(&mut self) {
+        let Some(repo) = self.selected().cloned() else {
+            return;
+        };
+        let Some(status) = self.selected_status() else {
+            return;
+        };
+        let mut files: Vec<FileChange> = status.staged.clone();
+        for change in &status.unstaged {
+            if !files.iter().any(|f| f.path == change.path) {
+                files.push(change.clone());
+            }
+        }
+        if files.is_empty() {
+            self.toasts.push(ToastKind::Info, "Nothing to stash", "");
+            return;
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        let untracked = files.iter().any(|f| f.kind == ChangeKind::Untracked);
+        self.dialog = Some(Dialog::StashSave {
+            repo,
+            message: String::new(),
+            untracked,
+            keep_index: false,
+            files: files.into_iter().map(|f| (f, true)).collect(),
+        });
+    }
+
+    pub(crate) fn stashes_ui(&mut self, ui: &mut egui::Ui) {
+        let p = Palette::of(ui);
+        let Some(repo) = self.selected().cloned() else {
+            return;
+        };
+        let mut save = false;
+        let dirty = self.selected_status().is_some_and(|s| s.change_count() > 0);
+        let loading = self.view.stash_list.loading;
+        widgets::page_header(ui, "Stashes", loading, |ui| {
+            save = ui.add_enabled(dirty, egui::Button::new("Stash changes…")).clicked();
+        });
+        if save {
+            self.new_stash();
+        }
+
+        let Some(list) = slot_content(ui, &self.view.stash_list) else {
+            return;
+        };
+        if list.is_empty() {
+            widgets::empty_state(ui, "No stashes", "Stashed work in progress shows up here.");
+            return;
+        }
+        let selected = self.view.stash_selected.clone();
+        let idle = self.repos.get(&repo).is_some_and(|s| s.task.is_none());
+        let opened = match self.view.overlay.as_ref().map(|o| &o.kind) {
+            Some(OverlayKind::CommitFile { path, .. }) => Some(path.clone()),
+            _ => None,
+        };
+
+        let mut pick = None;
+        let mut action: Option<(Action, Stash)> = None;
+        let mut open: Option<(Vec<crate::model::FileChange>, usize, String)> = None;
+        let height = ui.available_height();
+        let width = (ui.available_width() * 0.45).clamp(260.0, 520.0);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                vec2(width, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_size(vec2(width, height));
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    egui::ScrollArea::vertical()
+                        .id_salt("stash-list")
+                        .auto_shrink([false, false])
+                        .show_rows(ui, ROW, list.len(), |ui, range| {
+                            for s in &list[range] {
+                                let is_selected = selected.as_ref() == Some(&s.hash);
+                                let (rect, response) = widgets::list_row(ui, ROW, is_selected);
+                                widgets::text_line(
+                                    ui.painter(),
+                                    pos2(rect.left() + 10.0, rect.top() + 15.0),
+                                    rect.width() - 20.0,
+                                    &[(&s.message, semibold(13.0), p.text)],
+                                );
+                                let meta = format!(
+                                    "stash@{{{}}}  ·  {}  ·  {}",
+                                    s.index,
+                                    s.branch.as_deref().unwrap_or("detached"),
+                                    s.date
+                                );
+                                widgets::text_line(
+                                    ui.painter(),
+                                    pos2(rect.left() + 10.0, rect.bottom() - 14.0),
+                                    rect.width() - 20.0,
+                                    &[(&meta, FontId::proportional(11.5), p.text_dim)],
+                                );
+                                if response.clicked() || response.secondary_clicked() {
+                                    pick = Some(s.hash.clone());
+                                }
+                                response.context_menu(|ui| {
+                                    stash_context_menu(ui, idle, s, &mut action);
+                                });
+                            }
+                        });
+                },
+            );
+            ui.separator();
+            ui.vertical(|ui| {
+                let Some(stash) = list.iter().find(|s| selected.as_ref() == Some(&s.hash)) else {
+                    return;
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled_ui(idle, |ui| {
+                        if widgets::primary_button(ui, "Apply", 72.0)
+                            .on_hover_text("Restore the changes and keep the stash")
+                            .clicked()
+                        {
+                            action = Some((Action::Apply, stash.clone()));
+                        }
+                        if ui
+                            .button("Pop")
+                            .on_hover_text("Restore the changes and remove the stash")
+                            .clicked()
+                        {
+                            action = Some((Action::Pop, stash.clone()));
+                        }
+                        if ui.button("Branch…").clicked() {
+                            action = Some((Action::Branch, stash.clone()));
+                        }
+                        if ui.button(RichText::new("Drop…").color(p.deleted)).clicked() {
+                            action = Some((Action::Drop, stash.clone()));
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                let Some(files) = slot_content(ui, &self.view.stash_files) else {
+                    return;
+                };
+                ui.label(
+                    RichText::new(format!("{} file(s)", files.len()))
+                        .font(semibold(12.5))
+                        .color(p.text_dim),
+                );
+                ui.spacing_mut().item_spacing.y = 0.0;
+                egui::ScrollArea::vertical()
+                    .id_salt(("stash-files", &stash.hash))
+                    .auto_shrink([false, false])
+                    .show_rows(ui, FILE_ROW, files.len(), |ui, range| {
+                        for row_idx in range {
+                            let file = &files[row_idx];
+                            let (rect, response) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), FILE_ROW),
+                                Sense::click(),
+                            );
+                            if opened.as_ref() == Some(&file.path) {
+                                ui.painter().rect_filled(rect, 5.0, p.selected);
+                            } else if response.hovered() {
+                                ui.painter().rect_filled(rect, 5.0, p.hover);
+                            }
+                            widgets::file_row(ui, rect, file, 0.0);
+                            if response.on_hover_text(&file.path).clicked() {
+                                open = Some((files.clone(), row_idx, stash.hash.clone()));
+                            }
+                        }
+                    });
+            });
+        });
+
+        if let Some(hash) = pick
+            && selected.as_ref() != Some(&hash)
+        {
+            self.select_stash(hash);
+        }
+        if let Some((files, index, hash)) = open {
+            self.open_readonly_in_list(files, index, hash);
+        }
+        if let Some((what, s)) = action {
+            self.run_stash_action(repo, what, s);
+        }
+    }
+
+    fn run_stash_action(&mut self, repo: PathBuf, what: Action, s: Stash) {
+        let (index, hash) = (s.index, s.hash);
+        match what {
+            Action::Apply => self.run_op(repo, Op::StashApply { index, hash }),
+            Action::Pop => self.run_op(repo, Op::StashPopAt { index, hash }),
+            Action::Branch => {
+                self.dialog = Some(Dialog::StashBranch { repo, index, hash, name: String::new() })
+            }
+            Action::Drop => {
+                let text = format!("Drop stash@{{{index}}}: {}?", s.message);
+                let mut dialog = Dialog::confirm(repo, Op::StashDrop { index, hash });
+                dialog.set_text(text);
+                self.dialog = Some(dialog);
+            }
+        }
+    }
+
+    /// Height reserved for the collapsible Stashes section in the Source Control sidebar.
+    pub(crate) fn scm_stashes_height(&self, avail_h: f32) -> f32 {
+        let count = self.view.stash_list.items().map_or(0, Vec::len);
+        if self.view.stashes_collapsed || count == 0 {
+            return SCM_HEADER;
+        }
+        let needed = SCM_HEADER + count as f32 * SCM_ROW;
+        let cap = (avail_h * 0.4).clamp(110.0, 220.0);
+        needed.min(cap)
+    }
+
+    /// Collapsible Stashes section at the bottom of the Source Control sidebar.
+    pub(crate) fn scm_stashes_ui(&mut self, ui: &mut egui::Ui, repo: &PathBuf) {
+        let p = Palette::of(ui);
+        let idle = self.repos.get(repo).is_some_and(|s| s.task.is_none());
+        let dirty = self.selected_status().is_some_and(|s| s.change_count() > 0);
+        let list = self.view.stash_list.items().cloned().unwrap_or_default();
+        let collapsed = self.view.stashes_collapsed || list.is_empty();
+        let selected = self.view.stash_selected.clone();
+
+        ui.spacing_mut().item_spacing.y = 0.0;
+
+        // Section header matching Source Control's Staged/Changes headers.
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), SCM_HEADER), Sense::click());
+        let hovered = ui.rect_contains_pointer(rect);
+        let y = rect.center().y;
+        let indent = rect.left() + 4.0;
+        if hovered {
+            ui.painter().rect_filled(rect, 5.0, p.hover);
+        }
+        let chev = Rect::from_center_size(pos2(indent + 6.0, y), vec2(12.0, 12.0));
+        let icon = if collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
+        widgets::paint_icon(ui.painter(), chev, icon, p.text_dim);
+
+        let drawn = ui.painter().text(
+            pos2(indent + 16.0, y),
+            Align2::LEFT_CENTER,
+            "Stashes",
+            semibold(12.5),
+            p.text,
+        );
+        let count = list.len().to_string();
+        widgets::badge(
+            ui.painter(),
+            drawn.right() + 14.0 + 7.0 * count.len() as f32,
+            y,
+            &count,
+            p.border,
+            p.text_dim,
+        );
+
+        let add_rect = Rect::from_center_size(pos2(rect.right() - 12.0, y), vec2(22.0, 22.0));
+        let add_id = ui.scope_id().with("scm-stash-add");
+        let add_clicked = ui
+            .add_enabled_ui(idle && dirty, |ui| {
+                widgets::icon_button_at(ui, add_rect, add_id, Icon::Plus, "Stash changes…").clicked()
+            })
+            .inner;
+
+        if response.clicked() && !list.is_empty() {
+            self.view.stashes_collapsed = !self.view.stashes_collapsed;
+        }
+        if add_clicked {
+            self.new_stash();
+        }
+        if collapsed {
+            return;
+        }
+
+        let mut pick = None;
+        let mut action: Option<(Action, Stash)> = None;
+        egui::ScrollArea::vertical()
+            .id_salt("scm-stashes")
+            .auto_shrink([false, false])
+            .show_rows(ui, SCM_ROW, list.len(), |ui, range| {
+                for s in &list[range] {
+                    let (rect, response) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), SCM_ROW), Sense::click());
+                    let is_selected =
+                        self.page == Page::Stashes && selected.as_ref() == Some(&s.hash);
+                    if is_selected {
+                        ui.painter().rect_filled(rect, 5.0, p.selected);
+                    } else if response.hovered() {
+                        ui.painter().rect_filled(rect, 5.0, p.hover);
+                    }
+
+                    let y = rect.center().y;
+                    let icon_rect =
+                        Rect::from_center_size(pos2(rect.left() + 14.0, y), vec2(14.0, 14.0));
+                    widgets::paint_icon(ui.painter(), icon_rect, Icon::Stash, p.text_dim);
+
+                    let idx = format!("stash@{{{}}}", s.index);
+                    let idx_w = 56.0;
+                    let msg_x = rect.left() + 26.0;
+                    let msg_w = (rect.right() - msg_x - idx_w - 8.0).max(40.0);
+                    widgets::text_line(
+                        ui.painter(),
+                        pos2(msg_x, y),
+                        msg_w,
+                        &[(&s.message, FontId::proportional(12.5), p.text)],
+                    );
+                    ui.painter().text(
+                        pos2(rect.right() - 8.0, y),
+                        Align2::RIGHT_CENTER,
+                        &idx,
+                        FontId::proportional(11.0),
+                        p.text_dim,
+                    );
+
+                    let tip = format!(
+                        "{}\n{} · {} · {}\nClick to inspect · Right-click for actions",
+                        s.message,
+                        idx,
+                        s.branch.as_deref().unwrap_or("detached"),
+                        s.date
+                    );
+                    let response = response.on_hover_text(tip);
+                    if response.clicked() {
+                        pick = Some(s.hash.clone());
+                    }
+                    response.context_menu(|ui| {
+                        stash_context_menu(ui, idle, s, &mut action);
+                    });
+                }
+            });
+
+        if let Some(hash) = pick {
+            self.select_stash(hash);
+            if self.page != Page::Stashes {
+                self.go(Page::Stashes);
+            }
+        }
+        if let Some((what, s)) = action {
+            self.run_stash_action(repo.clone(), what, s);
+        }
+    }
+}
+
+fn stash_context_menu(
+    ui: &mut egui::Ui,
+    idle: bool,
+    s: &Stash,
+    action: &mut Option<(Action, Stash)>,
+) {
+    for (what, label) in [
+        (Action::Apply, "Apply"),
+        (Action::Pop, "Pop"),
+        (Action::Branch, "Create branch from stash…"),
+        (Action::Drop, "Drop…"),
+    ] {
+        if ui.add_enabled(idle, egui::Button::new(label)).clicked() {
+            *action = Some((what, s.clone()));
+            ui.close();
+        }
+    }
+}

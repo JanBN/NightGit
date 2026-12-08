@@ -1,0 +1,434 @@
+//! Small painted widgets. Icons are drawn with the painter so they never depend on font glyphs.
+use crate::model::{ChangeKind, FileChange};
+use crate::theme::Palette;
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::{
+    Color32, CursorIcon, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
+    Ui, pos2, vec2,
+};
+
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Plus,
+    Minus,
+    Discard,
+    Refresh,
+    Folder,
+    Close,
+    Sun,
+    Moon,
+    Fetch,
+    Pull,
+    Push,
+    Stash,
+    More,
+    ChevronDown,
+    ChevronRight,
+    Tree,
+    List,
+    GoToFile,
+}
+
+/// Paint an icon centred in `rect` (designed on a 16x16 grid).
+pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
+    let c = rect.center();
+    let s = Stroke::new(1.4, color);
+    let at = |x: f32, y: f32| pos2(c.x + x, c.y + y);
+    let line = |points: &[(f32, f32)]| {
+        painter.add(Shape::line(points.iter().map(|&(x, y)| at(x, y)).collect(), s));
+    };
+    // Arc in degrees, clockwise on screen.
+    let arc = |cx: f32, cy: f32, radius: f32, from: f32, to: f32| {
+        let points: Vec<Pos2> = (0..=24)
+            .map(|i| {
+                let a = (from + (to - from) * i as f32 / 24.0).to_radians();
+                at(cx + radius * a.cos(), cy + radius * a.sin())
+            })
+            .collect();
+        painter.add(Shape::line(points, s));
+    };
+    match icon {
+        Icon::Plus => {
+            line(&[(-4.5, 0.0), (4.5, 0.0)]);
+            line(&[(0.0, -4.5), (0.0, 4.5)]);
+        }
+        Icon::Minus => line(&[(-4.5, 0.0), (4.5, 0.0)]),
+        Icon::Close => {
+            line(&[(-4.0, -4.0), (4.0, 4.0)]);
+            line(&[(4.0, -4.0), (-4.0, 4.0)]);
+        }
+        Icon::Discard => {
+            // "Undo" arrow.
+            line(&[(-2.0, -5.5), (-5.0, -2.5), (-2.0, 0.5)]);
+            line(&[(-5.0, -2.5), (1.5, -2.5)]);
+            arc(1.5, 1.25, 3.75, -90.0, 90.0);
+            line(&[(1.5, 5.0), (-2.0, 5.0)]);
+        }
+        Icon::Refresh => {
+            arc(0.0, 0.0, 5.0, -30.0, 270.0);
+            line(&[(4.8, -6.0), (4.8, -2.0), (0.8, -2.0)]);
+        }
+        Icon::Folder => line(&[
+            (-6.0, -4.5),
+            (-1.5, -4.5),
+            (0.5, -2.5),
+            (6.0, -2.5),
+            (6.0, 4.5),
+            (-6.0, 4.5),
+            (-6.0, -4.5),
+        ]),
+        Icon::Sun => {
+            painter.circle_stroke(c, 3.0, s);
+            for i in 0..8 {
+                let a = (45.0 * i as f32).to_radians();
+                line(&[(5.0 * a.cos(), 5.0 * a.sin()), (7.0 * a.cos(), 7.0 * a.sin())]);
+            }
+        }
+        Icon::Moon => {
+            arc(0.0, 0.0, 5.5, 20.0, 250.0);
+            arc(3.6, -3.6, 5.1, 66.0, 204.0);
+        }
+        Icon::Fetch => {
+            line(&[(0.0, -6.0), (0.0, 2.0)]);
+            line(&[(-3.5, -1.5), (0.0, 2.0), (3.5, -1.5)]);
+            painter.circle_filled(at(0.0, 5.5), 1.4, color);
+        }
+        Icon::Pull => {
+            line(&[(0.0, -6.0), (0.0, 2.5)]);
+            line(&[(-3.5, -1.0), (0.0, 2.5), (3.5, -1.0)]);
+            line(&[(-5.0, 5.5), (5.0, 5.5)]);
+        }
+        Icon::Push => {
+            line(&[(0.0, 6.0), (0.0, -2.5)]);
+            line(&[(-3.5, 1.0), (0.0, -2.5), (3.5, 1.0)]);
+            line(&[(-5.0, -5.5), (5.0, -5.5)]);
+        }
+        Icon::More => {
+            for x in [-5.0, 0.0, 5.0] {
+                painter.circle_filled(at(x, 0.0), 1.4, color);
+            }
+        }
+        Icon::ChevronDown => line(&[(-4.0, -2.0), (0.0, 2.0), (4.0, -2.0)]),
+        Icon::ChevronRight => line(&[(-2.0, -4.0), (2.0, 0.0), (-2.0, 4.0)]),
+        Icon::List => {
+            for y in [-4.0, 0.0, 4.0] {
+                line(&[(-5.5, y), (5.5, y)]);
+            }
+        }
+        Icon::Tree => {
+            line(&[(-5.5, -4.5), (5.5, -4.5)]);
+            line(&[(-4.0, -4.5), (-4.0, 4.5), (-1.0, 4.5)]);
+            line(&[(-4.0, 0.0), (-1.0, 0.0)]);
+            line(&[(1.0, 0.0), (5.5, 0.0)]);
+            line(&[(1.0, 4.5), (5.5, 4.5)]);
+        }
+        Icon::GoToFile => {
+            line(&[(-1.0, -5.5), (-4.5, -5.5), (-4.5, 5.5), (4.5, 5.5), (4.5, 1.0)]);
+            line(&[(1.0, -5.5), (5.0, -5.5), (5.0, -1.5)]);
+            line(&[(5.0, -5.5), (0.0, -0.5)]);
+        }
+        Icon::Stash => {
+            line(&[(-6.0, -4.5), (6.0, -4.5), (6.0, -1.5), (-6.0, -1.5), (-6.0, -4.5)]);
+            line(&[(-5.0, -1.5), (-5.0, 5.0), (5.0, 5.0), (5.0, -1.5)]);
+            line(&[(-2.0, 1.5), (2.0, 1.5)]);
+        }
+    }
+}
+
+/// Five-pointed star, filled for favorites.
+pub fn paint_star(painter: &Painter, center: Pos2, radius: f32, color: Color32, filled: bool) {
+    let points: Vec<Pos2> = (0..10)
+        .map(|i| {
+            let a = (-90.0 + 36.0 * i as f32).to_radians();
+            let r = if i % 2 == 0 { radius } else { radius * 0.45 };
+            center + vec2(r * a.cos(), r * a.sin())
+        })
+        .collect();
+    if filled {
+        // A star is concave: fill it as a fan of triangles around the centre.
+        for i in 0..10 {
+            painter.add(Shape::convex_polygon(
+                vec![center, points[i], points[(i + 1) % 10]],
+                color,
+                Stroke::NONE,
+            ));
+        }
+    } else {
+        painter.add(Shape::closed_line(points, Stroke::new(1.2, color)));
+    }
+}
+
+/// Square frameless button showing an icon.
+pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    paint_icon_button(ui, rect, response, icon, tooltip)
+}
+
+/// Same as [`icon_button`], at an explicit position (for hover actions inside list rows).
+pub fn icon_button_at(ui: &mut Ui, rect: Rect, id: egui::Id, icon: Icon, tooltip: &str) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    paint_icon_button(ui, rect, response, icon, tooltip)
+}
+
+fn paint_icon_button(ui: &Ui, rect: Rect, response: Response, icon: Icon, tooltip: &str) -> Response {
+    let p = Palette::of(ui);
+    let enabled = ui.is_enabled();
+    if enabled && response.hovered() {
+        ui.painter().rect_filled(rect, 5.0, p.border);
+    }
+    let color = if enabled { p.text } else { p.text_dim.gamma_multiply(0.5) };
+    paint_icon(ui.painter(), rect, icon, color);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tooltip));
+    response.on_hover_text(tooltip)
+}
+
+/// Bordered button with icon, label and an optional count.
+pub fn tool_button(
+    ui: &mut Ui,
+    width: f32,
+    icon: Icon,
+    label: &str,
+    count: u32,
+    busy: bool,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    let p = Palette::of(ui);
+    let enabled = ui.is_enabled();
+    let visuals = if enabled {
+        *ui.style().interact(&response)
+    } else {
+        ui.visuals().widgets.inactive
+    };
+    ui.painter().rect(
+        rect,
+        visuals.corner_radius,
+        visuals.weak_bg_fill,
+        visuals.bg_stroke,
+        StrokeKind::Inside,
+    );
+    let color = if enabled { p.text } else { p.text_dim.gamma_multiply(0.6) };
+    let text = if count > 0 { format!("{label} {count}") } else { label.to_owned() };
+    let galley = ui.painter().layout_no_wrap(text, FontId::proportional(12.5), color);
+    let icon_width = 18.0;
+    // Drop the label when the panel is too narrow for it.
+    let show_label = galley.size().x + icon_width + 6.0 <= width;
+    let total = if show_label { icon_width + galley.size().x } else { 14.0 };
+    let left = rect.center().x - total / 2.0;
+    let icon_rect = Rect::from_center_size(pos2(left + 7.0, rect.center().y), vec2(16.0, 16.0));
+    if busy {
+        egui::Spinner::new().paint_at(ui, icon_rect.shrink(1.0));
+    } else {
+        let tint = if count > 0 && enabled { p.accent } else { color };
+        paint_icon(ui.painter(), icon_rect, icon, tint);
+    }
+    if show_label {
+        let pos = pos2(left + icon_width, rect.center().y - galley.size().y / 2.0);
+        ui.painter().galley(pos, galley, color);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if enabled { response.on_hover_cursor(CursorIcon::PointingHand) } else { response }
+}
+
+/// Filled accent button.
+pub fn primary_button(ui: &mut Ui, text: &str, width: f32) -> Response {
+    let p = Palette::of(ui);
+    ui.add(
+        egui::Button::new(
+            egui::RichText::new(text)
+                .color(p.accent_text)
+                .font(crate::ui::fonts::semibold(13.0)),
+        )
+        .fill(p.accent)
+        .stroke(Stroke::NONE)
+        .min_size(vec2(width, 30.0)),
+    )
+}
+
+/// Layout job of styled segments, truncated with an ellipsis at `max_width`.
+pub fn elided(max_width: f32, parts: &[(&str, FontId, Color32)]) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    for (text, font, color) in parts {
+        job.append(text, 0.0, TextFormat::simple(font.clone(), *color));
+    }
+    job.wrap = TextWrapping {
+        max_width: max_width.max(0.0),
+        max_rows: 1,
+        break_anywhere: true,
+        ..Default::default()
+    };
+    job
+}
+
+/// A label of styled segments that never exceeds the available width.
+pub fn elided_label(ui: &mut Ui, parts: &[(&str, FontId, Color32)]) -> Response {
+    let galley = ui.painter().layout_job(elided(ui.available_width(), parts));
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, Color32::PLACEHOLDER);
+    response
+}
+
+/// Paint one truncated line vertically centred on `left_center`.
+pub fn text_line(
+    painter: &Painter,
+    left_center: Pos2,
+    max_width: f32,
+    parts: &[(&str, FontId, Color32)],
+) {
+    let galley = painter.layout_job(elided(max_width, parts));
+    let pos = pos2(left_center.x, left_center.y - galley.size().y / 2.0);
+    painter.galley(pos, galley, Color32::PLACEHOLDER);
+}
+
+/// Rounded counter pill whose right edge is at `right`; returns its width.
+pub fn badge(
+    painter: &Painter,
+    right: f32,
+    center_y: f32,
+    text: &str,
+    fill: Color32,
+    fg: Color32,
+) -> f32 {
+    let galley = painter.layout_no_wrap(text.to_owned(), crate::ui::fonts::semibold(11.0), fg);
+    let width = (galley.size().x + 12.0).max(19.0);
+    let rect = Rect::from_min_size(pos2(right - width, center_y - 8.5), vec2(width, 17.0));
+    painter.rect_filled(rect, 8.5, fill);
+    painter.galley(rect.center() - galley.size() / 2.0, galley, fg);
+    width
+}
+
+pub fn kind_color(p: &Palette, kind: ChangeKind) -> Color32 {
+    match kind {
+        ChangeKind::Modified | ChangeKind::TypeChanged => p.modified,
+        ChangeKind::Added | ChangeKind::Untracked | ChangeKind::Copied => p.added,
+        ChangeKind::Deleted => p.deleted,
+        ChangeKind::Renamed => p.accent,
+        ChangeKind::Conflicted => p.conflict,
+    }
+}
+
+/// `("dir/sub", "file.rs")`
+pub fn split_path(path: &str) -> (&str, &str) {
+    let path = path.trim_end_matches('/');
+    match path.rsplit_once('/') {
+        Some((dir, name)) => (dir, name),
+        None => ("", path),
+    }
+}
+
+/// File row content: name, dimmed directory and the colored status letter at the right.
+pub fn file_row(ui: &Ui, rect: Rect, change: &FileChange, reserved_right: f32) {
+    let p = Palette::of(ui);
+    let (dir, name) = split_path(&change.path);
+    let y = rect.center().y;
+    ui.painter().text(
+        pos2(rect.right() - 12.0, y),
+        egui::Align2::CENTER_CENTER,
+        change.kind.letter(),
+        crate::ui::fonts::semibold(12.0),
+        kind_color(&p, change.kind),
+    );
+    let deleted = change.kind == ChangeKind::Deleted;
+    let name_color = if deleted { p.text_dim } else { p.text };
+    let mut name_format = TextFormat::simple(FontId::proportional(13.0), name_color);
+    if deleted {
+        name_format.strikethrough = Stroke::new(1.0, p.text_dim);
+    }
+    let mut job = elided(rect.width() - 34.0 - reserved_right, &[]);
+    job.append(name, 0.0, name_format);
+    job.append(dir, 7.0, TextFormat::simple(FontId::proportional(11.5), p.text_dim));
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        pos2(rect.left() + 10.0, y - galley.size().y / 2.0),
+        galley,
+        p.text,
+    );
+}
+
+/// Centred title + explanation for empty panels.
+pub fn empty_state(ui: &mut Ui, title: &str, text: &str) {
+    let p = Palette::of(ui);
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.3).min(160.0));
+        ui.label(egui::RichText::new(title).font(crate::ui::fonts::semibold(16.0)));
+        ui.add_space(2.0);
+        ui.add(egui::Label::new(egui::RichText::new(text).color(p.text_dim)).wrap());
+    });
+}
+
+/// Navigation tab with an accent underline; `count` > 0 adds a counter.
+pub fn tab(ui: &mut Ui, label: &str, count: usize, selected: bool) -> Response {
+    let p = Palette::of(ui);
+    let color = if selected { p.text } else { p.text_dim };
+    let font = crate::ui::fonts::semibold(13.0);
+    let text = if count > 0 { format!("{label}  {count}") } else { label.to_owned() };
+    let galley = ui.painter().layout_no_wrap(text, font, color);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(galley.size().x + 22.0, 30.0), Sense::click());
+    if response.hovered() && !selected {
+        ui.painter().rect_filled(rect.shrink2(vec2(1.0, 3.0)), 6.0, p.hover);
+    }
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+    if selected {
+        let line = Rect::from_min_max(
+            pos2(rect.left() + 8.0, rect.bottom() - 2.5),
+            pos2(rect.right() - 8.0, rect.bottom()),
+        );
+        ui.painter().rect_filled(line, 1.5, p.accent);
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, label)
+    });
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Small tinted label starting at `left`; returns the width used including a gap.
+pub fn pill(painter: &Painter, left: f32, center_y: f32, text: &str, color: Color32) -> f32 {
+    let galley = painter.layout_no_wrap(text.to_owned(), crate::ui::fonts::semibold(10.5), color);
+    let width = galley.size().x + 12.0;
+    let rect = Rect::from_min_size(pos2(left, center_y - 8.0), vec2(width, 16.0));
+    painter.rect_filled(rect, 8.0, color.gamma_multiply(0.15));
+    painter.galley(rect.center() - galley.size() / 2.0, galley, color);
+    width + 5.0
+}
+
+/// A clickable list row of the given height with selection / hover background.
+pub fn list_row(ui: &mut Ui, height: f32, selected: bool) -> (Rect, Response) {
+    let p = Palette::of(ui);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    let card = rect.shrink2(vec2(0.0, 1.0));
+    if selected {
+        ui.painter().rect_filled(card, 7.0, p.selected);
+    } else if ui.rect_contains_pointer(rect) {
+        ui.painter().rect_filled(card, 7.0, p.hover);
+    }
+    (rect, response)
+}
+
+/// Right-aligned widgets inside a painted row.
+pub fn row_actions<R>(
+    ui: &mut Ui,
+    rect: Rect,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id)
+            .max_rect(rect.shrink2(vec2(8.0, 0.0)))
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    add(&mut child)
+}
+
+/// Title bar of a management page: title, dimmed note and right-aligned controls.
+pub fn page_header(ui: &mut Ui, title: &str, loading: bool, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(title).font(crate::ui::fonts::semibold(16.0)));
+        if loading {
+            ui.add(egui::Spinner::new().size(14.0));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
+    });
+    ui.add_space(4.0);
+}

@@ -1,0 +1,27 @@
+//! Application UI: panels, widgets and background jobs.
+//!
+//! Panels are `impl App` blocks in their own modules.
+
+pub mod branches;
+pub mod bulk;
+pub mod changes;
+pub mod compare;
+pub mod details;
+pub mod dialogs;
+pub mod fonts;
+pub mod jobs;
+pub mod nav;
+pub mod palette;
+pub mod remotes;
+pub mod repos;
+pub mod scm;
+pub mod settings;
+pub mod stashes;
+pub mod statusbar;
+pub mod submodules;
+pub mod toasts;
+pub mod toolbar;
+pub mod watch;
+pub mod worktrees;
+pub mod widgets;
+pub mod features;

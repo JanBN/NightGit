@@ -1,0 +1,1426 @@
+//! Application state, background event handling and the top level layout.
+use crate::config::{Config, RepoEntry};
+use crate::settings_db::{SettingsDb, ShortcutAction};
+use crate::ui::palette::CommandPalette;
+use crate::ui::settings::SettingsModal;
+use crate::graph::{GraphAction, GraphView};
+use crate::launcher::Tool;
+use crate::git::{BranchInfo, Remote, Stash, Submodule, Worktree};
+use crate::model::*;
+use crate::theme::{self, Palette};
+use crate::ui::branches::{Scope, StatusFilter, Switcher};
+use crate::ui::bulk::Bulk;
+use crate::ui::changes::Changes;
+use crate::ui::compare::CompareState;
+use crate::ui::details::Details;
+use crate::ui::dialogs::Dialog;
+use crate::ui::jobs::{Done, Jobs, Msg, Op, Then};
+use crate::ui::nav::{Overlay, OverlayFileList, OverlayKind, Page, Slot};
+use crate::ui::toasts::{ToastKind, Toasts};
+use crate::ui::watch::RepoWatch;
+use crate::ui::{fonts, widgets::{self, Icon}};
+use egui::{Frame, Key, Margin, Modifiers, Panel};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+const REFRESH_FOCUSED: Duration = Duration::from_secs(5);
+const REFRESH_BACKGROUND: Duration = Duration::from_secs(20);
+const WATCH_DEBOUNCE: Duration = Duration::from_millis(300);
+const WATCH_MIN_INTERVAL: Duration = Duration::from_secs(1);
+const LOG_PAGE: usize = 500;
+
+/// Runtime state kept for every listed repository.
+#[derive(Default)]
+pub(crate) struct RepoState {
+    pub status: Option<RepoStatus>,
+    pub error: Option<String>,
+    /// Merge, rebase, ... in progress.
+    pub operation: Option<&'static str>,
+    /// Linked worktrees (of a main working tree).
+    pub linked: Vec<PathBuf>,
+    /// Bumped whenever the change lists differ.
+    pub revision: u64,
+    /// Last message git prepared for a merge / squash commit.
+    pending: Option<String>,
+    in_flight: bool,
+    /// Something changed while a status was running: run it once more.
+    again: bool,
+    /// Running operation that touches the index or working tree.
+    pub task: Option<Op>,
+    /// Running remote-only operation.
+    pub net: Option<Op>,
+    /// Queued index operations.
+    pub queued: usize,
+    /// Commit message draft.
+    pub draft: String,
+    pub amend: bool,
+}
+
+impl RepoState {
+    pub fn busy(&self) -> bool {
+        self.task.is_some() || self.net.is_some()
+    }
+
+    /// Whether `op` may start now without racing a running one.
+    pub fn allows(&self, op: &Op) -> bool {
+        self.task.is_none() && (!op.needs_idle_network() || self.net.is_none())
+    }
+}
+
+/// Everything that belongs to the currently selected repository.
+#[derive(Default)]
+pub(crate) struct View {
+    pub commits: Vec<Commit>,
+    pub graph: GraphView,
+    /// HEAD and change count last handed to the graph.
+    graph_key: (String, usize),
+    pub branches: Vec<Branch>,
+    pub authors: BTreeSet<String>,
+    pub log_options: LogOptions,
+    pub search: String,
+    log_generation: u64,
+    pub log_loading: bool,
+    log_again: bool,
+    pub log_loaded: bool,
+    pub log_error: Option<String>,
+    pub details: Option<Details>,
+    pub changes: Changes,
+    /// Feature view covering the current page.
+    pub overlay: Option<Overlay>,
+    pub overlay_files: Option<OverlayFileList>,
+    pub branch_list: Slot<(Vec<BranchInfo>, Vec<Remote>)>,
+    pub compare: CompareState,
+    pub stash_list: Slot<Vec<Stash>>,
+    pub stash_selected: Option<String>,
+    pub stash_files: Slot<Vec<FileChange>>,
+    pub stashes_collapsed: bool,
+    pub worktree_list: Slot<Vec<Worktree>>,
+    pub remote_list: Slot<Vec<Remote>>,
+    pub submodule_list: Slot<Vec<Submodule>>,
+}
+
+pub struct App {
+    pub(crate) config: Config,
+    pub(crate) settings: SettingsDb,
+    pub(crate) settings_modal: Option<SettingsModal>,
+    pub(crate) command_palette: Option<CommandPalette>,
+    pub(crate) jobs: Jobs,
+    rx: Receiver<Msg>,
+    pub(crate) repos: HashMap<PathBuf, RepoState>,
+    pub(crate) view: View,
+    pub(crate) tools: Vec<Tool>,
+    pub(crate) dialog: Option<Dialog>,
+    pub(crate) toasts: Toasts,
+    watch: Option<RepoWatch>,
+    watch_since: Option<Instant>,
+    watch_last: Instant,
+    last_refresh: Instant,
+    was_focused: bool,
+    next_id: u64,
+    /// Repository search box and list state.
+    pub(crate) filter: String,
+    pub(crate) only_changes: bool,
+    pub(crate) cursor: usize,
+    pub(crate) focus_filter: bool,
+    pub(crate) scanning: usize,
+    /// Folder dialog requested by a button: `Some(true)` = scan.
+    pub(crate) pick: Option<bool>,
+    /// Folder dialog requested by a field of the open dialog.
+    pub(crate) browse: bool,
+    pub(crate) ctx: egui::Context,
+    pub(crate) page: Page,
+    pub(crate) switcher: Option<Switcher>,
+    pub(crate) branch_filter: String,
+    pub(crate) branch_scope: Scope,
+    pub(crate) branch_status: StatusFilter,
+    pub(crate) branch_selected: HashSet<(String, bool)>,
+    pub(crate) bulk: Option<Bulk>,
+    /// Running clones.
+    pub(crate) cloning: usize,
+    /// A text field had the focus at the end of the last frame.
+    typing: bool,
+}
+
+/// Comparison key for paths on a case-insensitive file system.
+pub(crate) fn path_key(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
+}
+
+pub(crate) fn repo_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        fonts::install(&cc.egui_ctx);
+        theme::setup(&cc.egui_ctx);
+
+        let config = Config::load();
+        let settings = SettingsDb::load();
+        cc.egui_ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::unique("diff-split"), settings.diff_side_by_side);
+        });
+        let (jobs, rx) = Jobs::new(cc.egui_ctx.clone());
+        // The last selection may be a worktree that is not listed itself.
+        let repos = config
+            .repos
+            .iter()
+            .map(|r| &r.path)
+            .chain(config.selected.iter())
+            .map(|p| (p.clone(), RepoState::default()))
+            .collect();
+
+        let mut app = App {
+            config,
+            settings,
+            settings_modal: None,
+            command_palette: None,
+            jobs,
+            rx,
+            repos,
+            view: View::default(),
+            tools: Vec::new(),
+            dialog: None,
+            toasts: Toasts::default(),
+            watch: None,
+            watch_since: None,
+            watch_last: Instant::now(),
+            last_refresh: Instant::now(),
+            was_focused: true,
+            next_id: 0,
+            filter: String::new(),
+            only_changes: false,
+            cursor: 0,
+            focus_filter: false,
+            scanning: 0,
+            pick: None,
+            browse: false,
+            ctx: cc.egui_ctx.clone(),
+            page: Page::Graph,
+            switcher: None,
+            branch_filter: String::new(),
+            branch_scope: Scope::default(),
+            branch_status: StatusFilter::default(),
+            branch_selected: HashSet::new(),
+            bulk: None,
+            cloning: 0,
+            typing: false,
+        };
+        app.apply_theme(&cc.egui_ctx);
+        app.jobs.tools();
+
+        let selected = app
+            .config
+            .selected
+            .clone()
+            .filter(|p| app.repos.contains_key(p))
+            .or_else(|| app.config.repos.first().map(|r| r.path.clone()));
+        if let Some(path) = selected {
+            app.select(&cc.egui_ctx, path);
+        }
+        app.refresh_all();
+        if let Some(arg) = std::env::args_os().nth(1) {
+            app.jobs.add_repo(PathBuf::from(arg), true);
+        }
+        app
+    }
+
+    pub(crate) fn apply_theme(&self, ctx: &egui::Context) {
+        ctx.set_theme(self.settings.theme_mode.to_preference());
+    }
+
+    pub(crate) fn save_config(&mut self) {
+        if let Err(e) = self.config.save() {
+            self.toasts
+                .push(ToastKind::Error, "Could not save settings", e);
+        }
+    }
+
+    pub(crate) fn id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    pub(crate) fn selected(&self) -> Option<&PathBuf> {
+        self.config
+            .selected
+            .as_ref()
+            .filter(|p| self.repos.contains_key(*p))
+    }
+
+    pub(crate) fn selected_status(&self) -> Option<&RepoStatus> {
+        self.repos.get(self.selected()?)?.status.as_ref()
+    }
+
+    pub(crate) fn select(&mut self, ctx: &egui::Context, path: PathBuf) {
+        // Selecting the repository on screen again changes nothing.
+        let shown = self.watch.is_some() && self.config.selected.as_ref() == Some(&path);
+        if shown || !self.repos.contains_key(&path) {
+            return;
+        }
+        if self.has_unsaved_work() {
+            let ctx = ctx.clone();
+            self.leaving(move |app| app.select(&ctx, path));
+            return;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+            "{} — RustGit",
+            repo_name(&path)
+        )));
+        if self.config.selected.as_ref() != Some(&path) {
+            self.config.selected = Some(path.clone());
+            self.save_config();
+        }
+        self.view = View::default();
+        self.view.log_options.max_count = LOG_PAGE;
+        self.switcher = None;
+        self.branch_selected.clear();
+        self.watch = Some(RepoWatch::new(&path, ctx.clone()));
+        self.watch_since = None;
+        self.request_status(&path);
+        self.request_log();
+        self.jobs.branches(path);
+        // The page stays the same, which makes comparing repositories easy.
+        if self.page != Page::Stashes {
+            self.load_stashes();
+        }
+        self.reload_page();
+    }
+
+    /// The listed or known repository at this path.
+    pub(crate) fn known_repo(&self, path: &Path) -> Option<PathBuf> {
+        let key = path_key(path);
+        self.repos.keys().find(|p| path_key(p) == key).cloned()
+    }
+
+    /// The repository a worktree belongs to, as far as the sidebar knows.
+    pub(crate) fn main_tree_of(&self, repo: &Path) -> PathBuf {
+        let key = path_key(repo);
+        self.repos
+            .iter()
+            .find(|(_, s)| s.linked.iter().any(|p| path_key(p) == key))
+            .map_or_else(|| repo.to_path_buf(), |(p, _)| p.clone())
+    }
+
+    /// Drop state of worktrees that are gone from the sidebar.
+    fn prune_states(&mut self) {
+        let mut wanted: HashSet<PathBuf> = self.config.selected.iter().cloned().collect();
+        for entry in &self.config.repos {
+            wanted.insert(entry.path.clone());
+            if let Some(state) = self.repos.get(&entry.path) {
+                wanted.extend(state.linked.iter().cloned());
+            }
+        }
+        self.repos.retain(|path, _| wanted.contains(path));
+    }
+
+    pub(crate) fn remove_repo(&mut self, ctx: &egui::Context, path: &Path) {
+        let was_selected = self.config.selected.as_deref() == Some(path);
+        if was_selected && self.has_unsaved_work() {
+            let (ctx, path) = (ctx.clone(), path.to_path_buf());
+            self.leaving(move |app| app.remove_repo(&ctx, &path));
+            return;
+        }
+        self.config.repos.retain(|r| r.path != path);
+        self.repos.remove(path);
+        self.prune_states();
+        if was_selected {
+            self.config.selected = None;
+            self.view = View::default();
+            self.watch = None;
+            if let Some(next) = self.config.repos.first().map(|r| r.path.clone()) {
+                self.select(ctx, next);
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title("RustGit".into()));
+            }
+        }
+        self.save_config();
+        self.toasts.push(
+            ToastKind::Info,
+            format!("Removed {} from the list", repo_name(path)),
+            "No files were deleted.",
+        );
+    }
+
+    /// Ask for a fresh status; if one is already running it is repeated afterwards.
+    pub(crate) fn request_status(&mut self, path: &Path) {
+        let urgent = self.config.selected.as_deref() == Some(path);
+        if let Some(state) = self.repos.get_mut(path) {
+            if state.in_flight {
+                state.again = true;
+            } else {
+                state.in_flight = true;
+                self.jobs.status(path.to_path_buf(), urgent);
+            }
+        }
+    }
+
+    /// Periodic refresh of every repository, skipping those still being read.
+    pub(crate) fn refresh_all(&mut self) {
+        self.last_refresh = Instant::now();
+        for (path, state) in &mut self.repos {
+            if !state.in_flight {
+                state.in_flight = true;
+                let urgent = self.config.selected.as_ref() == Some(path);
+                self.jobs.status(path.clone(), urgent);
+            }
+        }
+    }
+
+    /// Reload history now, discarding any request still running.
+    pub(crate) fn request_log(&mut self) {
+        let Some(repo) = self.selected().cloned() else {
+            return;
+        };
+        let generation = self.id();
+        self.view.log_generation = generation;
+        self.view.log_loading = true;
+        self.view.log_again = false;
+        self.jobs
+            .log(repo, self.view.log_options.clone(), generation);
+    }
+
+    /// Reload history and branches after something changed on disk.
+    pub(crate) fn reload_history(&mut self) {
+        let Some(repo) = self.selected().cloned() else {
+            return;
+        };
+        if self.view.log_loading {
+            self.view.log_again = true;
+        } else {
+            self.request_log();
+        }
+        self.jobs.branches(repo);
+        // Only for the counter on the tab; the page itself reloads on its own.
+        if self.page != Page::Stashes {
+            self.load_stashes();
+        }
+        if self.page != Page::Submodules {
+            self.load_submodules();
+        }
+    }
+
+    /// Everything on screen may be outdated.
+    pub(crate) fn reload_all(&mut self) {
+        self.reload_history();
+        self.reload_page();
+        self.refresh_overlay();
+    }
+
+    pub(crate) fn close_details(&mut self) {
+        self.view.details = None;
+        if matches!(
+            self.view.overlay.as_ref().map(|o| &o.kind),
+            Some(OverlayKind::CommitFile { .. })
+        ) {
+            self.view.overlay = None;
+        }
+        self.view.graph.clear_selection();
+    }
+
+    pub(crate) fn run_op(&mut self, repo: PathBuf, op: Op) {
+        let Some(state) = self.repos.get_mut(&repo) else {
+            return;
+        };
+        if !state.allows(&op) {
+            self.toasts.push(
+                ToastKind::Info,
+                "Please wait",
+                "Another git operation is still running in this repository.",
+            );
+            return;
+        }
+        if op.is_remote_only() {
+            state.net = Some(op.clone());
+        } else if op.is_long() {
+            state.task = Some(op.clone());
+        } else {
+            state.queued += 1;
+        }
+        self.jobs.op(repo, op);
+    }
+
+    /// Commit button / Ctrl+Enter, with VS Code style "smart commit".
+    pub(crate) fn request_commit(&mut self, then: Then) {
+        let Some(repo) = self.selected().cloned() else {
+            return;
+        };
+        let Some(state) = self.repos.get(&repo) else {
+            return;
+        };
+        let Some(status) = &state.status else { return };
+        let conflicts = status
+            .unstaged
+            .iter()
+            .any(|c| c.kind == ChangeKind::Conflicted);
+        if state.draft.trim().is_empty() {
+            self.toasts
+                .push(ToastKind::Info, "Enter a commit message", "");
+        } else if conflicts {
+            self.toasts.push(
+                ToastKind::Error,
+                "Unresolved conflicts",
+                "Resolve the conflicted files and stage them before committing.",
+            );
+        } else if !status.staged.is_empty() || state.amend || state.operation == Some("merge") {
+            self.commit(repo, false, then);
+        } else if status.unstaged.is_empty() {
+            self.toasts.push(ToastKind::Info, "Nothing to commit", "");
+        } else {
+            self.dialog = Some(Dialog::SmartCommit { repo, then });
+        }
+    }
+
+    pub(crate) fn commit(&mut self, repo: PathBuf, stage_all: bool, then: Then) {
+        let Some(state) = self.repos.get(&repo) else {
+            return;
+        };
+        let op = Op::Commit {
+            message: state.draft.trim().to_owned(),
+            amend: state.amend,
+            stage_all,
+            then,
+        };
+        self.run_op(repo, op);
+    }
+
+    /// Toggle amend; an empty message box is pre-filled with the last commit message.
+    pub(crate) fn set_amend(&mut self, repo: &Path, amend: bool) {
+        let Some(state) = self.repos.get_mut(repo) else {
+            return;
+        };
+        state.amend = amend;
+        if amend
+            && state.draft.trim().is_empty()
+            && let Some(status) = &state.status
+            && !status.head.is_empty()
+        {
+            self.jobs
+                .head_message(repo.to_path_buf(), status.head.clone());
+        }
+    }
+
+    fn graph_action(&mut self, action: GraphAction) {
+        let Some(repo) = self.selected().cloned() else {
+            return;
+        };
+        let confirm = |op: Op| Some(Dialog::confirm(repo.clone(), op));
+        let dialog = match action {
+            GraphAction::SelectCommit(hash) => {
+                self.view.overlay = None;
+                self.view.details = Some(Details {
+                    hash: hash.clone(),
+                    files: None,
+                    message: None,
+                });
+                self.jobs.commit_info(repo, hash);
+                return;
+            }
+            GraphAction::SelectUncommitted => {
+                self.view.details = None;
+                self.view.overlay = None;
+                return;
+            }
+            GraphAction::LoadMore => {
+                // Only when the last page came back full and nothing is in flight.
+                if !self.view.log_loading
+                    && self.view.commits.len() >= self.view.log_options.max_count
+                {
+                    self.view.log_options.max_count += LOG_PAGE;
+                    self.request_log();
+                }
+                return;
+            }
+            GraphAction::Stash => {
+                self.run_op(repo, Op::StashPush);
+                return;
+            }
+            GraphAction::Checkout(target) => return self.request_checkout(target),
+            GraphAction::Merge(rev) => return self.request_merge(rev),
+            GraphAction::InteractiveRebase(base) => return self.open_rebase(base),
+            GraphAction::Compare(hash) => return self.compare_with_current(hash),
+            GraphAction::Rebase(rev) => confirm(Op::Rebase(rev)),
+            GraphAction::CherryPick(hash) => confirm(Op::CherryPick(hash)),
+            GraphAction::Revert(hash) => confirm(Op::Revert(hash)),
+            GraphAction::Reset(hash, mode) => confirm(Op::Reset(hash, mode)),
+            GraphAction::DeleteRemoteBranch(name) => confirm(Op::DeleteRemoteBranch(name)),
+            GraphAction::DeleteTag(name) => confirm(Op::DeleteTag(name)),
+            GraphAction::DeleteBranch(name) => Some(Dialog::DeleteBranch {
+                repo,
+                name,
+                force: false,
+            }),
+            GraphAction::CreateBranchAt(start) => Some(Dialog::NewBranch {
+                repo,
+                start,
+                name: String::new(),
+                switch: true,
+            }),
+            GraphAction::RenameBranch(old) => Some(Dialog::RenameBranch {
+                repo,
+                name: old.clone(),
+                old,
+            }),
+            GraphAction::CreateTag(hash) => Some(Dialog::NewTag {
+                repo,
+                hash,
+                name: String::new(),
+                message: String::new(),
+            }),
+        };
+        self.dialog = dialog;
+    }
+
+    /// Hand the current commits to the graph.
+    fn push_graph(&mut self) {
+        let (head, changes) = self
+            .selected_status()
+            .map(|s| (s.head.clone(), s.change_count()))
+            .unwrap_or_default();
+        self.view
+            .graph
+            .set_data(self.view.commits.clone(), &head, changes);
+        self.view.graph_key = (head, changes);
+    }
+
+    fn on_status(
+        &mut self,
+        repo: PathBuf,
+        result: Result<RepoStatus, String>,
+        operation: Option<&'static str>,
+        linked: Vec<PathBuf>,
+        pending: Option<String>,
+    ) {
+        let Some(state) = self.repos.get_mut(&repo) else {
+            return;
+        };
+        state.in_flight = false;
+        let again = std::mem::take(&mut state.again);
+        let operation_changed = state.operation != operation;
+        state.operation = operation;
+
+        // Offer git's prepared merge message; take it back if the merge went away.
+        if state.pending != pending {
+            match &pending {
+                Some(message) if state.draft.trim().is_empty() => state.draft = message.clone(),
+                None if state.pending.as_deref() == Some(state.draft.as_str()) => {
+                    state.draft.clear()
+                }
+                _ => {}
+            }
+            state.pending = pending;
+        }
+
+        let mut history_changed = false;
+        let mut files_changed = false;
+        match result {
+            Ok(new) => {
+                if let Some(old) = &state.status {
+                    history_changed = (&old.head, &old.branch, &old.upstream, old.ahead, old.behind)
+                        != (&new.head, &new.branch, &new.upstream, new.ahead, new.behind);
+                    files_changed = old.staged != new.staged || old.unstaged != new.unstaged;
+                }
+                if files_changed || state.status.is_none() {
+                    state.revision += 1;
+                }
+                state.status = Some(new);
+                state.error = None;
+            }
+            Err(e) => {
+                state.status = None;
+                state.error = Some(e);
+            }
+        }
+        if state.linked != linked {
+            state.linked = linked.clone();
+            for path in linked {
+                if self.known_repo(&path).is_none() {
+                    self.repos.insert(path.clone(), RepoState::default());
+                    self.request_status(&path);
+                }
+            }
+            self.prune_states();
+        }
+        if again {
+            self.request_status(&repo);
+        }
+        if self.selected() != Some(&repo) {
+            return;
+        }
+        if history_changed {
+            self.reload_history();
+            self.reload_page();
+        }
+        if files_changed {
+            self.follow_open_file();
+        }
+        if history_changed || files_changed || operation_changed {
+            self.refresh_overlay();
+        }
+        let key = self
+            .selected_status()
+            .map(|s| (s.head.clone(), s.change_count()))
+            .unwrap_or_default();
+        if self.view.log_loaded && key != self.view.graph_key {
+            self.push_graph();
+        }
+    }
+
+    /// After the change lists moved, keep an open working diff on the same file.
+    fn follow_open_file(&mut self) {
+        let Some(OverlayKind::Working { path, staged, change }) =
+            self.view.overlay.as_ref().map(|o| o.kind.clone())
+        else {
+            return;
+        };
+        let Some(status) = self.selected_status() else {
+            return;
+        };
+        let find = |list: &[FileChange]| list.iter().find(|c| c.path == path).cloned();
+        let (same, other) = if staged {
+            (&status.staged, &status.unstaged)
+        } else {
+            (&status.unstaged, &status.staged)
+        };
+        let target = find(same)
+            .map(|c| (c, staged))
+            .or_else(|| find(other).map(|c| (c, !staged)));
+        match target {
+            Some((new, side)) if side != staged || new.kind != change => {
+                self.open_change(new, side)
+            }
+            Some(_) => {}
+            None => self.view.overlay = None,
+        }
+    }
+
+    fn handle(&mut self, ctx: &egui::Context, msg: Msg) {
+        match msg {
+            Msg::Status {
+                repo,
+                result,
+                operation,
+                linked,
+                pending,
+            } => self.on_status(repo, result, operation, linked, pending),
+            Msg::Log { generation, result } => {
+                if generation != self.view.log_generation {
+                    return;
+                }
+                self.view.log_loading = false;
+                self.view.log_loaded = true;
+                match result {
+                    Ok(commits) => {
+                        if self.view.log_options.author.is_none() {
+                            self.view
+                                .authors
+                                .extend(commits.iter().map(|c| c.author.clone()));
+                        }
+                        self.view.commits = commits;
+                        self.view.log_error = None;
+                    }
+                    Err(e) => {
+                        self.view.commits.clear();
+                        self.view.log_error = Some(e);
+                    }
+                }
+                self.push_graph();
+                if self.view.log_again {
+                    self.request_log();
+                }
+            }
+            Msg::Branches { repo, result } => {
+                if self.selected() != Some(&repo) {
+                    return;
+                }
+                if let Ok(branches) = result {
+                    self.view.branches = branches;
+                    // A filtered branch may have been deleted or renamed.
+                    if let Some(filter) = &self.view.log_options.branch
+                        && !self.view.branches.iter().any(|b| &b.name == filter)
+                    {
+                        self.view.log_options.branch = None;
+                        self.request_log();
+                    }
+                }
+            }
+            Msg::Loaded { generation, data } => self.on_loaded(generation, data),
+            Msg::Bulk { run, result } => self.on_bulk(run, result),
+            Msg::Created { dest, clone, result } => {
+                if clone {
+                    self.cloning = self.cloning.saturating_sub(1);
+                }
+                let name = repo_name(&dest);
+                match result {
+                    Ok(_) => {
+                        let what = if clone { "Cloned" } else { "Initialized" };
+                        self.toasts.push(ToastKind::Success, format!("{what} {name}"), "");
+                        self.jobs.add_repo(dest, false);
+                    }
+                    Err(e) => {
+                        let what = if clone { "Clone" } else { "Init" };
+                        self.toasts.push(ToastKind::Error, format!("{what} failed · {name}"), e);
+                    }
+                }
+            }
+            Msg::Browsed(path) => {
+                if let Some(dialog) = &mut self.dialog {
+                    dialog.set_folder(&path);
+                }
+            }
+            Msg::CommitInfo {
+                repo,
+                hash,
+                files,
+                message,
+            } => {
+                if self.selected() == Some(&repo)
+                    && let Some(details) = &mut self.view.details
+                    && details.hash == hash
+                {
+                    details.files = Some(files);
+                    details.message = message.ok();
+                }
+            }
+            Msg::HeadMessage { repo, result } => {
+                if let (Some(state), Ok(message)) = (self.repos.get_mut(&repo), result)
+                    && state.amend
+                    && state.draft.trim().is_empty()
+                {
+                    state.draft = message.trim_end().to_owned();
+                }
+            }
+            Msg::OpDone { repo, op, result } => self.on_op_done(repo, op, result),
+            Msg::Picked { scan, path } => {
+                if scan {
+                    self.scanning += 1;
+                    self.jobs.scan(path);
+                } else {
+                    self.jobs.add_repo(path, false);
+                }
+            }
+            Msg::Found {
+                repos,
+                select,
+                scanned,
+                error,
+            } => self.on_found(ctx, repos, select, scanned, error),
+            Msg::Tools(tools) => self.tools = tools,
+            Msg::FileFailed(e) => self.toasts.push(ToastKind::Error, "Could not open the file", e),
+            Msg::ToolOpened(tool, result) => {
+                if let Err(e) = result {
+                    self.toasts.push(
+                        ToastKind::Error,
+                        format!("Could not open {}", tool.label()),
+                        e,
+                    );
+                }
+            }
+        }
+    }
+
+    fn on_op_done(&mut self, repo: PathBuf, op: Op, result: Result<Done, String>) {
+        let Some(state) = self.repos.get_mut(&repo) else {
+            return;
+        };
+        if op.is_remote_only() {
+            state.net = None;
+        } else if op.is_long() {
+            state.task = None;
+        } else {
+            state.queued = state.queued.saturating_sub(1);
+        }
+        let name = repo_name(&repo);
+        let mut conflicts = false;
+        let follow_up = match (&op, &result) {
+            (Op::Commit { then: Then::Push, .. }, Ok(_)) => Some(Op::Push),
+            (Op::Commit { then: Then::Sync, .. }, Ok(_)) => Some(Op::Sync),
+            _ => None,
+        };
+        match result {
+            Ok(done) => {
+                if let Op::Commit { message, .. } = &op
+                    && state.draft.trim() == message
+                {
+                    state.draft.clear();
+                    state.amend = false;
+                }
+                if let Some(draft) = done.draft {
+                    state.draft = draft.trim_end().to_owned();
+                }
+                conflicts = done.conflicts;
+                if conflicts {
+                    let title = format!("{} stopped on conflicts · {name}", op.label());
+                    self.toasts.push(ToastKind::Info, title, done.text);
+                } else if let Some(title) = op.success() {
+                    self.toasts
+                        .push(ToastKind::Success, format!("{title} · {name}"), done.text);
+                }
+            }
+            Err(e) => self.toasts.push(
+                ToastKind::Error,
+                format!("{} failed · {name}", op.label()),
+                e,
+            ),
+        }
+        if let Some(next) = follow_up {
+            self.run_op(repo.clone(), next);
+        }
+        self.request_status(&repo);
+        if self.selected() == Some(&repo) {
+            if op.is_long() {
+                self.reload_history();
+                self.reload_page();
+            }
+            self.refresh_overlay();
+            // Take the user straight to the resolution.
+            if conflicts && self.dialog.is_none() && !self.has_unsaved_work() {
+                self.open_conflicts(None);
+            }
+        }
+    }
+
+    fn on_found(
+        &mut self,
+        ctx: &egui::Context,
+        found: Vec<PathBuf>,
+        select: bool,
+        scanned: bool,
+        error: Option<String>,
+    ) {
+        if scanned {
+            self.scanning = self.scanning.saturating_sub(1);
+        }
+        if let Some(e) = error {
+            self.toasts
+                .push(ToastKind::Error, "Could not add repository", e);
+        }
+        let mut known: HashMap<String, PathBuf> = self
+            .config
+            .repos
+            .iter()
+            .map(|r| (path_key(&r.path), r.path.clone()))
+            .collect();
+        let mut first = None;
+        let mut added = Vec::new();
+        for path in found {
+            let existing = known.get(&path_key(&path)).cloned();
+            let path = existing.clone().unwrap_or(path);
+            first.get_or_insert_with(|| path.clone());
+            if existing.is_none() {
+                known.insert(path_key(&path), path.clone());
+                self.repos.entry(path.clone()).or_default();
+                self.config.repos.push(RepoEntry {
+                    path: path.clone(),
+                    favorite: false,
+                });
+                added.push(path);
+            }
+        }
+        if scanned {
+            let text = match added.len() {
+                0 => "No new repositories found".to_owned(),
+                1 => "Added 1 repository".to_owned(),
+                n => format!("Added {n} repositories"),
+            };
+            self.toasts.push(ToastKind::Success, text, "");
+        }
+        if !added.is_empty() {
+            self.save_config();
+        }
+        for path in &added {
+            self.request_status(path);
+        }
+        if let Some(path) = first
+            && (select || self.selected().is_none())
+        {
+            self.filter.clear();
+            self.select(ctx, path);
+        }
+    }
+
+    /// Process watcher events and the periodic refresh; schedules the next wake-up.
+    fn tick(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.was_focused && now - self.last_refresh > Duration::from_secs(1) {
+            self.refresh_all();
+            self.reload_all();
+        }
+        self.was_focused = focused;
+
+        let interval = if focused {
+            REFRESH_FOCUSED
+        } else {
+            REFRESH_BACKGROUND
+        };
+        if now.saturating_duration_since(self.last_refresh) >= interval {
+            self.refresh_all();
+        }
+        let mut wake = interval.saturating_sub(now.saturating_duration_since(self.last_refresh));
+
+        if self.watch.as_ref().is_some_and(|w| w.is_dirty()) {
+            let since = *self.watch_since.get_or_insert(now);
+            let due = (since + WATCH_DEBOUNCE).max(self.watch_last + WATCH_MIN_INTERVAL);
+            if now >= due {
+                let refs = self.watch.as_ref().is_some_and(|w| w.take());
+                self.watch_since = None;
+                self.watch_last = now;
+                if let Some(repo) = self.selected().cloned() {
+                    self.request_status(&repo);
+                }
+                if refs {
+                    self.reload_history();
+                    self.reload_page();
+                }
+                self.refresh_overlay();
+            } else {
+                wake = wake.min(due - now);
+            }
+        }
+        ctx.request_repaint_after(wake);
+    }
+
+    pub(crate) fn toggle_repos_sidebar(&mut self) {
+        self.config.show_repos = !self.config.show_repos;
+        self.save_config();
+    }
+
+    pub(crate) fn toggle_scm_sidebar(&mut self) {
+        self.config.show_scm = !self.config.show_scm;
+        self.save_config();
+    }
+
+    pub(crate) fn cycle_sidebars(&mut self) {
+        if self.selected().is_none() {
+            self.config.show_repos = !self.config.show_repos;
+        } else {
+            match (self.config.show_repos, self.config.show_scm) {
+                (true, true) => self.config.show_repos = false,
+                (false, true) => self.config.show_scm = false,
+                (true, false) => self.config.show_repos = false,
+                (false, false) => {
+                    self.config.show_repos = true;
+                    self.config.show_scm = true;
+                }
+            }
+        }
+        self.save_config();
+    }
+
+    fn activity_bar_ui(&mut self, ui: &mut egui::Ui) {
+        let p = Palette::of(ui);
+        let changes = self
+            .selected_status()
+            .map_or(0, |s| s.change_count());
+        let has_repo = self.selected().is_some();
+
+        ui.vertical_centered(|ui| {
+            ui.add_space(4.0);
+            let item = |ui: &mut egui::Ui, icon: Icon, active: bool, badge: usize, tip: &str| {
+                let size = egui::vec2(32.0, 32.0);
+                let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, 6.0, p.hover);
+                } else if active {
+                    ui.painter().rect_filled(rect, 6.0, p.selected);
+                }
+                if active {
+                    let bar = egui::Rect::from_min_size(
+                        egui::pos2(rect.left() - 3.0, rect.top() + 6.0),
+                        egui::vec2(2.5, rect.height() - 12.0),
+                    );
+                    ui.painter().rect_filled(bar, 1.5, p.accent);
+                }
+                let color = if active || resp.hovered() { p.text } else { p.text_dim };
+                widgets::paint_icon(ui.painter(), rect, icon, color);
+                if badge > 0 {
+                    let text = if badge > 99 { "99+".to_owned() } else { badge.to_string() };
+                    let galley = ui.painter().layout_no_wrap(
+                        text,
+                        egui::FontId::proportional(9.5),
+                        p.accent_text,
+                    );
+                    let bw = (galley.size().x + 6.0).max(14.0);
+                    let brect = egui::Rect::from_min_size(
+                        egui::pos2(rect.right() - bw + 2.0, rect.bottom() - 13.0),
+                        egui::vec2(bw, 13.0),
+                    );
+                    ui.painter().rect_filled(brect, 6.5, p.accent);
+                    ui.painter().galley(
+                        brect.center() - galley.size() / 2.0,
+                        galley,
+                        p.accent_text,
+                    );
+                }
+                resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tip)
+            };
+
+            if item(
+                ui,
+                Icon::Folder,
+                self.config.show_repos,
+                0,
+                "Repositories (Ctrl+1)",
+            )
+            .clicked()
+            {
+                self.toggle_repos_sidebar();
+            }
+
+            if has_repo {
+                ui.add_space(4.0);
+                if item(
+                    ui,
+                    Icon::Tree,
+                    self.config.show_scm,
+                    changes,
+                    "Source Control (Ctrl+2)",
+                )
+                .clicked()
+                {
+                    self.toggle_scm_sidebar();
+                }
+            }
+
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                ui.add_space(4.0);
+                if widgets::icon_button(ui, Icon::ChevronRight, "Show all sidebars (Ctrl+B)")
+                    .clicked()
+                {
+                    self.config.show_repos = true;
+                    self.config.show_scm = true;
+                    self.save_config();
+                }
+            });
+        });
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.settings_modal.as_ref().is_some_and(|m| m.recording.is_some()) {
+            return;
+        }
+        let hit = |settings: &SettingsDb, action: ShortcutAction| {
+            let b = settings.binding(action);
+            ctx.input_mut(|i| i.consume_key(b.modifiers, b.key))
+        };
+        if hit(&self.settings, ShortcutAction::CommandPalette) {
+            self.open_command_palette();
+        }
+        if hit(&self.settings, ShortcutAction::OpenSettings) {
+            self.open_settings();
+        }
+        if hit(&self.settings, ShortcutAction::QuickSwitchRepo) {
+            if !self.config.show_repos {
+                self.config.show_repos = true;
+                self.save_config();
+            }
+            self.focus_filter = true;
+        }
+        if hit(&self.settings, ShortcutAction::ToggleRepos) {
+            self.toggle_repos_sidebar();
+        }
+        if hit(&self.settings, ShortcutAction::ToggleScm) {
+            self.toggle_scm_sidebar();
+        }
+        if hit(&self.settings, ShortcutAction::SwitchBranch) {
+            self.open_switcher();
+        }
+        if hit(&self.settings, ShortcutAction::CycleSidebars) {
+            self.cycle_sidebars();
+        }
+        if hit(&self.settings, ShortcutAction::Refresh) {
+            self.refresh_all();
+            self.reload_all();
+        }
+        if hit(&self.settings, ShortcutAction::Fetch)
+            && let Some(repo) = self.selected().cloned()
+        {
+            self.run_op(repo, Op::Fetch);
+        }
+        if hit(&self.settings, ShortcutAction::Pull)
+            && let Some(repo) = self.selected().cloned()
+        {
+            self.run_op(repo, Op::Pull);
+        }
+        if hit(&self.settings, ShortcutAction::Push)
+            && let Some(repo) = self.selected().cloned()
+        {
+            self.run_op(repo, Op::Push);
+        }
+        if hit(&self.settings, ShortcutAction::StashChanges) {
+            self.new_stash();
+        }
+        if hit(&self.settings, ShortcutAction::TabHistory) {
+            self.go(Page::Graph);
+        }
+        if hit(&self.settings, ShortcutAction::TabBranches) {
+            self.go(Page::Branches);
+        }
+        if hit(&self.settings, ShortcutAction::TabCompare) {
+            self.go(Page::Compare);
+        }
+        if hit(&self.settings, ShortcutAction::TabStashes) {
+            self.go(Page::Stashes);
+        }
+        if hit(&self.settings, ShortcutAction::TabRemotes) {
+            self.go(Page::Remotes);
+        }
+    }
+
+    /// Escape goes back: feature view, then page, then commit details. Runs after the
+    /// panels so that a view can use the key itself.
+    fn escape(&mut self, ctx: &egui::Context) {
+        let free = self.dialog.is_none()
+            && self.switcher.is_none()
+            && self.settings_modal.is_none()
+            && self.command_palette.is_none()
+            && !self.typing
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.top_modal_layer().is_none());
+        let somewhere = self.view.overlay.is_some()
+            || self.page != Page::Graph
+            || self.view.details.is_some();
+        if free && somewhere && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if self.view.overlay.is_some() {
+                self.close_overlay();
+            } else if self.page != Page::Graph {
+                self.go(Page::Graph);
+            } else {
+                self.close_details();
+            }
+        }
+    }
+
+    fn main_ui(&mut self, ui: &mut egui::Ui) {
+        let p = Palette::of(ui);
+        if self.selected().is_none() {
+            ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg);
+            self.welcome_ui(ui);
+            return;
+        }
+        Panel::top("toolbar")
+            .frame(
+                Frame::new()
+                    .fill(p.panel_bg)
+                    .inner_margin(Margin::symmetric(12, 8)),
+            )
+            .show(ui, |ui| self.toolbar_ui(ui));
+        self.banner_ui(ui);
+        let commit_file = |o: &Overlay| matches!(o.kind, OverlayKind::CommitFile { .. });
+        if self.page == Page::Graph
+            && self.view.details.is_some()
+            && self.view.overlay.as_ref().is_none_or(commit_file)
+        {
+            Panel::bottom("details")
+                .resizable(true)
+                .default_size(240.0)
+                .size_range(130.0..=560.0)
+                .frame(
+                    Frame::new()
+                        .fill(p.panel_bg)
+                        .inner_margin(Margin::symmetric(12, 8)),
+                )
+                .show(ui, |ui| self.details_ui(ui));
+        }
+        let page = self.view.overlay.is_none() && self.page != Page::Graph;
+        let margin = if page { Margin::symmetric(14, 10) } else { Margin::ZERO };
+        egui::CentralPanel::default_margins()
+            .frame(Frame::new().fill(p.bg).inner_margin(margin))
+            .show(ui, |ui| {
+                if self.view.overlay.is_some() {
+                    self.overlay_ui(ui);
+                    return;
+                }
+                match self.page {
+                    Page::Branches => self.branches_ui(ui),
+                    Page::Compare => self.compare_ui(ui),
+                    Page::Stashes => self.stashes_ui(ui),
+                    Page::Worktrees => self.worktrees_ui(ui),
+                    Page::Remotes => self.remotes_ui(ui),
+                    Page::Submodules => self.submodules_ui(ui),
+                    Page::Graph => {
+                        if let Some(error) = &self.view.log_error {
+                            widgets::empty_state(ui, "Could not read the history", error);
+                        } else if !self.view.log_loaded {
+                            ui.centered_and_justified(|ui| ui.spinner());
+                        } else if let Some(action) = self.view.graph.show(ui) {
+                            self.graph_action(action);
+                        }
+                    }
+                }
+            });
+    }
+
+    fn handle_drop(&mut self, ctx: &egui::Context) {
+        let (hovering, dropped) = ctx.input(|i| {
+            (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone())
+        });
+        if hovering {
+            let p = if ctx.global_style().visuals.dark_mode {
+                crate::theme::DARK
+            } else {
+                crate::theme::LIGHT
+            };
+            let rect = ctx.content_rect();
+            egui::Area::new(egui::Id::unique("drop_overlay"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(rect.min)
+                .show(ctx, |ui| {
+                    ui.allocate_rect(rect, egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        rect,
+                        0.0,
+                        p.bg.gamma_multiply(0.75),
+                    );
+                    let card = egui::Rect::from_center_size(rect.center(), egui::vec2(340.0, 96.0));
+                    ui.painter().rect_filled(card, 10.0, p.panel_bg);
+                    ui.painter().rect_stroke(
+                        card,
+                        10.0,
+                        egui::Stroke::new(2.0, p.accent),
+                        egui::StrokeKind::Inside,
+                    );
+                    ui.painter().text(
+                        card.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "Drop folder(s) to add repositories",
+                        fonts::semibold(15.0),
+                        p.text,
+                    );
+                });
+        }
+        for file in dropped {
+            self.jobs.add_or_scan(file.path().to_path_buf());
+        }
+    }
+
+    fn welcome_ui(&mut self, ui: &mut egui::Ui) {
+        let p = Palette::of(ui);
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.3);
+            ui.label(egui::RichText::new("Welcome to RustGit").font(fonts::semibold(24.0)));
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new("See uncommitted and unpushed work across all repositories.")
+                    .color(p.text_dim),
+            );
+            ui.add_space(18.0);
+            if widgets::primary_button(ui, "Add repository", 220.0).clicked() {
+                self.pick = Some(false);
+            }
+            ui.add_space(4.0);
+            if ui
+                .add(egui::Button::new("Scan folder").min_size(egui::vec2(220.0, 30.0)))
+                .clicked()
+            {
+                self.pick = Some(true);
+            }
+            ui.add_space(4.0);
+            if ui
+                .add(egui::Button::new("Clone repository").min_size(egui::vec2(220.0, 30.0)))
+                .clicked()
+            {
+                self.new_clone();
+            }
+            if self.scanning > 0 {
+                ui.add_space(10.0);
+                ui.spinner();
+            }
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Ok(msg) = self.rx.try_recv() {
+            self.handle(ctx, msg);
+        }
+        self.tick(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let p = Palette::of(ui);
+        self.shortcuts(&ctx);
+        // Closing the window would also lose the editor's work.
+        if ctx.input(|i| i.viewport().close_requested()) && self.has_unsaved_work() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.leaving(|app| app.ctx.send_viewport_cmd(egui::ViewportCommand::Close));
+        }
+
+        let sidebar = Frame::new()
+            .fill(p.sidebar_bg)
+            .inner_margin(Margin::symmetric(8, 8));
+        Panel::bottom("status_bar")
+            .frame(
+                Frame::new()
+                    .fill(p.sidebar_bg)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .inner_margin(Margin::symmetric(10, 3)),
+            )
+            .show(ui, |ui| self.status_bar_ui(ui));
+        if !self.config.show_repos || (self.selected().is_some() && !self.config.show_scm) {
+            Panel::left("activity_bar")
+                .resizable(false)
+                .exact_size(40.0)
+                .frame(
+                    Frame::new()
+                        .fill(p.sidebar_bg)
+                        .stroke(egui::Stroke::new(1.0, p.border))
+                        .inner_margin(Margin::symmetric(4, 6)),
+                )
+                .show(ui, |ui| self.activity_bar_ui(ui));
+        }
+        if self.config.show_repos {
+            Panel::left("repositories")
+                .resizable(true)
+                .default_size(250.0)
+                .size_range(190.0..=440.0)
+                .frame(sidebar)
+                .show(ui, |ui| self.repos_ui(ui));
+        }
+        if self.selected().is_some() && self.config.show_scm {
+            Panel::left("source-control")
+                .resizable(true)
+                .default_size(320.0)
+                .size_range(260.0..=560.0)
+                .frame(sidebar.fill(p.panel_bg))
+                .show(ui, |ui| self.scm_ui(ui));
+        }
+        egui::CentralPanel::no_frame().show(ui, |ui| self.main_ui(ui));
+
+        self.escape(&ctx);
+        self.command_palette_ui(&ctx);
+        self.settings_ui(&ctx);
+        self.switcher_ui(&ctx);
+        self.bulk_ui(&ctx);
+        self.dialog_ui(&ctx);
+        self.toasts.show(&ctx);
+        self.handle_drop(&ctx);
+        self.typing = ctx.text_edit_focused();
+
+        if std::mem::take(&mut self.browse) {
+            let dialog = rfd::FileDialog::new().set_title("Choose a folder").set_parent(frame);
+            self.jobs.browse(dialog);
+        }
+
+        if let Some(scan) = self.pick.take() {
+            let title = if scan {
+                "Scan folder for repositories"
+            } else {
+                "Add repository"
+            };
+            let dialog = rfd::FileDialog::new().set_title(title).set_parent(frame);
+            self.jobs.pick_folder(dialog, scan);
+        }
+    }
+}

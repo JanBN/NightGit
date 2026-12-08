@@ -1,0 +1,395 @@
+//! Main toolbar (open-in tools, history filters, find) and the "operation in progress" banner.
+use crate::app::{App, repo_name};
+use crate::launcher::Tool;
+use crate::model::ChangeKind;
+use crate::settings_db::ShortcutAction;
+use crate::theme::Palette;
+use crate::ui::dialogs::Dialog;
+use crate::ui::fonts::semibold;
+use crate::ui::jobs::{Op, Then};
+use crate::ui::nav::Page;
+use crate::ui::widgets::{self, Icon};
+use egui::{FontId, Frame, Key, Margin, Modifiers, Panel, RichText, vec2};
+
+/// Split tools into buttons that fit `width` (most used first) and an overflow menu.
+fn split_tools(tools: &[Tool], width: f32) -> (Vec<Tool>, Vec<Tool>) {
+    let button = |t: &Tool| t.label().len() as f32 * 6.4 + 24.0;
+    let rank = |t: &Tool| match t {
+        Tool::VsCode => 0,
+        Tool::ClaudeCode => 1,
+        Tool::Cursor => 2,
+        Tool::Antigravity => 3,
+        Tool::Terminal => 4,
+        Tool::Explorer => 5,
+        Tool::VsCodeInsiders => 6,
+        Tool::AntigravityIde => 7,
+    };
+    let mut ranked = tools.to_vec();
+    ranked.sort_by_key(rank);
+    let everything: f32 = tools.iter().map(button).sum();
+    // Reserve room for the "More" button only if something has to go into it.
+    let mut left = if everything <= width { everything } else { width - 60.0 };
+    let fitting = ranked
+        .iter()
+        .take_while(|t| {
+            left -= button(t);
+            left >= -0.5
+        })
+        .count();
+    let in_bar = |t: &Tool| ranked[..fitting].contains(t);
+    tools.iter().copied().partition(in_bar)
+}
+
+impl App {
+    pub(crate) fn toolbar_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(repo) = self.selected().cloned() else {
+            return;
+        };
+        let p = Palette::of(ui);
+
+        // Row 1: repository and external tools.
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 28.0),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                let settings_tip =
+                    format!("Settings ({})", self.settings.binding(ShortcutAction::OpenSettings).format());
+                if ui
+                    .button(RichText::new("Settings").font(FontId::proportional(11.5)))
+                    .on_hover_text(settings_tip)
+                    .clicked()
+                {
+                    self.open_settings();
+                }
+
+                let icon = if ui.visuals().dark_mode { Icon::Sun } else { Icon::Moon };
+                let theme_tip = format!(
+                    "Theme: {} (click to cycle Auto / Dark / Light)",
+                    self.settings.theme_mode.label()
+                );
+                if widgets::icon_button(ui, icon, &theme_tip).clicked() {
+                    let next = self.settings.theme_mode.next();
+                    self.settings.set_theme_mode(next);
+                    self.apply_theme(ui.ctx());
+                }
+
+                let cmd_sc = self.settings.binding(ShortcutAction::CommandPalette).format();
+                if ui
+                    .button(RichText::new("Commands").font(FontId::proportional(11.5)).color(p.text_dim))
+                    .on_hover_text(format!("Command Palette ({cmd_sc})"))
+                    .clicked()
+                {
+                    self.open_command_palette();
+                }
+                ui.add_space(4.0);
+
+                let mut open = None;
+                let (shown, more) = split_tools(&self.tools, (ui.available_width() - 260.0).min(240.0));
+                if !more.is_empty() {
+                    ui.menu_button(if shown.is_empty() { "Open in" } else { "More" }, |ui| {
+                        for &tool in &more {
+                            if ui.button(tool.label()).clicked() {
+                                open = Some(tool);
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+                for &tool in shown.iter().rev() {
+                    if ui
+                        .button(tool.label())
+                        .on_hover_text(format!("Open in {}", tool.label()))
+                        .clicked()
+                    {
+                        open = Some(tool);
+                    }
+                }
+                if let Some(tool) = open {
+                    self.jobs.open_tool(tool, repo.clone());
+                }
+
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let toggle_btn = |ui: &mut egui::Ui, label: &str, active: bool, tip: &str| {
+                        let (fill, text) = if active {
+                            (p.selected, p.text)
+                        } else {
+                            (p.bg, p.text_dim)
+                        };
+                        ui.add(
+                            egui::Button::new(
+                                RichText::new(label).font(FontId::proportional(11.5)).color(text),
+                            )
+                            .fill(fill)
+                            .min_size(vec2(0.0, 22.0)),
+                        )
+                        .on_hover_text(tip)
+                    };
+                    if toggle_btn(
+                        ui,
+                        "Repos",
+                        self.config.show_repos,
+                        "Toggle Repositories sidebar (Ctrl+1)",
+                    )
+                    .clicked()
+                    {
+                        self.toggle_repos_sidebar();
+                    }
+                    if toggle_btn(
+                        ui,
+                        "Changes",
+                        self.config.show_scm,
+                        "Toggle Source Control sidebar (Ctrl+2)",
+                    )
+                    .clicked()
+                    {
+                        self.toggle_scm_sidebar();
+                    }
+                    ui.add_space(6.0);
+
+                    let name = repo_name(&repo);
+                    let path = repo.display().to_string();
+                    widgets::elided_label(
+                        ui,
+                        &[
+                            (&name, semibold(16.0), p.text),
+                            ("   ", FontId::proportional(11.5), p.text_dim),
+                            (&path, FontId::proportional(11.5), p.text_dim),
+                        ],
+                    )
+                    .on_hover_text(path.clone());
+                });
+            },
+        );
+        ui.add_space(2.0);
+
+        // Row 2: navigation.
+        self.tabs_ui(ui);
+        if self.page != Page::Graph || self.view.overlay.is_some() {
+            return;
+        }
+        ui.add_space(5.0);
+
+        // Row 3: history filters and find.
+        let mut reload = false;
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 28.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                let combo_width = (ui.available_width() * 0.2).clamp(90.0, 180.0);
+                let options = &mut self.view.log_options;
+
+                let branches = &self.view.branches;
+                egui::ComboBox::from_id_salt("branch-filter")
+                    .width(combo_width)
+                    .height(420.0)
+                    .truncate()
+                    .selected_text(options.branch.as_deref().unwrap_or("All branches"))
+                    .show_ui(ui, |ui| {
+                        reload |= ui
+                            .selectable_value(&mut options.branch, None, "All branches")
+                            .changed();
+                        for branch in branches {
+                            if branch.is_remote && !options.include_remotes {
+                                continue;
+                            }
+                            let value = Some(branch.name.clone());
+                            let label = if branch.is_current {
+                                format!("{}  (current)", branch.name)
+                            } else {
+                                branch.name.clone()
+                            };
+                            reload |= ui
+                                .selectable_value(&mut options.branch, value, label)
+                                .changed();
+                        }
+                    });
+
+                let authors = &self.view.authors;
+                egui::ComboBox::from_id_salt("author-filter")
+                    .width(combo_width)
+                    .height(420.0)
+                    .truncate()
+                    .selected_text(options.author.as_deref().unwrap_or("All authors"))
+                    .show_ui(ui, |ui| {
+                        reload |= ui
+                            .selectable_value(&mut options.author, None, "All authors")
+                            .changed();
+                        for author in authors {
+                            let value = Some(author.clone());
+                            reload |= ui
+                                .selectable_value(&mut options.author, value, author)
+                                .changed();
+                        }
+                    });
+
+                reload |= ui
+                    .checkbox(&mut options.include_remotes, "Remote")
+                    .on_hover_text("Show remote branches")
+                    .changed();
+
+                if widgets::icon_button(ui, Icon::Refresh, "Refresh (F5)").clicked() {
+                    self.request_status(&repo);
+                    self.reload_history();
+                }
+                if self.view.log_loading {
+                    ui.add(egui::Spinner::new().size(14.0));
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.find_ui(ui);
+                });
+            },
+        );
+        if reload {
+            self.request_log();
+        }
+    }
+
+    /// Find box with "X of Y"; Enter goes to the next match, Shift+Enter to the previous.
+    fn find_ui(&mut self, ui: &mut egui::Ui) {
+        let p = Palette::of(ui);
+        let id = egui::Id::unique("find-commit");
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        let searching = !self.view.search.is_empty();
+        let mut step = None;
+        if searching {
+            // Right-to-left layout: "next" is added first so it ends up rightmost.
+            if ui.small_button("▼").on_hover_text("Next (Enter)").clicked() {
+                step = Some(true);
+            }
+            if ui
+                .small_button("▲")
+                .on_hover_text("Previous (Shift+Enter)")
+                .clicked()
+            {
+                step = Some(false);
+            }
+            let (current, total) = self.view.graph.search_info();
+            let text = if total == 0 {
+                "No results".to_owned()
+            } else {
+                format!("{current} of {total}")
+            };
+            ui.label(RichText::new(text).small().color(p.text_dim));
+        }
+
+        let width = ui.available_width().min(230.0);
+        if width < 60.0 {
+            return;
+        }
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut self.view.search)
+                .id(id)
+                .hint_text("Find commits  (Ctrl+F)")
+                .desired_width(width - 18.0)
+                .margin(Margin::symmetric(8, 4)),
+        );
+        if edit.changed() {
+            self.view.graph.set_search(&self.view.search);
+        }
+        if edit.lost_focus() {
+            let (enter, shift) = ui.input(|i| (i.key_pressed(Key::Enter), i.modifiers.shift));
+            if enter {
+                step = Some(!shift);
+                edit.request_focus();
+            }
+        }
+        if let Some(forward) = step {
+            self.view.overlay = None;
+            self.view.graph.search_step(forward);
+        }
+    }
+
+    /// Merge / rebase / ... in progress, or conflicts left behind by a stash or squash.
+    pub(crate) fn banner_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(repo) = self.selected().cloned() else {
+            return;
+        };
+        let Some(state) = self.repos.get(&repo) else {
+            return;
+        };
+        let operation = state.operation;
+        let conflicts = state.status.as_ref().map_or(0, |s| {
+            s.unstaged
+                .iter()
+                .filter(|c| c.kind == ChangeKind::Conflicted)
+                .count()
+        });
+        if operation.is_none() && conflicts == 0 {
+            return;
+        }
+        let p = Palette::of(ui);
+        let idle = state.allows(&Op::Abort);
+        let has_message = !state.draft.trim().is_empty();
+        let title = match operation {
+            Some(operation) => {
+                let mut title = operation.to_owned();
+                title[..1].make_ascii_uppercase();
+                format!("{title} in progress")
+            }
+            None => "Unresolved conflicts".to_owned(),
+        };
+        let next = if conflicts > 0 {
+            format!("{conflicts} conflicted file(s) to resolve.")
+        } else {
+            "All conflicts resolved. Continue to finish.".to_owned()
+        };
+        let (mut resolve, mut resume, mut skip, mut abort) = (false, false, false, false);
+        Panel::top("operation-banner")
+            .frame(
+                Frame::new()
+                    .fill(p.bg.lerp_to_gamma(p.conflict, 0.14))
+                    .inner_margin(Margin::symmetric(12, 6)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = match operation {
+                            Some(operation) => format!("Abort {operation}"),
+                            None => "Reset…".to_owned(),
+                        };
+                        abort = ui.add_enabled(idle, egui::Button::new(label)).clicked();
+                        if operation.is_some_and(|o| o != "merge") {
+                            skip = ui.add_enabled(idle, egui::Button::new("Skip")).clicked();
+                        }
+                        if operation.is_some() {
+                            resume = ui
+                                .add_enabled(
+                                    idle && conflicts == 0,
+                                    egui::Button::new("Continue"),
+                                )
+                                .clicked();
+                        }
+                        if conflicts > 0 {
+                            resolve =
+                                widgets::primary_button(ui, "Resolve conflicts", 0.0).clicked();
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(title).font(semibold(13.0)).color(p.conflict));
+                            ui.add(egui::Label::new(next).truncate());
+                        });
+                    });
+                });
+            });
+        if resolve {
+            self.open_conflicts(None);
+        }
+        if resume {
+            // A merge is finished by committing, so the message box is respected.
+            if operation == Some("merge") && has_message {
+                self.commit(repo.clone(), false, Then::Nothing);
+            } else {
+                self.run_op(repo.clone(), Op::Continue);
+            }
+        }
+        if skip {
+            self.dialog = Some(Dialog::confirm(repo.clone(), Op::Skip));
+        }
+        if abort {
+            let op = if operation.is_some() { Op::Abort } else { Op::ResetConflicts };
+            self.dialog = Some(Dialog::confirm(repo, op));
+        }
+    }
+}

@@ -1,0 +1,244 @@
+//! Command Palette (Ctrl+K): quick keyboard access to navigation, git ops, and settings.
+use crate::app::App;
+use crate::settings_db::ShortcutAction;
+use crate::ui::fonts::semibold;
+use crate::ui::jobs::Op;
+use crate::ui::nav::Page;
+use egui::{Align2, Color32, FontId, Id, Key, Sense, vec2};
+
+#[derive(Default)]
+pub struct CommandPalette {
+    pub query: String,
+    pub cursor: usize,
+    pub focus: bool,
+}
+
+#[derive(Clone)]
+enum CmdKind {
+    Go(Page),
+    Reflog,
+    Op(Op),
+    StashDialog,
+    SwitchBranch,
+    SwitchRepo,
+    ToggleRepos,
+    ToggleScm,
+    CycleTheme,
+    ToggleDiffSplit,
+    OpenSettings,
+    Refresh,
+    OpenTool(crate::launcher::Tool),
+}
+
+struct CmdItem {
+    label: String,
+    shortcut: Option<ShortcutAction>,
+    kind: CmdKind,
+}
+
+impl App {
+    pub(crate) fn open_command_palette(&mut self) {
+        self.command_palette = Some(CommandPalette {
+            query: String::new(),
+            cursor: 0,
+            focus: true,
+        });
+    }
+
+    pub(crate) fn command_palette_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut palette) = self.command_palette.take() else {
+            return;
+        };
+        let p = if ctx.global_style().visuals.dark_mode {
+            crate::theme::DARK
+        } else {
+            crate::theme::LIGHT
+        };
+        let mut close = false;
+        let mut run: Option<CmdKind> = None;
+
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            close = true;
+        }
+
+        let mut items = vec![
+            CmdItem { label: "Go to History".into(), shortcut: Some(ShortcutAction::TabHistory), kind: CmdKind::Go(Page::Graph) },
+            CmdItem { label: "Go to Branches".into(), shortcut: Some(ShortcutAction::TabBranches), kind: CmdKind::Go(Page::Branches) },
+            CmdItem { label: "Go to Compare".into(), shortcut: Some(ShortcutAction::TabCompare), kind: CmdKind::Go(Page::Compare) },
+            CmdItem { label: "Go to Stashes".into(), shortcut: Some(ShortcutAction::TabStashes), kind: CmdKind::Go(Page::Stashes) },
+            CmdItem { label: "Go to Worktrees".into(), shortcut: None, kind: CmdKind::Go(Page::Worktrees) },
+            CmdItem { label: "Go to Remotes".into(), shortcut: Some(ShortcutAction::TabRemotes), kind: CmdKind::Go(Page::Remotes) },
+            CmdItem { label: "Open Reflog".into(), shortcut: None, kind: CmdKind::Reflog },
+            CmdItem { label: "Fetch from Remote".into(), shortcut: Some(ShortcutAction::Fetch), kind: CmdKind::Op(Op::Fetch) },
+            CmdItem { label: "Pull".into(), shortcut: Some(ShortcutAction::Pull), kind: CmdKind::Op(Op::Pull) },
+            CmdItem { label: "Push".into(), shortcut: Some(ShortcutAction::Push), kind: CmdKind::Op(Op::Push) },
+            CmdItem { label: "Stash Changes…".into(), shortcut: Some(ShortcutAction::StashChanges), kind: CmdKind::StashDialog },
+            CmdItem { label: "Pop Latest Stash".into(), shortcut: None, kind: CmdKind::Op(Op::StashPop) },
+            CmdItem { label: "Switch Branch…".into(), shortcut: Some(ShortcutAction::SwitchBranch), kind: CmdKind::SwitchBranch },
+            CmdItem { label: "Switch Repository…".into(), shortcut: Some(ShortcutAction::QuickSwitchRepo), kind: CmdKind::SwitchRepo },
+            CmdItem { label: "Refresh Repository".into(), shortcut: Some(ShortcutAction::Refresh), kind: CmdKind::Refresh },
+            CmdItem { label: "Toggle Repositories Sidebar".into(), shortcut: Some(ShortcutAction::ToggleRepos), kind: CmdKind::ToggleRepos },
+            CmdItem { label: "Toggle Source Control Sidebar".into(), shortcut: Some(ShortcutAction::ToggleScm), kind: CmdKind::ToggleScm },
+            CmdItem { label: "Cycle Theme (Auto / Dark / Light)".into(), shortcut: None, kind: CmdKind::CycleTheme },
+            CmdItem { label: "Toggle Diff Side-by-Side".into(), shortcut: None, kind: CmdKind::ToggleDiffSplit },
+            CmdItem { label: "Open Settings…".into(), shortcut: Some(ShortcutAction::OpenSettings), kind: CmdKind::OpenSettings },
+        ];
+        for &tool in &self.tools {
+            items.push(CmdItem {
+                label: format!("Open in {}", tool.label()),
+                shortcut: None,
+                kind: CmdKind::OpenTool(tool),
+            });
+        }
+
+        let needle = palette.query.trim().to_lowercase();
+        let filtered: Vec<&CmdItem> = items
+            .iter()
+            .filter(|item| needle.is_empty() || item.label.to_lowercase().contains(&needle))
+            .collect();
+
+        if !filtered.is_empty() {
+            if palette.cursor >= filtered.len() {
+                palette.cursor = 0;
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowDown)) {
+                palette.cursor = (palette.cursor + 1) % filtered.len();
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)) {
+                palette.cursor = (palette.cursor + filtered.len() - 1) % filtered.len();
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+                run = Some(filtered[palette.cursor].kind.clone());
+                close = true;
+            }
+        }
+
+        let rect = ctx.content_rect();
+        egui::Area::new(Id::unique("palette-backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                let r = ui.allocate_response(rect.size(), Sense::click());
+                ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(100));
+                if r.clicked() {
+                    close = true;
+                }
+            });
+
+        egui::Window::new("Command Palette")
+            .id(Id::unique("command-palette-window"))
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_TOP, vec2(0.0, 64.0))
+            .fixed_size(vec2(520.0, 360.0))
+            .show(ctx, |ui| {
+                let input = ui.add(
+                    egui::TextEdit::singleline(&mut palette.query)
+                        .hint_text("Type a command… (Up/Down, Enter)")
+                        .desired_width(f32::INFINITY)
+                        .margin(egui::Margin::symmetric(10, 8)),
+                );
+                if palette.focus {
+                    input.request_focus();
+                    palette.focus = false;
+                }
+                if input.changed() {
+                    palette.cursor = 0;
+                }
+                ui.add_space(4.0);
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt("command-palette-list")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for (i, item) in filtered.iter().enumerate() {
+                            let (row_rect, resp) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 28.0),
+                                Sense::click(),
+                            );
+                            if i == palette.cursor {
+                                ui.painter().rect_filled(row_rect, 5.0, p.selected);
+                            } else if resp.hovered() {
+                                ui.painter().rect_filled(row_rect, 5.0, p.hover);
+                            }
+                            let y = row_rect.center().y;
+                            ui.painter().text(
+                                egui::pos2(row_rect.left() + 10.0, y),
+                                Align2::LEFT_CENTER,
+                                &item.label,
+                                semibold(12.5),
+                                p.text,
+                            );
+                            if let Some(sc) = item.shortcut {
+                                let text = self.settings.binding(sc).format();
+                                ui.painter().text(
+                                    egui::pos2(row_rect.right() - 10.0, y),
+                                    Align2::RIGHT_CENTER,
+                                    &text,
+                                    FontId::monospace(11.0),
+                                    p.text_dim,
+                                );
+                            }
+                            if resp.clicked() {
+                                run = Some(item.kind.clone());
+                                close = true;
+                            }
+                        }
+                        if filtered.is_empty() {
+                            ui.add_space(16.0);
+                            ui.vertical_centered(|ui| {
+                                ui.colored_label(p.text_dim, "No matching commands");
+                            });
+                        }
+                    });
+            });
+
+        if !close {
+            self.command_palette = Some(palette);
+        }
+
+        if let Some(cmd) = run {
+            match cmd {
+                CmdKind::Go(page) => self.go(page),
+                CmdKind::Reflog => self.open_reflog(),
+                CmdKind::Op(op) => {
+                    if let Some(repo) = self.selected().cloned() {
+                        self.run_op(repo, op);
+                    }
+                }
+                CmdKind::StashDialog => self.new_stash(),
+                CmdKind::SwitchBranch => self.open_switcher(),
+                CmdKind::SwitchRepo => {
+                    if !self.config.show_repos {
+                        self.config.show_repos = true;
+                        self.save_config();
+                    }
+                    self.focus_filter = true;
+                }
+                CmdKind::ToggleRepos => self.toggle_repos_sidebar(),
+                CmdKind::ToggleScm => self.toggle_scm_sidebar(),
+                CmdKind::CycleTheme => {
+                    let next = self.settings.theme_mode.next();
+                    self.settings.set_theme_mode(next);
+                    self.apply_theme(ctx);
+                }
+                CmdKind::ToggleDiffSplit => {
+                    let next = !self.settings.diff_side_by_side;
+                    self.settings.set_diff_side_by_side(next);
+                    ctx.data_mut(|d| d.insert_temp(Id::unique("diff-split"), next));
+                }
+                CmdKind::OpenSettings => self.open_settings(),
+                CmdKind::Refresh => {
+                    self.refresh_all();
+                    self.reload_all();
+                }
+                CmdKind::OpenTool(tool) => {
+                    if let Some(repo) = self.selected().cloned() {
+                        self.jobs.open_tool(tool, repo);
+                    }
+                }
+            }
+        }
+    }
+}
