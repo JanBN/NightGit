@@ -58,6 +58,13 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TabEntry {
+    pub path: PathBuf,
+    pub pinned: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -66,6 +73,7 @@ pub struct Config {
     pub repo_sort: RepoSort,
     pub favorites_collapsed: bool,
     pub selected: Option<PathBuf>,
+    pub open_tabs: Vec<TabEntry>,
     pub dark_mode: bool,
     /// Source Control lists changed files flat instead of as a folder tree.
     pub flat_changes: bool,
@@ -83,6 +91,7 @@ impl Default for Config {
             repo_sort: RepoSort::default(),
             favorites_collapsed: false,
             selected: None,
+            open_tabs: Vec::new(),
             dark_mode: false,
             flat_changes: false,
             show_repos: true,
@@ -100,6 +109,22 @@ pub(crate) fn config_dir() -> Option<PathBuf> {
 }
 
 impl Config {
+    pub fn next_level_order(&self, parent_id: &Option<String>) -> i64 {
+        self.repo_groups
+            .iter()
+            .filter(|g| &g.parent_id == parent_id)
+            .map(|g| g.order)
+            .chain(
+                self.repos
+                    .iter()
+                    .filter(|r| !r.favorite && &r.group_id == parent_id)
+                    .map(|r| r.order),
+            )
+            .max()
+            .unwrap_or(-1)
+            + 1
+    }
+
     pub fn create_group(&mut self, name: String, parent_id: Option<String>) -> String {
         let mut n = self.repo_groups.len() + 1;
         let id = loop {
@@ -109,14 +134,7 @@ impl Config {
             }
             n += 1;
         };
-        let next_order = self
-            .repo_groups
-            .iter()
-            .filter(|g| g.parent_id == parent_id)
-            .map(|g| g.order)
-            .max()
-            .unwrap_or(-1)
-            + 1;
+        let next_order = self.next_level_order(&parent_id);
         self.repo_groups.push(RepoGroup {
             id: id.clone(),
             name,
@@ -139,17 +157,69 @@ impl Config {
             return;
         };
         let parent_id = self.repo_groups[pos].parent_id.clone();
+        self.delete_group_to(id, parent_id);
+    }
+
+    /// Delete a group, moving its direct subgroups and non-favorite repositories to `target_parent`.
+    pub fn delete_group_to(&mut self, id: &str, target_parent: Option<String>) {
+        let Some(pos) = self.repo_groups.iter().position(|g| g.id == id) else {
+            return;
+        };
+        if let Some(ref target) = target_parent
+            && self.is_group_descendant(target, id)
+        {
+            return;
+        }
         self.repo_groups.remove(pos);
+        let mut next_order = self.next_level_order(&target_parent);
         for group in &mut self.repo_groups {
             if group.parent_id.as_deref() == Some(id) {
-                group.parent_id = parent_id.clone();
+                group.parent_id = target_parent.clone();
+                group.order = next_order;
+                next_order += 1;
             }
         }
         for repo in &mut self.repos {
             if repo.group_id.as_deref() == Some(id) {
-                repo.group_id = parent_id.clone();
+                if repo.favorite {
+                    repo.group_id = None;
+                } else {
+                    repo.group_id = target_parent.clone();
+                    repo.order = next_order;
+                    next_order += 1;
+                }
             }
         }
+    }
+
+    /// Delete a group, its descendant subgroups, and all non-favorite repositories inside them.
+    /// Returns the paths of the removed repositories.
+    pub fn delete_group_and_repos(&mut self, id: &str) -> Vec<PathBuf> {
+        if !self.repo_groups.iter().any(|g| g.id == id) {
+            return Vec::new();
+        }
+        let ids: std::collections::HashSet<String> = self
+            .repo_groups
+            .iter()
+            .filter(|g| self.is_group_descendant(&g.id, id))
+            .map(|g| g.id.clone())
+            .collect();
+        self.repo_groups.retain(|g| !ids.contains(&g.id));
+        let mut removed = Vec::new();
+        self.repos.retain_mut(|r| {
+            let in_deleted = r.group_id.as_deref().is_some_and(|gid| ids.contains(gid));
+            if !in_deleted {
+                return true;
+            }
+            if r.favorite {
+                r.group_id = None;
+                true
+            } else {
+                removed.push(r.path.clone());
+                false
+            }
+        });
+        removed
     }
 
     /// Returns true if `candidate_id` is `ancestor_id` or nested inside it.
@@ -184,6 +254,12 @@ impl Config {
             .iter()
             .filter(|g| g.parent_id == new_parent_id && g.id != id)
             .map(|g| g.order)
+            .chain(
+                self.repos
+                    .iter()
+                    .filter(|r| !r.favorite && r.group_id == new_parent_id)
+                    .map(|r| r.order),
+            )
             .max()
             .unwrap_or(-1)
             + 1;
@@ -345,5 +421,51 @@ mod tests {
         let back: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(back.repo_sort, RepoSort::Manual);
         assert_eq!(back.repo_groups.len(), 2);
+    }
+
+    #[test]
+    fn group_rename_delete_to_and_delete_with_repos() {
+        let mut c = Config::default();
+        let g1 = c.create_group("One".into(), None);
+        let g2 = c.create_group("Two".into(), None);
+        let sub = c.create_group("Sub".into(), Some(g1.clone()));
+        c.rename_group(&g1, "Renamed".into());
+        assert_eq!(c.repo_groups.iter().find(|g| g.id == g1).unwrap().name, "Renamed");
+
+        c.repos.push(RepoEntry {
+            path: PathBuf::from(r"C:\r\a"),
+            group_id: Some(g1.clone()),
+            ..Default::default()
+        });
+        c.repos.push(RepoEntry {
+            path: PathBuf::from(r"C:\r\b"),
+            group_id: Some(sub.clone()),
+            ..Default::default()
+        });
+        c.repos.push(RepoEntry {
+            path: PathBuf::from(r"C:\r\fav"),
+            favorite: true,
+            group_id: Some(g1.clone()),
+            ..Default::default()
+        });
+
+        // Move g1's direct repo and subgroup into g2.
+        c.delete_group_to(&g1, Some(g2.clone()));
+        assert!(!c.repo_groups.iter().any(|g| g.id == g1));
+        assert_eq!(
+            c.repos.iter().find(|r| r.path == PathBuf::from(r"C:\r\a")).unwrap().group_id.as_deref(),
+            Some(g2.as_str())
+        );
+        assert_eq!(
+            c.repo_groups.iter().find(|g| g.id == sub).unwrap().parent_id.as_deref(),
+            Some(g2.as_str())
+        );
+
+        // Delete g2 and all non-favorite repos inside it (and inside subgroup `sub`).
+        let removed = c.delete_group_and_repos(&g2);
+        assert_eq!(removed.len(), 2);
+        assert!(c.repo_groups.is_empty());
+        assert_eq!(c.repos.len(), 1);
+        assert!(c.repos[0].favorite);
     }
 }

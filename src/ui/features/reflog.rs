@@ -338,10 +338,16 @@ impl ReflogView {
             } else if !field.has_focus() && ui.memory(|m| m.focused().is_none()) {
                 field.request_focus();
             }
-            ui.add_space(12.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                create |= common::primary(ui, valid, "Create").clicked();
-                cancel = ui.button("Cancel").clicked();
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.spacing_mut().button_padding = egui::vec2(14.0, 6.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    create |= common::primary(ui, valid, "Create").clicked();
+                    cancel = ui
+                        .add(egui::Button::new("Cancel").min_size(egui::vec2(84.0, 32.0)))
+                        .clicked();
+                });
             });
         });
         if create {

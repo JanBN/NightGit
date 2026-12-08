@@ -31,6 +31,13 @@ enum CmdKind {
     OpenTool(crate::launcher::Tool),
     OpenAzureUrl(String),
     AzureCreatePr,
+    PinCurrentTab,
+    CloseCurrentTab,
+    CloseOtherTabs,
+    CloseTabsLeft,
+    CloseTabsRight,
+    CloseUnpinnedTabs,
+    ReopenClosedTab,
 }
 
 struct CmdItem {
@@ -87,6 +94,26 @@ impl App {
             CmdItem { label: "Toggle Diff Side-by-Side".into(), shortcut: None, kind: CmdKind::ToggleDiffSplit },
             CmdItem { label: "Open Settings…".into(), shortcut: Some(ShortcutAction::OpenSettings), kind: CmdKind::OpenSettings },
         ];
+        if let Some(sel) = self.selected() {
+            let pin_label = if self.is_tab_pinned(sel) {
+                "Tab: Unpin Current Tab"
+            } else {
+                "Tab: Pin Current Tab"
+            };
+            items.push(CmdItem { label: pin_label.into(), shortcut: None, kind: CmdKind::PinCurrentTab });
+            if !self.is_tab_pinned(sel) && self.open_tabs.len() > 1 {
+                items.push(CmdItem { label: "Tab: Close Current Tab".into(), shortcut: None, kind: CmdKind::CloseCurrentTab });
+            }
+            if self.open_tabs.len() > 1 {
+                items.push(CmdItem { label: "Tab: Close Other Tabs".into(), shortcut: None, kind: CmdKind::CloseOtherTabs });
+                items.push(CmdItem { label: "Tab: Close Tabs to the Left".into(), shortcut: None, kind: CmdKind::CloseTabsLeft });
+                items.push(CmdItem { label: "Tab: Close Tabs to the Right".into(), shortcut: None, kind: CmdKind::CloseTabsRight });
+                items.push(CmdItem { label: "Tab: Close All Unpinned Tabs".into(), shortcut: None, kind: CmdKind::CloseUnpinnedTabs });
+            }
+        }
+        if !self.closed_tabs.is_empty() {
+            items.push(CmdItem { label: "Tab: Reopen Closed Tab".into(), shortcut: None, kind: CmdKind::ReopenClosedTab });
+        }
         for &tool in &self.tools {
             items.push(CmdItem {
                 label: format!("Open in {}", tool.label()),
@@ -283,6 +310,35 @@ impl App {
                         self.open_create_pr_dialog(&repo, &az);
                     }
                 }
+                CmdKind::PinCurrentTab => {
+                    if let Some(repo) = self.selected().cloned() {
+                        self.toggle_pin_tab(&repo);
+                    }
+                }
+                CmdKind::CloseCurrentTab => {
+                    if let Some(repo) = self.selected().cloned() {
+                        if !self.is_tab_pinned(&repo) {
+                            self.close_tab(ctx, &repo);
+                        }
+                    }
+                }
+                CmdKind::CloseOtherTabs => {
+                    if let Some(repo) = self.selected().cloned() {
+                        self.close_other_tabs(ctx, &repo);
+                    }
+                }
+                CmdKind::CloseTabsLeft => {
+                    if let Some(repo) = self.selected().cloned() {
+                        self.close_tabs_to_left(ctx, &repo);
+                    }
+                }
+                CmdKind::CloseTabsRight => {
+                    if let Some(repo) = self.selected().cloned() {
+                        self.close_tabs_to_right(ctx, &repo);
+                    }
+                }
+                CmdKind::CloseUnpinnedTabs => self.close_unpinned_tabs(ctx),
+                CmdKind::ReopenClosedTab => self.reopen_closed_tab(ctx),
             }
         }
     }

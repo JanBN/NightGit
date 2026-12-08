@@ -15,6 +15,7 @@ const ROW: f32 = 52.0;
 
 enum Action {
     Open(PathBuf),
+    OpenBackground(PathBuf),
     Tool(Tool, PathBuf),
     Pin(PathBuf),
     Lock(PathBuf),
@@ -43,7 +44,8 @@ fn menu(ui: &mut egui::Ui, t: &Worktree, out: &mut Option<Action>) {
         }
     };
     let exists = t.prunable.is_none() && !t.bare;
-    item(ui, "Open here", exists && !t.is_current, Action::Open(path()));
+    item(ui, "Open in New Tab", exists && !t.is_current, Action::Open(path()));
+    item(ui, "Open in Background Tab", exists && !t.is_current, Action::OpenBackground(path()));
     item(ui, "Add to sidebar", exists, Action::Pin(path()));
     ui.separator();
     if t.locked.is_some() {
@@ -290,7 +292,9 @@ impl App {
                         if response.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                         }
-                        if response.clicked() {
+                        if response.middle_clicked() {
+                            action = Some(Action::OpenBackground(t.path.clone()));
+                        } else if response.clicked() {
                             action = Some(Action::Open(t.path.clone()));
                         }
                     }
@@ -313,6 +317,7 @@ impl App {
 
         match action {
             Some(Action::Open(path)) => self.open_path(path),
+            Some(Action::OpenBackground(path)) => self.open_in_background_tab(path),
             Some(Action::Tool(tool, path)) => self.jobs.open_tool(tool, path),
             Some(Action::Pin(path)) => self.jobs.add_repo(path, false),
             Some(Action::Lock(path)) => {

@@ -10,7 +10,7 @@ use crate::git::{
 use crate::model::{ChangeKind, FileChange, ResetMode};
 use crate::theme::Palette;
 use crate::ui::fonts::semibold;
-use crate::ui::jobs::{Data, Op, Then, short};
+use crate::ui::jobs::{Data, Op, short};
 use crate::ui::toasts::ToastKind;
 use crate::ui::worktrees::suggested_path;
 use egui::{Key, RichText, vec2};
@@ -37,6 +37,13 @@ pub struct WorktreeRemoveTarget {
     pub locked: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeleteGroupAction {
+    Ungroup,
+    MoveToGroup,
+    RemoveRepos,
+}
+
 pub enum Dialog {
     /// Yes/no question in front of one operation.
     Confirm {
@@ -49,8 +56,6 @@ pub enum Dialog {
         op: Op,
     },
     Discard { repo: PathBuf, changes: Vec<FileChange> },
-    /// Nothing is staged: offer to stage everything and commit.
-    SmartCommit { repo: PathBuf, then: Then },
     DeleteBranch { repo: PathBuf, name: String, force: bool },
     NewBranch { repo: PathBuf, start: String, name: String, switch: bool },
     RenameBranch { repo: PathBuf, old: String, name: String },
@@ -130,6 +135,14 @@ pub enum Dialog {
     Init { path: String },
     NewRepoGroup { parent_id: Option<String>, name: String, repo_to_assign: Option<PathBuf> },
     RenameRepoGroup { id: String, old_name: String, name: String },
+    DeleteRepoGroup {
+        id: String,
+        name: String,
+        repo_count: usize,
+        subgroup_count: usize,
+        action: DeleteGroupAction,
+        target_group_id: Option<String>,
+    },
     /// The open view has unsaved work; the closure is what the user wanted to do.
     Leave(Box<dyn FnOnce(&mut App)>),
 }
@@ -293,7 +306,6 @@ impl Dialog {
                 if changes.len() == 1 { "Discard" } else { "Discard all" },
                 true,
             ),
-            Dialog::SmartCommit { .. } => ("No staged changes", "Stage all and commit", false),
             Dialog::DeleteBranch { force, .. } => ("Delete branch", "Delete", *force),
             Dialog::NewBranch { switch: true, .. } => {
                 ("Create branch", "Create and checkout", false)
@@ -325,6 +337,7 @@ impl Dialog {
             Dialog::NewRepoGroup { parent_id: Some(_), .. } => ("New subgroup", "Create", false),
             Dialog::NewRepoGroup { parent_id: None, .. } => ("New group", "Create", false),
             Dialog::RenameRepoGroup { .. } => ("Rename group", "Rename", false),
+            Dialog::DeleteRepoGroup { .. } => ("Delete group", "Delete", true),
             Dialog::Leave(_) => ("Discard unsaved work?", "Discard", true),
         }
     }
@@ -544,15 +557,6 @@ impl App {
                                 );
                             }
                         },
-                    );
-                }
-                Dialog::SmartCommit { .. } => {
-                    ui.add(
-                        egui::Label::new(
-                            "Nothing is staged. Do you want to stage all your changes and commit \
-                             them directly?",
-                        )
-                        .wrap(),
                     );
                 }
                 Dialog::DeleteBranch { name, force, .. } => {
@@ -1041,23 +1045,113 @@ impl App {
                     can_confirm = !name.trim().is_empty() && name.trim() != old_name;
                     enter_confirms = true;
                 }
+                Dialog::DeleteRepoGroup {
+                    id,
+                    name,
+                    repo_count,
+                    subgroup_count,
+                    action: del_action,
+                    target_group_id,
+                } => {
+                    let mut summary = format!("Delete group \"{name}\"?");
+                    if *repo_count > 0 || *subgroup_count > 0 {
+                        let mut parts = Vec::new();
+                        if *repo_count > 0 {
+                            let noun = if *repo_count == 1 { "repository" } else { "repositories" };
+                            parts.push(format!("{repo_count} {noun}"));
+                        }
+                        if *subgroup_count > 0 {
+                            let noun = if *subgroup_count == 1 { "subgroup" } else { "subgroups" };
+                            parts.push(format!("{subgroup_count} {noun}"));
+                        }
+                        summary.push_str(&format!(" It contains {}.", parts.join(" and ")));
+                    }
+                    ui.add(egui::Label::new(summary).wrap());
+                    ui.add_space(8.0);
+
+                    let other_groups: Vec<(String, String, usize)> = self
+                        .hierarchical_groups()
+                        .into_iter()
+                        .filter(|(gid, _, _)| !self.config.is_group_descendant(gid, id))
+                        .collect();
+                    if target_group_id.is_none() {
+                        *target_group_id = other_groups.first().map(|(gid, _, _)| gid.clone());
+                    }
+
+                    ui.radio_value(
+                        del_action,
+                        DeleteGroupAction::Ungroup,
+                        "Move repositories out of group",
+                    );
+                    ui.add_enabled_ui(!other_groups.is_empty(), |ui| {
+                        ui.radio_value(
+                            del_action,
+                            DeleteGroupAction::MoveToGroup,
+                            "Move repositories to another group",
+                        );
+                    });
+                    if *del_action == DeleteGroupAction::MoveToGroup && !other_groups.is_empty() {
+                        ui.indent("delete-group-target-indent", |ui| {
+                            let selected_label = target_group_id
+                                .as_deref()
+                                .and_then(|tid| {
+                                    other_groups.iter().find(|(gid, _, _)| gid == tid)
+                                })
+                                .map(|(_, gname, _)| gname.as_str())
+                                .unwrap_or("Select group…");
+                            egui::ComboBox::from_id_salt("delete-group-target")
+                                .selected_text(selected_label)
+                                .width(260.0)
+                                .show_ui(ui, |ui| {
+                                    for (gid, gname, gdepth) in &other_groups {
+                                        let label = format!("{}{gname}", "  ".repeat(*gdepth));
+                                        ui.selectable_value(
+                                            target_group_id,
+                                            Some(gid.clone()),
+                                            label,
+                                        );
+                                    }
+                                });
+                        });
+                    }
+                    ui.radio_value(
+                        del_action,
+                        DeleteGroupAction::RemoveRepos,
+                        "Also remove repositories from list",
+                    );
+                    if *del_action == DeleteGroupAction::RemoveRepos {
+                        ui.add_space(4.0);
+                        note(
+                            ui,
+                            "Repositories are only removed from RustGit; no files on disk are deleted.",
+                            p.text_dim,
+                        );
+                    }
+                    can_confirm = *del_action != DeleteGroupAction::MoveToGroup
+                        || target_group_id.is_some();
+                }
             }
             if enter_confirms && can_confirm && ui.input(|i| i.key_pressed(Key::Enter)) {
                 confirmed = true;
             }
 
-            ui.add_space(12.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let fill = if danger { p.deleted } else { p.accent };
-                let button = egui::Button::new(
-                    RichText::new(action).color(p.accent_text).font(semibold(13.0)),
-                )
-                .fill(fill)
-                .min_size(vec2(96.0, 28.0));
-                confirmed |= ui.add_enabled(can_confirm, button).clicked();
-                cancelled = ui
-                    .add(egui::Button::new("Cancel").min_size(vec2(80.0, 28.0)))
-                    .clicked();
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.spacing_mut().button_padding = vec2(14.0, 6.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let fill = if danger { p.deleted } else { p.accent };
+                    let button = egui::Button::new(
+                        RichText::new(action).color(p.accent_text).font(semibold(13.0)),
+                    )
+                    .fill(fill)
+                    .stroke(egui::Stroke::NONE)
+                    .min_size(vec2(96.0, 32.0));
+                    confirmed |= ui.add_enabled(can_confirm, button).clicked();
+                    cancelled = ui
+                        .add(egui::Button::new("Cancel").min_size(vec2(84.0, 32.0)))
+                        .clicked();
+                });
             });
         });
 
@@ -1072,17 +1166,16 @@ impl App {
             cancelled = true;
         }
         if confirmed {
-            self.apply_dialog(dialog);
+            self.apply_dialog(ctx, dialog);
         } else if !cancelled && !modal.should_close() {
             self.dialog = Some(dialog);
         }
     }
 
-    fn apply_dialog(&mut self, dialog: Dialog) {
+    fn apply_dialog(&mut self, ctx: &egui::Context, dialog: Dialog) {
         match dialog {
             Dialog::Confirm { repo, op, .. } => self.run_op(repo, op),
             Dialog::Discard { repo, changes } => self.run_op(repo, Op::Discard(changes)),
-            Dialog::SmartCommit { repo, then } => self.commit(repo, true, then),
             Dialog::DeleteBranch { repo, name, force } => {
                 self.run_op(repo, Op::DeleteBranch { name, force })
             }
@@ -1261,6 +1354,33 @@ impl App {
             }
             Dialog::RenameRepoGroup { id, name, .. } => {
                 self.config.rename_group(&id, name.trim().to_owned());
+                self.save_config();
+            }
+            Dialog::DeleteRepoGroup {
+                id,
+                action,
+                target_group_id,
+                ..
+            } => {
+                match action {
+                    DeleteGroupAction::Ungroup => {
+                        self.config.delete_group_to(&id, None);
+                    }
+                    DeleteGroupAction::MoveToGroup => {
+                        self.config.delete_group_to(&id, target_group_id);
+                    }
+                    DeleteGroupAction::RemoveRepos => {
+                        let removed = self.config.delete_group_and_repos(&id);
+                        self.finish_removed_repos(ctx, &removed);
+                        if !removed.is_empty() {
+                            self.toasts.push(
+                                crate::ui::toasts::ToastKind::Info,
+                                format!("Removed {} repository(ies) from the list", removed.len()),
+                                "No files were deleted.",
+                            );
+                        }
+                    }
+                }
                 self.save_config();
             }
             Dialog::Leave(then) => {

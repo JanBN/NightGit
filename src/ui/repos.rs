@@ -57,13 +57,47 @@ enum ListRow {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MoveStep {
+    Up,
+    Down,
+    Top,
+    Bottom,
+}
+
+impl MoveStep {
+    fn target_pos(self, pos: usize, len: usize) -> usize {
+        if len == 0 {
+            return 0;
+        }
+        match self {
+            MoveStep::Up => pos.saturating_sub(1),
+            MoveStep::Down => (pos + 1).min(len - 1),
+            MoveStep::Top => 0,
+            MoveStep::Bottom => len - 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LevelItem {
+    Group(usize),
+    Repo(usize),
+}
+
+enum LevelItemKey<'a> {
+    Group(&'a str),
+    Repo(&'a Path),
+}
+
 enum SidebarAction {
     Select(PathBuf),
+    OpenInBackgroundTab(PathBuf),
     Open(PathBuf, Tool),
     ToggleFavorite(PathBuf),
     MoveRepoToGroup(PathBuf, Option<String>),
     NewGroupForRepo(PathBuf),
-    NudgeRepo(PathBuf, isize),
+    MoveRepo(PathBuf, MoveStep),
     CopyPath(PathBuf),
     RemoveRepo(PathBuf),
     PinWorktree(PathBuf),
@@ -76,7 +110,7 @@ enum SidebarAction {
     NewGroup(Option<String>),
     RenameGroup(String, String),
     MoveGroupToParent(String, Option<String>),
-    NudgeGroup(String, isize),
+    MoveGroup(String, MoveStep),
     DeleteGroup(String),
     SetAllGroupsCollapsed(bool),
 }
@@ -139,337 +173,605 @@ fn compare_groups(
     }
 }
 
-impl App {
-    fn group_stats(&self) -> (HashMap<String, usize>, HashMap<String, usize>) {
-        let mut direct_repos: HashMap<String, usize> = HashMap::new();
-        let mut direct_work: HashMap<String, usize> = HashMap::new();
-        for entry in &self.config.repos {
-            if entry.favorite {
-                continue;
+fn group_stats_in(
+    config: &crate::config::Config,
+    repos: &HashMap<PathBuf, RepoState>,
+) -> (HashMap<String, usize>, HashMap<String, usize>) {
+    let mut direct_repos: HashMap<String, usize> = HashMap::new();
+    let mut direct_work: HashMap<String, usize> = HashMap::new();
+    for entry in &config.repos {
+        if entry.favorite {
+            continue;
+        }
+        if let Some(gid) = &entry.group_id {
+            *direct_repos.entry(gid.clone()).or_default() += 1;
+            if repos.get(&entry.path).is_some_and(has_work) {
+                *direct_work.entry(gid.clone()).or_default() += 1;
             }
-            if let Some(gid) = &entry.group_id {
-                *direct_repos.entry(gid.clone()).or_default() += 1;
-                if self.repos.get(&entry.path).is_some_and(has_work) {
-                    *direct_work.entry(gid.clone()).or_default() += 1;
+        }
+    }
+    let mut children_map: HashMap<Option<String>, Vec<String>> = HashMap::new();
+    for g in &config.repo_groups {
+        children_map.entry(g.parent_id.clone()).or_default().push(g.id.clone());
+    }
+    let mut total_repos = HashMap::new();
+    let mut total_work = HashMap::new();
+    fn walk(
+        id: &str,
+        children_map: &HashMap<Option<String>, Vec<String>>,
+        direct_repos: &HashMap<String, usize>,
+        direct_work: &HashMap<String, usize>,
+        total_repos: &mut HashMap<String, usize>,
+        total_work: &mut HashMap<String, usize>,
+        visited: &mut HashSet<String>,
+    ) -> (usize, usize) {
+        if !visited.insert(id.to_owned()) {
+            return (0, 0);
+        }
+        let mut rc = direct_repos.get(id).copied().unwrap_or(0);
+        let mut wc = direct_work.get(id).copied().unwrap_or(0);
+        if let Some(kids) = children_map.get(&Some(id.to_owned())) {
+            for kid in kids {
+                let (kr, kw) = walk(
+                    kid,
+                    children_map,
+                    direct_repos,
+                    direct_work,
+                    total_repos,
+                    total_work,
+                    visited,
+                );
+                rc += kr;
+                wc += kw;
+            }
+        }
+        total_repos.insert(id.to_owned(), rc);
+        total_work.insert(id.to_owned(), wc);
+        (rc, wc)
+    }
+    let mut visited = HashSet::new();
+    for g in &config.repo_groups {
+        if g.parent_id.is_none() {
+            walk(
+                &g.id,
+                &children_map,
+                &direct_repos,
+                &direct_work,
+                &mut total_repos,
+                &mut total_work,
+                &mut visited,
+            );
+        }
+    }
+    (total_repos, total_work)
+}
+
+fn build_rows(
+    config: &crate::config::Config,
+    repos: &HashMap<PathBuf, RepoState>,
+    filter: &str,
+    only_changes: bool,
+) -> Vec<ListRow> {
+    let needle = filter.trim().to_lowercase();
+    let filtering = !needle.is_empty() || only_changes;
+    let matches = |path: &PathBuf| {
+        needle.is_empty() || path.to_string_lossy().to_lowercase().contains(&needle)
+    };
+    let busy = |path: &PathBuf| !only_changes || repos.get(path).is_some_and(has_work);
+    let listed: HashSet<String> = config.repos.iter().map(|r| path_key(&r.path)).collect();
+    let valid_groups: HashSet<&str> = config.repo_groups.iter().map(|g| g.id.as_str()).collect();
+
+    let visible_children = |entry: &RepoEntry| -> Vec<PathBuf> {
+        let parent_hit = matches(&entry.path);
+        repos
+            .get(&entry.path)
+            .map(|s| s.linked.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .filter(|p| !listed.contains(&path_key(p)))
+            .filter(|p| (parent_hit || matches(p)) && busy(p))
+            .cloned()
+            .collect()
+    };
+
+    let is_entry_visible = |entry: &RepoEntry, children: &[PathBuf]| -> bool {
+        !children.is_empty() || (matches(&entry.path) && busy(&entry.path))
+    };
+
+    let mut rows = Vec::new();
+
+    // 1. Favorites section — always at the top when any favorite repo is visible.
+    let mut favs: Vec<(&RepoEntry, Vec<PathBuf>)> = config
+        .repos
+        .iter()
+        .filter(|r| r.favorite)
+        .filter_map(|r| {
+            let kids = visible_children(r);
+            is_entry_visible(r, &kids).then_some((r, kids))
+        })
+        .collect();
+    favs.sort_by(|(a, _), (b, _)| compare_entries(a, b, config.repo_sort, repos));
+
+    if !favs.is_empty() {
+        let collapsed = config.favorites_collapsed && needle.is_empty();
+        rows.push(ListRow::FavoritesHeader { count: favs.len(), collapsed });
+        if !collapsed {
+            for (entry, children) in favs {
+                let wt_collapsed = entry.worktrees_collapsed && needle.is_empty();
+                rows.push(ListRow::Repo {
+                    path: entry.path.clone(),
+                    name: repo_name(&entry.path),
+                    favorite: true,
+                    depth: 0,
+                    child: false,
+                    in_favorites: true,
+                    worktree_count: children.len(),
+                    worktrees_collapsed: wt_collapsed,
+                });
+                if !wt_collapsed {
+                    for child_path in children {
+                        rows.push(ListRow::Repo {
+                            path: child_path.clone(),
+                            name: repo_name(&child_path),
+                            favorite: false,
+                            depth: 0,
+                            child: true,
+                            in_favorites: true,
+                            worktree_count: 0,
+                            worktrees_collapsed: false,
+                        });
+                    }
                 }
             }
         }
-        let mut children_map: HashMap<Option<String>, Vec<String>> = HashMap::new();
-        for g in &self.config.repo_groups {
-            children_map.entry(g.parent_id.clone()).or_default().push(g.id.clone());
+    }
+
+    // 2. Grouped & ungrouped non-favorite repositories.
+    let (total_repos, total_work) = group_stats_in(config, repos);
+    let mut groups_by_parent: HashMap<Option<String>, Vec<&RepoGroup>> = HashMap::new();
+    for g in &config.repo_groups {
+        let parent = g
+            .parent_id
+            .as_ref()
+            .filter(|pid| valid_groups.contains(pid.as_str()))
+            .cloned();
+        groups_by_parent.entry(parent).or_default().push(g);
+    }
+    for list in groups_by_parent.values_mut() {
+        list.sort_by(|a, b| compare_groups(a, b, config.repo_sort, &total_work));
+    }
+
+    let mut repos_by_group: HashMap<Option<String>, Vec<(&RepoEntry, Vec<PathBuf>)>> =
+        HashMap::new();
+    for entry in &config.repos {
+        if entry.favorite {
+            continue;
         }
-        let mut total_repos = HashMap::new();
-        let mut total_work = HashMap::new();
-        fn walk(
-            id: &str,
-            children_map: &HashMap<Option<String>, Vec<String>>,
-            direct_repos: &HashMap<String, usize>,
-            direct_work: &HashMap<String, usize>,
-            total_repos: &mut HashMap<String, usize>,
-            total_work: &mut HashMap<String, usize>,
-            visited: &mut HashSet<String>,
-        ) -> (usize, usize) {
-            if !visited.insert(id.to_owned()) {
-                return (0, 0);
+        let kids = visible_children(entry);
+        if !is_entry_visible(entry, &kids) {
+            continue;
+        }
+        let gid = entry
+            .group_id
+            .as_ref()
+            .filter(|id| valid_groups.contains(id.as_str()))
+            .cloned();
+        repos_by_group.entry(gid).or_default().push((entry, kids));
+    }
+    for list in repos_by_group.values_mut() {
+        list.sort_by(|(a, _), (b, _)| compare_entries(a, b, config.repo_sort, repos));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn group_has_visible_content(
+        id: &str,
+        needle: &str,
+        groups_by_parent: &HashMap<Option<String>, Vec<&RepoGroup>>,
+        repos_by_group: &HashMap<Option<String>, Vec<(&RepoEntry, Vec<PathBuf>)>>,
+        group_name: &str,
+        visited: &mut HashSet<String>,
+    ) -> bool {
+        if !visited.insert(id.to_owned()) {
+            return false;
+        }
+        if !needle.is_empty() && group_name.to_lowercase().contains(needle) {
+            return true;
+        }
+        if repos_by_group.get(&Some(id.to_owned())).is_some_and(|v| !v.is_empty()) {
+            return true;
+        }
+        if let Some(subgroups) = groups_by_parent.get(&Some(id.to_owned())) {
+            for sub in subgroups {
+                if group_has_visible_content(
+                    &sub.id,
+                    needle,
+                    groups_by_parent,
+                    repos_by_group,
+                    &sub.name,
+                    visited,
+                ) {
+                    return true;
+                }
             }
-            let mut rc = direct_repos.get(id).copied().unwrap_or(0);
-            let mut wc = direct_work.get(id).copied().unwrap_or(0);
-            if let Some(kids) = children_map.get(&Some(id.to_owned())) {
-                for kid in kids {
-                    let (kr, kw) = walk(
-                        kid,
-                        children_map,
-                        direct_repos,
-                        direct_work,
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_group(
+        g: &RepoGroup,
+        depth: usize,
+        filtering: bool,
+        needle: &str,
+        manual_sort: bool,
+        groups_by_parent: &HashMap<Option<String>, Vec<&RepoGroup>>,
+        repos_by_group: &HashMap<Option<String>, Vec<(&RepoEntry, Vec<PathBuf>)>>,
+        total_repos: &HashMap<String, usize>,
+        total_work: &HashMap<String, usize>,
+        rows: &mut Vec<ListRow>,
+        visited: &mut HashSet<String>,
+    ) {
+        if !visited.insert(g.id.clone()) {
+            return;
+        }
+        if filtering {
+            let mut check_vis = HashSet::new();
+            if !group_has_visible_content(
+                &g.id,
+                needle,
+                groups_by_parent,
+                repos_by_group,
+                &g.name,
+                &mut check_vis,
+            ) {
+                return;
+            }
+        }
+        let collapsed = g.collapsed && needle.is_empty();
+        rows.push(ListRow::Group {
+            id: g.id.clone(),
+            name: g.name.clone(),
+            depth,
+            collapsed,
+            repo_count: total_repos.get(&g.id).copied().unwrap_or(0),
+            work_count: total_work.get(&g.id).copied().unwrap_or(0),
+        });
+        if !collapsed {
+            emit_level(
+                Some(&g.id),
+                depth + 1,
+                filtering,
+                needle,
+                manual_sort,
+                groups_by_parent,
+                repos_by_group,
+                total_repos,
+                total_work,
+                rows,
+                visited,
+            );
+        }
+    }
+
+    fn emit_repo(
+        entry: &RepoEntry,
+        children: &[PathBuf],
+        depth: usize,
+        needle: &str,
+        rows: &mut Vec<ListRow>,
+    ) {
+        let wt_collapsed = entry.worktrees_collapsed && needle.is_empty();
+        rows.push(ListRow::Repo {
+            path: entry.path.clone(),
+            name: repo_name(&entry.path),
+            favorite: false,
+            depth,
+            child: false,
+            in_favorites: false,
+            worktree_count: children.len(),
+            worktrees_collapsed: wt_collapsed,
+        });
+        if !wt_collapsed {
+            for child_path in children {
+                rows.push(ListRow::Repo {
+                    path: child_path.clone(),
+                    name: repo_name(child_path),
+                    favorite: false,
+                    depth,
+                    child: true,
+                    in_favorites: false,
+                    worktree_count: 0,
+                    worktrees_collapsed: false,
+                });
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_level(
+        parent_id: Option<&str>,
+        depth: usize,
+        filtering: bool,
+        needle: &str,
+        manual_sort: bool,
+        groups_by_parent: &HashMap<Option<String>, Vec<&RepoGroup>>,
+        repos_by_group: &HashMap<Option<String>, Vec<(&RepoEntry, Vec<PathBuf>)>>,
+        total_repos: &HashMap<String, usize>,
+        total_work: &HashMap<String, usize>,
+        rows: &mut Vec<ListRow>,
+        visited: &mut HashSet<String>,
+    ) {
+        let key = parent_id.map(str::to_owned);
+        if manual_sort {
+            enum LevelEntry<'a> {
+                Group(&'a RepoGroup),
+                Repo(&'a RepoEntry, &'a [PathBuf]),
+            }
+            let mut items = Vec::new();
+            if let Some(groups) = groups_by_parent.get(&key) {
+                items.extend(groups.iter().map(|g| LevelEntry::Group(g)));
+            }
+            if let Some(entries) = repos_by_group.get(&key) {
+                items.extend(entries.iter().map(|(e, kids)| LevelEntry::Repo(e, kids.as_slice())));
+            }
+            items.sort_by_key(|item| match item {
+                LevelEntry::Group(g) => (g.order, 0u8, g.name.to_lowercase()),
+                LevelEntry::Repo(e, _) => (e.order, 1u8, repo_name(&e.path).to_lowercase()),
+            });
+            for item in items {
+                match item {
+                    LevelEntry::Group(g) => emit_group(
+                        g,
+                        depth,
+                        filtering,
+                        needle,
+                        manual_sort,
+                        groups_by_parent,
+                        repos_by_group,
                         total_repos,
                         total_work,
+                        rows,
                         visited,
-                    );
-                    rc += kr;
-                    wc += kw;
+                    ),
+                    LevelEntry::Repo(e, kids) => emit_repo(e, kids, depth, needle, rows),
                 }
             }
-            total_repos.insert(id.to_owned(), rc);
-            total_work.insert(id.to_owned(), wc);
-            (rc, wc)
+            return;
         }
-        let mut visited = HashSet::new();
-        for g in &self.config.repo_groups {
-            if g.parent_id.is_none() {
-                walk(
-                    &g.id,
-                    &children_map,
-                    &direct_repos,
-                    &direct_work,
-                    &mut total_repos,
-                    &mut total_work,
-                    &mut visited,
+
+        if let Some(groups) = groups_by_parent.get(&key) {
+            for g in groups {
+                emit_group(
+                    g,
+                    depth,
+                    filtering,
+                    needle,
+                    manual_sort,
+                    groups_by_parent,
+                    repos_by_group,
+                    total_repos,
+                    total_work,
+                    rows,
+                    visited,
                 );
             }
         }
-        (total_repos, total_work)
+        if let Some(entries) = repos_by_group.get(&key) {
+            for (entry, children) in entries {
+                emit_repo(entry, children, depth, needle, rows);
+            }
+        }
+    }
+
+    let mut visited = HashSet::new();
+    emit_level(
+        None,
+        0,
+        filtering,
+        &needle,
+        config.repo_sort == RepoSort::Manual,
+        &groups_by_parent,
+        &repos_by_group,
+        &total_repos,
+        &total_work,
+        &mut rows,
+        &mut visited,
+    );
+
+    rows
+}
+
+fn ordered_level_items_in(
+    config: &crate::config::Config,
+    parent_id: &Option<String>,
+) -> Vec<LevelItem> {
+    let mut items: Vec<LevelItem> = config
+        .repo_groups
+        .iter()
+        .enumerate()
+        .filter(|(_, g)| &g.parent_id == parent_id)
+        .map(|(i, _)| LevelItem::Group(i))
+        .chain(
+            config
+                .repos
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| !r.favorite && &r.group_id == parent_id)
+                .map(|(i, _)| LevelItem::Repo(i)),
+        )
+        .collect();
+    items.sort_by_key(|item| match *item {
+        LevelItem::Group(i) => {
+            let g = &config.repo_groups[i];
+            (g.order, 0u8, g.name.to_lowercase())
+        }
+        LevelItem::Repo(i) => {
+            let r = &config.repos[i];
+            (r.order, 1u8, repo_name(&r.path).to_lowercase())
+        }
+    });
+    items
+}
+
+fn apply_level_order_in(config: &mut crate::config::Config, items: &[LevelItem]) {
+    for (pos, &item) in items.iter().enumerate() {
+        match item {
+            LevelItem::Group(idx) => config.repo_groups[idx].order = pos as i64,
+            LevelItem::Repo(idx) => config.repos[idx].order = pos as i64,
+        }
+    }
+}
+
+fn matches_level_item_in(
+    config: &crate::config::Config,
+    item: LevelItem,
+    key: &LevelItemKey<'_>,
+) -> bool {
+    match (item, key) {
+        (LevelItem::Group(i), LevelItemKey::Group(id)) => config.repo_groups[i].id == *id,
+        (LevelItem::Repo(i), LevelItemKey::Repo(path)) => config.repos[i].path == *path,
+        _ => false,
+    }
+}
+
+fn move_level_item_relative_in(
+    config: &mut crate::config::Config,
+    src: LevelItemKey<'_>,
+    tgt: LevelItemKey<'_>,
+    after: bool,
+) -> bool {
+    match (&src, &tgt) {
+        (LevelItemKey::Group(a), LevelItemKey::Group(b)) if a == b => return false,
+        (LevelItemKey::Repo(a), LevelItemKey::Repo(b)) if a == b => return false,
+        _ => {}
+    }
+    let target_parent = match &tgt {
+        LevelItemKey::Group(id) => {
+            let Some(g) = config.repo_groups.iter().find(|g| g.id == *id) else {
+                return false;
+            };
+            g.parent_id.clone()
+        }
+        LevelItemKey::Repo(path) => {
+            let Some(r) = config.repos.iter().find(|r| r.path == *path) else {
+                return false;
+            };
+            r.group_id.clone()
+        }
+    };
+
+    if let LevelItemKey::Group(id) = src
+        && let Some(ref p) = target_parent
+        && config.is_group_descendant(p, id)
+    {
+        return false;
+    }
+
+    match src {
+        LevelItemKey::Group(id) => {
+            if let Some(g) = config.repo_groups.iter_mut().find(|g| g.id == id) {
+                g.parent_id = target_parent.clone();
+            }
+        }
+        LevelItemKey::Repo(path) => {
+            if let Some(r) = config.repos.iter_mut().find(|r| r.path == path) {
+                r.favorite = false;
+                r.group_id = target_parent.clone();
+            }
+        }
+    }
+
+    let mut items = ordered_level_items_in(config, &target_parent);
+    let Some(src_pos) = items.iter().position(|&item| matches_level_item_in(config, item, &src))
+    else {
+        return false;
+    };
+    let src_item = items.remove(src_pos);
+    let Some(tgt_pos) = items.iter().position(|&item| matches_level_item_in(config, item, &tgt))
+    else {
+        return false;
+    };
+    let insert_at = if after { tgt_pos + 1 } else { tgt_pos };
+    items.insert(insert_at, src_item);
+    apply_level_order_in(config, &items);
+    true
+}
+
+fn move_level_item_in(
+    config: &mut crate::config::Config,
+    repos: &HashMap<PathBuf, RepoState>,
+    key: LevelItemKey<'_>,
+    step: MoveStep,
+) -> bool {
+    if let LevelItemKey::Repo(path) = key
+        && config.repos.iter().any(|r| r.path == path && r.favorite)
+    {
+        let mut siblings: Vec<usize> = config
+            .repos
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.favorite)
+            .map(|(i, _)| i)
+            .collect();
+        siblings.sort_by(|&a, &b| {
+            compare_entries(&config.repos[a], &config.repos[b], RepoSort::Manual, repos)
+        });
+        let Some(pos) = siblings.iter().position(|&i| config.repos[i].path == path) else {
+            return false;
+        };
+        let new_pos = step.target_pos(pos, siblings.len());
+        if new_pos != pos {
+            let idx = siblings.remove(pos);
+            siblings.insert(new_pos, idx);
+            for (i, &r_idx) in siblings.iter().enumerate() {
+                config.repos[r_idx].order = i as i64;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    let parent_id = match key {
+        LevelItemKey::Group(id) => {
+            let Some(g) = config.repo_groups.iter().find(|g| g.id == id) else {
+                return false;
+            };
+            g.parent_id.clone()
+        }
+        LevelItemKey::Repo(path) => {
+            let Some(r) = config.repos.iter().find(|r| r.path == path) else {
+                return false;
+            };
+            r.group_id.clone()
+        }
+    };
+
+    let mut items = ordered_level_items_in(config, &parent_id);
+    let Some(pos) = items.iter().position(|&item| matches_level_item_in(config, item, &key))
+    else {
+        return false;
+    };
+    let new_pos = step.target_pos(pos, items.len());
+    if new_pos != pos {
+        let item = items.remove(pos);
+        items.insert(new_pos, item);
+        apply_level_order_in(config, &items);
+        return true;
+    }
+    false
+}
+
+impl App {
+    fn group_stats(&self) -> (HashMap<String, usize>, HashMap<String, usize>) {
+        group_stats_in(&self.config, &self.repos)
     }
 
     fn visible_rows(&self) -> Vec<ListRow> {
-        let needle = self.filter.trim().to_lowercase();
-        let filtering = !needle.is_empty() || self.only_changes;
-        let matches = |path: &PathBuf| {
-            needle.is_empty() || path.to_string_lossy().to_lowercase().contains(&needle)
-        };
-        let busy = |path: &PathBuf| !self.only_changes || self.repos.get(path).is_some_and(has_work);
-        let listed: HashSet<String> =
-            self.config.repos.iter().map(|r| path_key(&r.path)).collect();
-        let valid_groups: HashSet<&str> =
-            self.config.repo_groups.iter().map(|g| g.id.as_str()).collect();
-
-        let visible_children = |entry: &RepoEntry| -> Vec<PathBuf> {
-            let parent_hit = matches(&entry.path);
-            self.repos
-                .get(&entry.path)
-                .map(|s| s.linked.as_slice())
-                .unwrap_or_default()
-                .iter()
-                .filter(|p| !listed.contains(&path_key(p)))
-                .filter(|p| (parent_hit || matches(p)) && busy(p))
-                .cloned()
-                .collect()
-        };
-
-        let is_entry_visible = |entry: &RepoEntry, children: &[PathBuf]| -> bool {
-            !children.is_empty() || (matches(&entry.path) && busy(&entry.path))
-        };
-
-        let mut rows = Vec::new();
-
-        // 1. Favorites section — always at the top when any favorite repo is visible.
-        let mut favs: Vec<(&RepoEntry, Vec<PathBuf>)> = self
-            .config
-            .repos
-            .iter()
-            .filter(|r| r.favorite)
-            .filter_map(|r| {
-                let kids = visible_children(r);
-                is_entry_visible(r, &kids).then_some((r, kids))
-            })
-            .collect();
-        favs.sort_by(|(a, _), (b, _)| {
-            compare_entries(a, b, self.config.repo_sort, &self.repos)
-        });
-
-        if !favs.is_empty() {
-            let collapsed = self.config.favorites_collapsed && needle.is_empty();
-            rows.push(ListRow::FavoritesHeader { count: favs.len(), collapsed });
-            if !collapsed {
-                for (entry, children) in favs {
-                    let wt_collapsed = entry.worktrees_collapsed && needle.is_empty();
-                    rows.push(ListRow::Repo {
-                        path: entry.path.clone(),
-                        name: repo_name(&entry.path),
-                        favorite: true,
-                        depth: 0,
-                        child: false,
-                        in_favorites: true,
-                        worktree_count: children.len(),
-                        worktrees_collapsed: wt_collapsed,
-                    });
-                    if !wt_collapsed {
-                        for child_path in children {
-                            rows.push(ListRow::Repo {
-                                path: child_path.clone(),
-                                name: repo_name(&child_path),
-                                favorite: false,
-                                depth: 0,
-                                child: true,
-                                in_favorites: true,
-                                worktree_count: 0,
-                                worktrees_collapsed: false,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Grouped & ungrouped non-favorite repositories.
-        let (total_repos, total_work) = self.group_stats();
-        let mut groups_by_parent: HashMap<Option<String>, Vec<&RepoGroup>> = HashMap::new();
-        for g in &self.config.repo_groups {
-            let parent = g
-                .parent_id
-                .as_ref()
-                .filter(|pid| valid_groups.contains(pid.as_str()))
-                .cloned();
-            groups_by_parent.entry(parent).or_default().push(g);
-        }
-        for list in groups_by_parent.values_mut() {
-            list.sort_by(|a, b| compare_groups(a, b, self.config.repo_sort, &total_work));
-        }
-
-        let mut repos_by_group: HashMap<Option<String>, Vec<(&RepoEntry, Vec<PathBuf>)>> =
-            HashMap::new();
-        for entry in &self.config.repos {
-            if entry.favorite {
-                continue;
-            }
-            let kids = visible_children(entry);
-            if !is_entry_visible(entry, &kids) {
-                continue;
-            }
-            let gid = entry
-                .group_id
-                .as_ref()
-                .filter(|id| valid_groups.contains(id.as_str()))
-                .cloned();
-            repos_by_group.entry(gid).or_default().push((entry, kids));
-        }
-        for list in repos_by_group.values_mut() {
-            list.sort_by(|(a, _), (b, _)| {
-                compare_entries(a, b, self.config.repo_sort, &self.repos)
-            });
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        fn group_has_visible_content(
-            id: &str,
-            needle: &str,
-            groups_by_parent: &HashMap<Option<String>, Vec<&RepoGroup>>,
-            repos_by_group: &HashMap<Option<String>, Vec<(&RepoEntry, Vec<PathBuf>)>>,
-            group_name: &str,
-            visited: &mut HashSet<String>,
-        ) -> bool {
-            if !visited.insert(id.to_owned()) {
-                return false;
-            }
-            if !needle.is_empty() && group_name.to_lowercase().contains(needle) {
-                return true;
-            }
-            if repos_by_group.get(&Some(id.to_owned())).is_some_and(|v| !v.is_empty()) {
-                return true;
-            }
-            if let Some(subgroups) = groups_by_parent.get(&Some(id.to_owned())) {
-                for sub in subgroups {
-                    if group_has_visible_content(
-                        &sub.id,
-                        needle,
-                        groups_by_parent,
-                        repos_by_group,
-                        &sub.name,
-                        visited,
-                    ) {
-                        return true;
-                    }
-                }
-            }
-            false
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        fn emit_level(
-            parent_id: Option<&str>,
-            depth: usize,
-            filtering: bool,
-            needle: &str,
-            groups_by_parent: &HashMap<Option<String>, Vec<&RepoGroup>>,
-            repos_by_group: &HashMap<Option<String>, Vec<(&RepoEntry, Vec<PathBuf>)>>,
-            total_repos: &HashMap<String, usize>,
-            total_work: &HashMap<String, usize>,
-            rows: &mut Vec<ListRow>,
-            visited: &mut HashSet<String>,
-        ) {
-            let key = parent_id.map(str::to_owned);
-            if let Some(groups) = groups_by_parent.get(&key) {
-                for g in groups {
-                    if !visited.insert(g.id.clone()) {
-                        continue;
-                    }
-                    if filtering {
-                        let mut check_vis = HashSet::new();
-                        if !group_has_visible_content(
-                            &g.id,
-                            needle,
-                            groups_by_parent,
-                            repos_by_group,
-                            &g.name,
-                            &mut check_vis,
-                        ) {
-                            continue;
-                        }
-                    }
-                    let collapsed = g.collapsed && needle.is_empty();
-                    rows.push(ListRow::Group {
-                        id: g.id.clone(),
-                        name: g.name.clone(),
-                        depth,
-                        collapsed,
-                        repo_count: total_repos.get(&g.id).copied().unwrap_or(0),
-                        work_count: total_work.get(&g.id).copied().unwrap_or(0),
-                    });
-                    if !collapsed {
-                        emit_level(
-                            Some(&g.id),
-                            depth + 1,
-                            filtering,
-                            needle,
-                            groups_by_parent,
-                            repos_by_group,
-                            total_repos,
-                            total_work,
-                            rows,
-                            visited,
-                        );
-                    }
-                }
-            }
-            if let Some(entries) = repos_by_group.get(&key) {
-                for (entry, children) in entries {
-                    let wt_collapsed = entry.worktrees_collapsed && needle.is_empty();
-                    rows.push(ListRow::Repo {
-                        path: entry.path.clone(),
-                        name: repo_name(&entry.path),
-                        favorite: false,
-                        depth,
-                        child: false,
-                        in_favorites: false,
-                        worktree_count: children.len(),
-                        worktrees_collapsed: wt_collapsed,
-                    });
-                    if !wt_collapsed {
-                        for child_path in children {
-                            rows.push(ListRow::Repo {
-                                path: child_path.clone(),
-                                name: repo_name(child_path),
-                                favorite: false,
-                                depth,
-                                child: true,
-                                in_favorites: false,
-                                worktree_count: 0,
-                                worktrees_collapsed: false,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut visited = HashSet::new();
-        emit_level(
-            None,
-            0,
-            filtering,
-            &needle,
-            &groups_by_parent,
-            &repos_by_group,
-            &total_repos,
-            &total_work,
-            &mut rows,
-            &mut visited,
-        );
-
-        rows
+        build_rows(&self.config, &self.repos, &self.filter, self.only_changes)
     }
 
     /// Flat list of groups in hierarchical display order for "Move to group" menus.
-    fn hierarchical_groups(&self) -> Vec<(String, String, usize)> {
+    pub(crate) fn hierarchical_groups(&self) -> Vec<(String, String, usize)> {
         let valid: HashSet<&str> = self.config.repo_groups.iter().map(|g| g.id.as_str()).collect();
         let mut by_parent: HashMap<Option<String>, Vec<&RepoGroup>> = HashMap::new();
         for g in &self.config.repo_groups {
@@ -511,35 +813,59 @@ impl App {
         let sort = self.config.repo_sort;
         let (_, total_work) = self.group_stats();
 
+        let mut favs: Vec<usize> = self
+            .config
+            .repos
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.favorite)
+            .map(|(i, _)| i)
+            .collect();
+        favs.sort_by(|&a, &b| {
+            compare_entries(&self.config.repos[a], &self.config.repos[b], sort, &self.repos)
+        });
+        for (pos, &idx) in favs.iter().enumerate() {
+            self.config.repos[idx].order = pos as i64;
+        }
+
         let mut group_buckets: HashMap<Option<String>, Vec<usize>> = HashMap::new();
         for (i, g) in self.config.repo_groups.iter().enumerate() {
             group_buckets.entry(g.parent_id.clone()).or_default().push(i);
         }
-        for indices in group_buckets.values_mut() {
-            indices.sort_by(|&a, &b| {
-                compare_groups(
-                    &self.config.repo_groups[a],
-                    &self.config.repo_groups[b],
-                    sort,
-                    &total_work,
-                )
-            });
-            for (pos, &idx) in indices.iter().enumerate() {
-                self.config.repo_groups[idx].order = pos as i64;
+        let mut repo_buckets: HashMap<Option<String>, Vec<usize>> = HashMap::new();
+        for (i, r) in self.config.repos.iter().enumerate() {
+            if !r.favorite {
+                repo_buckets.entry(r.group_id.clone()).or_default().push(i);
             }
         }
+        let mut parent_keys: HashSet<Option<String>> =
+            group_buckets.keys().cloned().collect();
+        parent_keys.extend(repo_buckets.keys().cloned());
 
-        let mut repo_buckets: HashMap<(bool, Option<String>), Vec<usize>> = HashMap::new();
-        for (i, r) in self.config.repos.iter().enumerate() {
-            let key = if r.favorite { (true, None) } else { (false, r.group_id.clone()) };
-            repo_buckets.entry(key).or_default().push(i);
-        }
-        for indices in repo_buckets.values_mut() {
-            indices.sort_by(|&a, &b| {
-                compare_entries(&self.config.repos[a], &self.config.repos[b], sort, &self.repos)
-            });
-            for (pos, &idx) in indices.iter().enumerate() {
-                self.config.repos[idx].order = pos as i64;
+        for key in parent_keys {
+            let mut order = 0i64;
+            if let Some(mut indices) = group_buckets.remove(&key) {
+                indices.sort_by(|&a, &b| {
+                    compare_groups(
+                        &self.config.repo_groups[a],
+                        &self.config.repo_groups[b],
+                        sort,
+                        &total_work,
+                    )
+                });
+                for idx in indices {
+                    self.config.repo_groups[idx].order = order;
+                    order += 1;
+                }
+            }
+            if let Some(mut indices) = repo_buckets.remove(&key) {
+                indices.sort_by(|&a, &b| {
+                    compare_entries(&self.config.repos[a], &self.config.repos[b], sort, &self.repos)
+                });
+                for idx in indices {
+                    self.config.repos[idx].order = order;
+                    order += 1;
+                }
             }
         }
 
@@ -547,43 +873,20 @@ impl App {
         self.toasts.push(ToastKind::Info, "Switched sort to Manual order", "");
     }
 
-    fn move_repo_relative(
-        &mut self,
-        path: &Path,
-        target_path: &Path,
-        after: bool,
-        to_favorites: bool,
-    ) {
+    fn move_favorite_relative(&mut self, path: &Path, target_path: &Path, after: bool) {
         if path == target_path {
             return;
         }
         self.switch_to_manual_sort();
-        let target_group = self
-            .config
-            .repos
-            .iter()
-            .find(|r| r.path == target_path)
-            .and_then(|r| r.group_id.clone());
-
         if let Some(entry) = self.config.repos.iter_mut().find(|r| r.path == path) {
-            entry.favorite = to_favorites;
-            if !to_favorites {
-                entry.group_id = target_group.clone();
-            }
+            entry.favorite = true;
         }
-
         let mut siblings: Vec<usize> = self
             .config
             .repos
             .iter()
             .enumerate()
-            .filter(|(_, r)| {
-                if to_favorites {
-                    r.favorite
-                } else {
-                    !r.favorite && r.group_id == target_group
-                }
-            })
+            .filter(|(_, r)| r.favorite)
             .map(|(i, _)| i)
             .collect();
         siblings.sort_by(|&a, &b| {
@@ -594,14 +897,12 @@ impl App {
                 &self.repos,
             )
         });
-
         let Some(src_pos) = siblings.iter().position(|&i| self.config.repos[i].path == path) else {
             return;
         };
         let src_idx = siblings.remove(src_pos);
         let Some(tgt_pos) = siblings.iter().position(|&i| self.config.repos[i].path == target_path)
         else {
-            siblings.push(src_idx);
             return;
         };
         let insert_at = if after { tgt_pos + 1 } else { tgt_pos };
@@ -612,142 +913,30 @@ impl App {
         self.save_config();
     }
 
-    fn nudge_repo(&mut self, path: &Path, delta: isize) {
-        self.switch_to_manual_sort();
-        let Some((fav, gid)) = self
-            .config
-            .repos
-            .iter()
-            .find(|r| r.path == path)
-            .map(|r| (r.favorite, r.group_id.clone()))
-        else {
-            return;
-        };
-        let mut siblings: Vec<usize> = self
-            .config
-            .repos
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| if fav { r.favorite } else { !r.favorite && r.group_id == gid })
-            .map(|(i, _)| i)
-            .collect();
-        siblings.sort_by(|&a, &b| {
-            compare_entries(
-                &self.config.repos[a],
-                &self.config.repos[b],
-                RepoSort::Manual,
-                &self.repos,
-            )
-        });
-        let Some(pos) = siblings.iter().position(|&i| self.config.repos[i].path == path) else {
-            return;
-        };
-        let new_pos = (pos as isize + delta).clamp(0, siblings.len().saturating_sub(1) as isize)
-            as usize;
-        if new_pos != pos {
-            siblings.swap(pos, new_pos);
-            for (idx_pos, &idx) in siblings.iter().enumerate() {
-                self.config.repos[idx].order = idx_pos as i64;
+    fn move_level_item_relative(
+        &mut self,
+        src: LevelItemKey<'_>,
+        tgt: LevelItemKey<'_>,
+        after: bool,
+    ) {
+        if let LevelItemKey::Repo(path) = tgt
+            && let Some(r) = self.config.repos.iter().find(|r| r.path == path)
+            && r.favorite
+        {
+            if let LevelItemKey::Repo(src_path) = src {
+                self.move_favorite_relative(src_path, path, after);
             }
+            return;
+        }
+        self.switch_to_manual_sort();
+        if move_level_item_relative_in(&mut self.config, src, tgt, after) {
             self.save_config();
         }
     }
 
-    fn move_group_relative(&mut self, id: &str, target_id: &str, after: bool) {
-        if id == target_id {
-            return;
-        }
-        let Some(target_parent) = self
-            .config
-            .repo_groups
-            .iter()
-            .find(|g| g.id == target_id)
-            .map(|g| g.parent_id.clone())
-        else {
-            return;
-        };
-        if let Some(ref p) = target_parent
-            && self.config.is_group_descendant(p, id)
-        {
-            return;
-        }
+    fn move_level_item(&mut self, key: LevelItemKey<'_>, step: MoveStep) {
         self.switch_to_manual_sort();
-        if let Some(g) = self.config.repo_groups.iter_mut().find(|g| g.id == id) {
-            g.parent_id = target_parent.clone();
-        }
-        let (_, total_work) = self.group_stats();
-        let mut siblings: Vec<usize> = self
-            .config
-            .repo_groups
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| g.parent_id == target_parent)
-            .map(|(i, _)| i)
-            .collect();
-        siblings.sort_by(|&a, &b| {
-            compare_groups(
-                &self.config.repo_groups[a],
-                &self.config.repo_groups[b],
-                RepoSort::Manual,
-                &total_work,
-            )
-        });
-        let Some(src_pos) = siblings.iter().position(|&i| self.config.repo_groups[i].id == id)
-        else {
-            return;
-        };
-        let src_idx = siblings.remove(src_pos);
-        let Some(tgt_pos) =
-            siblings.iter().position(|&i| self.config.repo_groups[i].id == target_id)
-        else {
-            return;
-        };
-        let insert_at = if after { tgt_pos + 1 } else { tgt_pos };
-        siblings.insert(insert_at, src_idx);
-        for (pos, &idx) in siblings.iter().enumerate() {
-            self.config.repo_groups[idx].order = pos as i64;
-        }
-        self.save_config();
-    }
-
-    fn nudge_group(&mut self, id: &str, delta: isize) {
-        self.switch_to_manual_sort();
-        let Some(parent_id) = self
-            .config
-            .repo_groups
-            .iter()
-            .find(|g| g.id == id)
-            .map(|g| g.parent_id.clone())
-        else {
-            return;
-        };
-        let (_, total_work) = self.group_stats();
-        let mut siblings: Vec<usize> = self
-            .config
-            .repo_groups
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| g.parent_id == parent_id)
-            .map(|(i, _)| i)
-            .collect();
-        siblings.sort_by(|&a, &b| {
-            compare_groups(
-                &self.config.repo_groups[a],
-                &self.config.repo_groups[b],
-                RepoSort::Manual,
-                &total_work,
-            )
-        });
-        let Some(pos) = siblings.iter().position(|&i| self.config.repo_groups[i].id == id) else {
-            return;
-        };
-        let new_pos = (pos as isize + delta).clamp(0, siblings.len().saturating_sub(1) as isize)
-            as usize;
-        if new_pos != pos {
-            siblings.swap(pos, new_pos);
-            for (idx_pos, &idx) in siblings.iter().enumerate() {
-                self.config.repo_groups[idx].order = idx_pos as i64;
-            }
+        if move_level_item_in(&mut self.config, &self.repos, key, step) {
             self.save_config();
         }
     }
@@ -761,15 +950,7 @@ impl App {
                 }
             }
             (RepoDragItem::Repo(path), DropTarget::IntoGroup(gid)) => {
-                let next_order = self
-                    .config
-                    .repos
-                    .iter()
-                    .filter(|r| !r.favorite && r.group_id == gid && r.path != path)
-                    .map(|r| r.order)
-                    .max()
-                    .unwrap_or(-1)
-                    + 1;
+                let next_order = self.config.next_level_order(&gid);
                 if let Some(entry) = self.config.repos.iter_mut().find(|r| r.path == path) {
                     entry.favorite = false;
                     entry.group_id = gid.clone();
@@ -783,10 +964,40 @@ impl App {
                 self.save_config();
             }
             (RepoDragItem::Repo(path), DropTarget::BeforeRepo { path: tgt, in_favorites }) => {
-                self.move_repo_relative(&path, &tgt, false, in_favorites);
+                if in_favorites {
+                    self.move_favorite_relative(&path, &tgt, false);
+                } else {
+                    self.move_level_item_relative(
+                        LevelItemKey::Repo(&path),
+                        LevelItemKey::Repo(&tgt),
+                        false,
+                    );
+                }
             }
             (RepoDragItem::Repo(path), DropTarget::AfterRepo { path: tgt, in_favorites }) => {
-                self.move_repo_relative(&path, &tgt, true, in_favorites);
+                if in_favorites {
+                    self.move_favorite_relative(&path, &tgt, true);
+                } else {
+                    self.move_level_item_relative(
+                        LevelItemKey::Repo(&path),
+                        LevelItemKey::Repo(&tgt),
+                        true,
+                    );
+                }
+            }
+            (RepoDragItem::Repo(path), DropTarget::BeforeGroup(tgt)) => {
+                self.move_level_item_relative(
+                    LevelItemKey::Repo(&path),
+                    LevelItemKey::Group(&tgt),
+                    false,
+                );
+            }
+            (RepoDragItem::Repo(path), DropTarget::AfterGroup(tgt)) => {
+                self.move_level_item_relative(
+                    LevelItemKey::Repo(&path),
+                    LevelItemKey::Group(&tgt),
+                    true,
+                );
             }
             (RepoDragItem::Group(id), DropTarget::IntoGroup(parent)) => {
                 if self.config.move_group(&id, parent.clone()) {
@@ -799,10 +1010,38 @@ impl App {
                 }
             }
             (RepoDragItem::Group(id), DropTarget::BeforeGroup(tgt)) => {
-                self.move_group_relative(&id, &tgt, false);
+                self.move_level_item_relative(
+                    LevelItemKey::Group(&id),
+                    LevelItemKey::Group(&tgt),
+                    false,
+                );
             }
             (RepoDragItem::Group(id), DropTarget::AfterGroup(tgt)) => {
-                self.move_group_relative(&id, &tgt, true);
+                self.move_level_item_relative(
+                    LevelItemKey::Group(&id),
+                    LevelItemKey::Group(&tgt),
+                    true,
+                );
+            }
+            (
+                RepoDragItem::Group(id),
+                DropTarget::BeforeRepo { path: tgt, in_favorites: false },
+            ) => {
+                self.move_level_item_relative(
+                    LevelItemKey::Group(&id),
+                    LevelItemKey::Repo(&tgt),
+                    false,
+                );
+            }
+            (
+                RepoDragItem::Group(id),
+                DropTarget::AfterRepo { path: tgt, in_favorites: false },
+            ) => {
+                self.move_level_item_relative(
+                    LevelItemKey::Group(&id),
+                    LevelItemKey::Repo(&tgt),
+                    true,
+                );
             }
             _ => {}
         }
@@ -1083,7 +1322,18 @@ impl App {
                                 let rel_y = (pos.y - rect.top()) / rect.height();
                                 match drag {
                                     RepoDragItem::Repo(_) => {
-                                        drop_target = Some((DropTarget::IntoGroup(Some(id.clone())), rect));
+                                        if rel_y < 0.25 {
+                                            drop_target =
+                                                Some((DropTarget::BeforeGroup(id.clone()), rect));
+                                        } else if rel_y > 0.75 {
+                                            drop_target =
+                                                Some((DropTarget::AfterGroup(id.clone()), rect));
+                                        } else {
+                                            drop_target = Some((
+                                                DropTarget::IntoGroup(Some(id.clone())),
+                                                rect,
+                                            ));
+                                        }
                                     }
                                     RepoDragItem::Group(drag_id) if drag_id != id => {
                                         if rel_y < 0.25 {
@@ -1151,11 +1401,19 @@ impl App {
                                     }
                                 });
                                 if ui.button("Move up").clicked() {
-                                    action = Some(SidebarAction::NudgeGroup(id.clone(), -1));
+                                    action = Some(SidebarAction::MoveGroup(id.clone(), MoveStep::Up));
                                     ui.close();
                                 }
                                 if ui.button("Move down").clicked() {
-                                    action = Some(SidebarAction::NudgeGroup(id.clone(), 1));
+                                    action = Some(SidebarAction::MoveGroup(id.clone(), MoveStep::Down));
+                                    ui.close();
+                                }
+                                if ui.button("Move to top").clicked() {
+                                    action = Some(SidebarAction::MoveGroup(id.clone(), MoveStep::Top));
+                                    ui.close();
+                                }
+                                if ui.button("Move to bottom").clicked() {
+                                    action = Some(SidebarAction::MoveGroup(id.clone(), MoveStep::Bottom));
                                     ui.close();
                                 }
                                 ui.separator();
@@ -1235,31 +1493,58 @@ impl App {
                                         Some(SidebarAction::ToggleWorktreesCollapse(path.clone()));
                                 }
                             }
-                            if !wt_clicked && response.clicked() {
+                            if !wt_clicked && response.middle_clicked() {
+                                action = Some(SidebarAction::OpenInBackgroundTab(path.clone()));
+                            } else if !wt_clicked && response.clicked() {
                                 action = Some(SidebarAction::Select(path.clone()));
                             }
                             if !*child
-                                && let (Some(RepoDragItem::Repo(drag_path)), Some(pos)) =
-                                    (&self.repo_drag, pointer_pos)
-                                && drag_path != path
+                                && let (Some(drag), Some(pos)) = (&self.repo_drag, pointer_pos)
                                 && rect.contains(pos)
                             {
-                                let after = pos.y > rect.center().y;
-                                let target = if after {
-                                    DropTarget::AfterRepo {
-                                        path: path.clone(),
-                                        in_favorites: *in_favorites,
-                                    }
-                                } else {
-                                    DropTarget::BeforeRepo {
-                                        path: path.clone(),
-                                        in_favorites: *in_favorites,
-                                    }
+                                let can_drop = match drag {
+                                    RepoDragItem::Repo(drag_path) => drag_path != path,
+                                    RepoDragItem::Group(_) => !*in_favorites,
                                 };
-                                drop_target = Some((target, rect));
+                                if can_drop {
+                                    let after = pos.y > rect.center().y;
+                                    let target = if after {
+                                        DropTarget::AfterRepo {
+                                            path: path.clone(),
+                                            in_favorites: *in_favorites,
+                                        }
+                                    } else {
+                                        DropTarget::BeforeRepo {
+                                            path: path.clone(),
+                                            in_favorites: *in_favorites,
+                                        }
+                                    };
+                                    drop_target = Some((target, rect));
+                                }
                             }
+                            let already_open = self.open_tabs.iter().any(|t| &t.path == path);
+                            let is_active_tab = self.config.selected.as_ref() == Some(path);
                             response.context_menu(|ui| {
                                 ui.set_min_width(195.0);
+                                let tab_label = if already_open {
+                                    "Switch to Tab"
+                                } else {
+                                    "Open in New Tab"
+                                };
+                                if ui
+                                    .add_enabled(!is_active_tab, egui::Button::new(tab_label))
+                                    .clicked()
+                                {
+                                    action = Some(SidebarAction::Select(path.clone()));
+                                    ui.close();
+                                }
+                                if !already_open
+                                    && ui.button("Open in Background Tab").clicked()
+                                {
+                                    action = Some(SidebarAction::OpenInBackgroundTab(path.clone()));
+                                    ui.close();
+                                }
+                                ui.separator();
                                 for &tool in &self.tools {
                                     if ui.button(format!("Open in {}", tool.label())).clicked() {
                                         action = Some(SidebarAction::Open(path.clone(), tool));
@@ -1357,11 +1642,19 @@ impl App {
                                     }
                                 });
                                 if ui.button("Move up").clicked() {
-                                    action = Some(SidebarAction::NudgeRepo(path.clone(), -1));
+                                    action = Some(SidebarAction::MoveRepo(path.clone(), MoveStep::Up));
                                     ui.close();
                                 }
                                 if ui.button("Move down").clicked() {
-                                    action = Some(SidebarAction::NudgeRepo(path.clone(), 1));
+                                    action = Some(SidebarAction::MoveRepo(path.clone(), MoveStep::Down));
+                                    ui.close();
+                                }
+                                if ui.button("Move to top").clicked() {
+                                    action = Some(SidebarAction::MoveRepo(path.clone(), MoveStep::Top));
+                                    ui.close();
+                                }
+                                if ui.button("Move to bottom").clicked() {
+                                    action = Some(SidebarAction::MoveRepo(path.clone(), MoveStep::Bottom));
                                     ui.close();
                                 }
                                 ui.separator();
@@ -1497,6 +1790,9 @@ impl App {
                         self.select(&ctx, path);
                     }
                 }
+                SidebarAction::OpenInBackgroundTab(path) => {
+                    self.open_in_background_tab(path);
+                }
                 SidebarAction::Open(path, tool) => self.jobs.open_tool(tool, path),
                 SidebarAction::ToggleFavorite(path) => {
                     if let Some(entry) = self.config.repos.iter_mut().find(|r| r.path == path) {
@@ -1505,15 +1801,7 @@ impl App {
                     }
                 }
                 SidebarAction::MoveRepoToGroup(path, gid) => {
-                    let next_order = self
-                        .config
-                        .repos
-                        .iter()
-                        .filter(|r| !r.favorite && r.group_id == gid && r.path != path)
-                        .map(|r| r.order)
-                        .max()
-                        .unwrap_or(-1)
-                        + 1;
+                    let next_order = self.config.next_level_order(&gid);
                     if let Some(entry) = self.config.repos.iter_mut().find(|r| r.path == path) {
                         entry.favorite = false;
                         entry.group_id = gid;
@@ -1528,7 +1816,9 @@ impl App {
                         repo_to_assign: Some(path),
                     });
                 }
-                SidebarAction::NudgeRepo(path, delta) => self.nudge_repo(&path, delta),
+                SidebarAction::MoveRepo(path, step) => {
+                    self.move_level_item(LevelItemKey::Repo(&path), step);
+                }
                 SidebarAction::CopyPath(path) => ui.ctx().copy_text(path.display().to_string()),
                 SidebarAction::PinWorktree(path) => self.jobs.add_repo(path, false),
                 SidebarAction::ToggleWorktreesCollapse(path) => {
@@ -1600,10 +1890,38 @@ impl App {
                         self.save_config();
                     }
                 }
-                SidebarAction::NudgeGroup(id, delta) => self.nudge_group(&id, delta),
+                SidebarAction::MoveGroup(id, step) => {
+                    self.move_level_item(LevelItemKey::Group(&id), step);
+                }
                 SidebarAction::DeleteGroup(id) => {
-                    self.config.delete_group(&id);
-                    self.save_config();
+                    let (total_repos, _) = self.group_stats();
+                    let repo_count = total_repos.get(&id).copied().unwrap_or(0);
+                    let subgroup_count = self
+                        .config
+                        .repo_groups
+                        .iter()
+                        .filter(|g| g.id != id && self.config.is_group_descendant(&g.id, &id))
+                        .count();
+                    if repo_count == 0 && subgroup_count == 0 {
+                        self.config.delete_group(&id);
+                        self.save_config();
+                    } else {
+                        let name = self
+                            .config
+                            .repo_groups
+                            .iter()
+                            .find(|g| g.id == id)
+                            .map(|g| g.name.clone())
+                            .unwrap_or_default();
+                        self.dialog = Some(Dialog::DeleteRepoGroup {
+                            id,
+                            name,
+                            repo_count,
+                            subgroup_count,
+                            action: crate::ui::dialogs::DeleteGroupAction::Ungroup,
+                            target_group_id: None,
+                        });
+                    }
                 }
                 SidebarAction::SetAllGroupsCollapsed(collapsed) => {
                     for g in &mut self.config.repo_groups {
@@ -1931,5 +2249,58 @@ mod tests {
         assert_eq!(repo_name(&list[0].path), "alpha");
         assert_eq!(repo_name(&list[1].path), "gamma");
         assert_eq!(repo_name(&list[2].path), "beta");
+    }
+
+    #[test]
+    fn groups_and_repos_can_be_reordered_together_in_manual_mode() {
+        let mut cfg = crate::config::Config {
+            repo_sort: RepoSort::Manual,
+            ..Default::default()
+        };
+        let gid = cfg.create_group("AI".into(), None);
+        cfg.repos.push(entry(r"C:\r\alpha", false, None, 1));
+        cfg.repos.push(entry(r"C:\r\beta", false, None, 2));
+        let repos = HashMap::new();
+
+        let labels = |c: &crate::config::Config| -> Vec<String> {
+            build_rows(c, &repos, "", false)
+                .into_iter()
+                .map(|r| match r {
+                    ListRow::Group { name, .. } => format!("G:{name}"),
+                    ListRow::Repo { name, .. } => format!("R:{name}"),
+                    ListRow::FavoritesHeader { .. } => "FAV".into(),
+                })
+                .collect()
+        };
+
+        assert_eq!(labels(&cfg), vec!["G:AI", "R:alpha", "R:beta"]);
+
+        assert!(move_level_item_in(&mut cfg, &repos, LevelItemKey::Group(&gid), MoveStep::Down));
+        assert_eq!(labels(&cfg), vec!["R:alpha", "G:AI", "R:beta"]);
+
+        assert!(move_level_item_in(&mut cfg, &repos, LevelItemKey::Group(&gid), MoveStep::Bottom));
+        assert_eq!(labels(&cfg), vec!["R:alpha", "R:beta", "G:AI"]);
+
+        assert!(move_level_item_in(&mut cfg, &repos, LevelItemKey::Group(&gid), MoveStep::Up));
+        assert_eq!(labels(&cfg), vec!["R:alpha", "G:AI", "R:beta"]);
+
+        assert!(move_level_item_in(&mut cfg, &repos, LevelItemKey::Group(&gid), MoveStep::Top));
+        assert_eq!(labels(&cfg), vec!["G:AI", "R:alpha", "R:beta"]);
+
+        assert!(move_level_item_relative_in(
+            &mut cfg,
+            LevelItemKey::Repo(Path::new(r"C:\r\beta")),
+            LevelItemKey::Group(&gid),
+            false,
+        ));
+        assert_eq!(labels(&cfg), vec!["R:beta", "G:AI", "R:alpha"]);
+
+        assert!(move_level_item_relative_in(
+            &mut cfg,
+            LevelItemKey::Group(&gid),
+            LevelItemKey::Repo(Path::new(r"C:\r\alpha")),
+            true,
+        ));
+        assert_eq!(labels(&cfg), vec!["R:beta", "R:alpha", "G:AI"]);
     }
 }

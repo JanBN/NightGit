@@ -167,7 +167,8 @@ fn filled(ui: &mut egui::Ui, enabled: bool, text: &str, fill: Color32) -> egui::
     let p = Palette::of(ui);
     let button = egui::Button::new(RichText::new(text).color(p.accent_text).font(semibold(13.0)))
         .fill(fill)
-        .stroke(Stroke::NONE);
+        .stroke(Stroke::NONE)
+        .min_size(vec2(96.0, 32.0));
     ui.add_enabled(enabled, button)
 }
 
@@ -219,14 +220,20 @@ pub fn confirm<A>(ctx: &egui::Context, pending: &mut Option<Confirm<A>>) -> Opti
         egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
             ui.add(egui::Label::new(RichText::new(&question.body).color(p.text_dim)).wrap());
         });
-        ui.add_space(14.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            yes = if question.destructive {
-                danger(ui, true, &question.button).clicked()
-            } else {
-                primary(ui, true, &question.button).clicked()
-            };
-            no = ui.button("Cancel").clicked();
+        ui.add_space(16.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.spacing_mut().button_padding = vec2(14.0, 6.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                yes = if question.destructive {
+                    danger(ui, true, &question.button).clicked()
+                } else {
+                    primary(ui, true, &question.button).clicked()
+                };
+                no = ui
+                    .add(egui::Button::new("Cancel").min_size(vec2(84.0, 32.0)))
+                    .clicked();
+            });
         });
     });
     if yes {

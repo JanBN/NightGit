@@ -136,7 +136,10 @@ pub struct App {
     pub(crate) toasts: Toasts,
     pub(crate) console: crate::ui::console::ConsoleState,
     pub(crate) avatars: crate::ui::avatars::AvatarCache,
-    pub(crate) open_tabs: Vec<PathBuf>,
+    pub(crate) open_tabs: Vec<crate::config::TabEntry>,
+    pub(crate) closed_tabs: Vec<PathBuf>,
+    pub(crate) tab_drag: Option<PathBuf>,
+    pub(crate) scroll_to_active_tab: bool,
     watch: Option<RepoWatch>,
     watch_since: Option<Instant>,
     watch_last: Instant,
@@ -167,7 +170,7 @@ pub struct App {
     /// Running clones.
     pub(crate) cloning: usize,
     /// A text field had the focus at the end of the last frame.
-    typing: bool,
+    pub(crate) typing: bool,
 }
 
 /// Comparison key for paths on a case-insensitive file system.
@@ -196,15 +199,31 @@ impl App {
         });
         let (jobs, rx) = Jobs::new(cc.egui_ctx.clone());
         // The last selection may be a worktree that is not listed itself.
-        let repos = config
+        let repos: HashMap<PathBuf, RepoState> = config
             .repos
             .iter()
             .map(|r| &r.path)
             .chain(config.selected.iter())
+            .chain(config.open_tabs.iter().map(|t| &t.path))
             .map(|p| (p.clone(), RepoState::default()))
             .collect();
 
-        let open_tabs: Vec<PathBuf> = config.selected.iter().cloned().collect();
+        let mut open_tabs: Vec<crate::config::TabEntry> = Vec::new();
+        for t in &config.open_tabs {
+            if repos.contains_key(&t.path) && !open_tabs.iter().any(|e| e.path == t.path) {
+                open_tabs.push(t.clone());
+            }
+        }
+        // Keep pinned tabs grouped at the left.
+        open_tabs.sort_by_key(|t| !t.pinned);
+        if let Some(sel) = &config.selected {
+            if repos.contains_key(sel) && !open_tabs.iter().any(|e| &e.path == sel) {
+                open_tabs.push(crate::config::TabEntry {
+                    path: sel.clone(),
+                    pinned: false,
+                });
+            }
+        }
         let mut app = App {
             config,
             settings,
@@ -220,6 +239,9 @@ impl App {
             console: crate::ui::console::ConsoleState::default(),
             avatars: crate::ui::avatars::AvatarCache::default(),
             open_tabs,
+            closed_tabs: Vec::new(),
+            tab_drag: None,
+            scroll_to_active_tab: false,
             watch: None,
             watch_since: None,
             watch_last: Instant::now(),
@@ -305,6 +327,7 @@ impl App {
             return;
         }
         self.ensure_tab(&path);
+        self.scroll_to_active_tab = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
             "{} — RustGit",
             repo_name(&path)
@@ -359,17 +382,16 @@ impl App {
         self.repos.retain(|path, _| wanted.contains(path));
     }
 
-    pub(crate) fn remove_repo(&mut self, ctx: &egui::Context, path: &Path) {
-        let was_selected = self.config.selected.as_deref() == Some(path);
-        if was_selected && self.has_unsaved_work() {
-            let (ctx, path) = (ctx.clone(), path.to_path_buf());
-            self.leaving(move |app| app.remove_repo(&ctx, &path));
-            return;
+    pub(crate) fn finish_removed_repos(&mut self, ctx: &egui::Context, removed: &[PathBuf]) {
+        let mut deselected = false;
+        for path in removed {
+            if self.config.selected.as_deref() == Some(path.as_path()) {
+                deselected = true;
+            }
+            self.repos.remove(path);
         }
-        self.config.repos.retain(|r| r.path != path);
-        self.repos.remove(path);
         self.prune_states();
-        if was_selected {
+        if deselected {
             self.config.selected = None;
             self.view = View::default();
             self.watch = None;
@@ -379,6 +401,17 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Title("RustGit".into()));
             }
         }
+    }
+
+    pub(crate) fn remove_repo(&mut self, ctx: &egui::Context, path: &Path) {
+        let was_selected = self.config.selected.as_deref() == Some(path);
+        if was_selected && self.has_unsaved_work() {
+            let (ctx, path) = (ctx.clone(), path.to_path_buf());
+            self.leaving(move |app| app.remove_repo(&ctx, &path));
+            return;
+        }
+        self.config.repos.retain(|r| r.path != path);
+        self.finish_removed_repos(ctx, &[path.to_path_buf()]);
         self.save_config();
         self.toasts.push(
             ToastKind::Info,
@@ -512,7 +545,7 @@ impl App {
         } else if status.unstaged.is_empty() {
             self.toasts.push(ToastKind::Info, "Nothing to commit", "");
         } else {
-            self.dialog = Some(Dialog::SmartCommit { repo, then });
+            self.commit(repo, true, then);
         }
     }
 
@@ -1053,15 +1086,7 @@ impl App {
             if existing.is_none() {
                 known.insert(path_key(&path), path.clone());
                 self.repos.entry(path.clone()).or_default();
-                let next_order = self
-                    .config
-                    .repos
-                    .iter()
-                    .filter(|r| r.group_id.is_none())
-                    .map(|r| r.order)
-                    .max()
-                    .unwrap_or(-1)
-                    + 1;
+                let next_order = self.config.next_level_order(&None);
                 self.config.repos.push(RepoEntry {
                     path: path.clone(),
                     favorite: false,
@@ -1382,16 +1407,6 @@ impl App {
             self.welcome_ui(ui);
             return;
         }
-        if !self.open_tabs.is_empty() {
-            Panel::top("repo_tabs")
-                .frame(
-                    Frame::new()
-                        .fill(p.sidebar_bg)
-                        .stroke(egui::Stroke::new(1.0, p.border))
-                        .inner_margin(Margin::symmetric(8, 2)),
-                )
-                .show(ui, |ui| self.repo_tabs_ui(ui));
-        }
         Panel::top("toolbar")
             .frame(
                 Frame::new()
@@ -1586,6 +1601,21 @@ impl eframe::App for App {
                 .size_range(190.0..=440.0)
                 .frame(sidebar)
                 .show(ui, |ui| self.repos_ui(ui));
+        }
+        if self.selected().is_some() && !self.open_tabs.is_empty() {
+            Panel::top("repo_tabs")
+                .frame(
+                    Frame::new()
+                        .fill(p.sidebar_bg)
+                        .stroke(egui::Stroke::new(1.0, p.border))
+                        .inner_margin(Margin {
+                            left: 8,
+                            right: 8,
+                            top: 4,
+                            bottom: 0,
+                        }),
+                )
+                .show(ui, |ui| self.repo_tabs_ui(ui));
         }
         if self.selected().is_some() && self.config.show_scm {
             Panel::left("source-control")

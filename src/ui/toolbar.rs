@@ -52,16 +52,6 @@ impl App {
             vec2(ui.available_width(), 28.0),
             egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
-                let settings_tip =
-                    format!("Settings ({})", self.settings.binding(ShortcutAction::OpenSettings).format());
-                if ui
-                    .button(RichText::new("Settings").font(FontId::proportional(11.5)))
-                    .on_hover_text(settings_tip)
-                    .clicked()
-                {
-                    self.open_settings();
-                }
-
                 let icon = if ui.visuals().dark_mode { Icon::Sun } else { Icon::Moon };
                 let theme_tip = format!(
                     "Theme: {} (click to cycle Auto / Dark / Light)",
@@ -157,43 +147,6 @@ impl App {
                 }
 
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let toggle_btn = |ui: &mut egui::Ui, label: &str, active: bool, tip: &str| {
-                        let (fill, text) = if active {
-                            (p.selected, p.text)
-                        } else {
-                            (p.bg, p.text_dim)
-                        };
-                        ui.add(
-                            egui::Button::new(
-                                RichText::new(label).font(FontId::proportional(11.5)).color(text),
-                            )
-                            .fill(fill)
-                            .min_size(vec2(0.0, 22.0)),
-                        )
-                        .on_hover_text(tip)
-                    };
-                    if toggle_btn(
-                        ui,
-                        "Repos",
-                        self.config.show_repos,
-                        "Toggle Repositories sidebar (Ctrl+1)",
-                    )
-                    .clicked()
-                    {
-                        self.toggle_repos_sidebar();
-                    }
-                    if toggle_btn(
-                        ui,
-                        "Changes",
-                        self.config.show_scm,
-                        "Toggle Source Control sidebar (Ctrl+2)",
-                    )
-                    .clicked()
-                    {
-                        self.toggle_scm_sidebar();
-                    }
-                    ui.add_space(6.0);
-
                     let name = repo_name(&repo);
                     let path = repo.display().to_string();
                     widgets::elided_label(
