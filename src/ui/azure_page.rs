@@ -191,16 +191,37 @@ impl App {
                 }
             }
             ui.separator();
-            ui.add(
+            let filter_active = !self.view.azure_pr_search.trim().is_empty();
+            let active_border = Color32::from_rgb(249, 115, 22);
+            let search_frame = egui::Frame::new()
+                .fill(if filter_active {
+                    active_border.gamma_multiply(0.08)
+                } else {
+                    p.bg
+                })
+                .stroke(if filter_active {
+                    Stroke::new(2.0, active_border)
+                } else {
+                    Stroke::new(1.0, p.border)
+                })
+                .corner_radius(6.0);
+            let search_resp = ui.add(
                 egui::TextEdit::singleline(&mut self.view.azure_pr_search)
+                    .frame(search_frame)
                     .hint_text("Filter by #id, title, branch, or author…")
                     .desired_width(240.0)
                     .margin(egui::Margin::symmetric(8, 4)),
             );
+            let mut search_changed = search_resp.changed();
             if !self.view.azure_pr_search.is_empty()
                 && ui.small_button("×").on_hover_text("Clear filter").clicked()
             {
                 self.view.azure_pr_search.clear();
+                search_changed = true;
+            }
+            if search_changed {
+                self.config.azure_pr_search = self.view.azure_pr_search.clone();
+                self.save_config();
             }
         });
         if let Some(f) = filter_changed {
@@ -263,6 +284,22 @@ impl App {
             return;
         }
 
+        let missing_counts: Vec<u64> = prs
+            .iter()
+            .map(|pr| pr.id)
+            .filter(|id| {
+                !self.view.azure_pr_comment_counts.contains_key(id)
+                    && !self.view.azure_pr_comment_counts_pending.contains(id)
+            })
+            .take(25)
+            .collect();
+        if !missing_counts.is_empty() {
+            self.view
+                .azure_pr_comment_counts_pending
+                .extend(missing_counts.iter().copied());
+            self.load_azure_pr_comment_counts(az, missing_counts);
+        }
+
         let mut select_pr: Option<u64> = None;
         let mut checkout_branch: Option<String> = None;
         let mut worktree_branch: Option<String> = None;
@@ -314,33 +351,30 @@ impl App {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.small_button("Open ↗").clicked() {
+                                        if pr_action_button(ui, "Open ↗", false, p)
+                                            .on_hover_text("Open pull request in Azure DevOps")
+                                            .clicked()
+                                        {
                                             *open_url = Some(pr.url.clone());
                                         }
-                                        if ui
-                                            .small_button(if is_selected { "Hide comments" } else { "Comments" })
+                                        let comments_label = match self.view.azure_pr_comment_counts.get(&pr.id) {
+                                            Some(n) => format!("Comments ({n})"),
+                                            None => "Comments".to_string(),
+                                        };
+                                        if pr_action_button(ui, &comments_label, is_selected, p)
+                                            .on_hover_text(if is_selected {
+                                                "Hide discussion threads"
+                                            } else {
+                                                "Show discussion threads"
+                                            })
                                             .clicked()
                                         {
                                             select_pr = Some(pr.id);
                                         }
-                                        if ui
-                                            .small_button("Worktree…")
-                                            .on_hover_text(format!("Checkout {remote_name}/{} in a new worktree", pr.source_branch))
-                                            .clicked()
-                                        {
-                                            worktree_branch = Some(format!("{remote_name}/{}", pr.source_branch));
-                                        }
-                                        if ui
-                                            .small_button("Checkout")
-                                            .on_hover_text(format!("Checkout {remote_name}/{}", pr.source_branch))
-                                            .clicked()
-                                        {
-                                            checkout_branch = Some(format!("{remote_name}/{}", pr.source_branch));
-                                        }
                                     },
                                 );
                             });
-                            ui.add_space(2.0);
+                            ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 ui.label(
                                     RichText::new(format!(
@@ -349,6 +383,29 @@ impl App {
                                     ))
                                     .font(FontId::proportional(11.5))
                                     .color(p.text_dim),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if pr_action_button(ui, "+ Worktree", false, p)
+                                            .on_hover_text(format!(
+                                                "Checkout {remote_name}/{} in a new worktree",
+                                                pr.source_branch
+                                            ))
+                                            .clicked()
+                                        {
+                                            worktree_branch = Some(format!("{remote_name}/{}", pr.source_branch));
+                                        }
+                                        if pr_action_button(ui, "Checkout", false, p)
+                                            .on_hover_text(format!(
+                                                "Checkout {remote_name}/{}",
+                                                pr.source_branch
+                                            ))
+                                            .clicked()
+                                        {
+                                            checkout_branch = Some(format!("{remote_name}/{}", pr.source_branch));
+                                        }
+                                    },
                                 );
                             });
                         });
@@ -598,6 +655,41 @@ impl App {
         });
     }
 
+    fn load_azure_pr_comment_counts(&mut self, az: &AzureRepo, pr_ids: Vec<u64>) {
+        let az = az.clone();
+        let id = self.id();
+        self.jobs.load(id, move || {
+            let auth = azure::auth::resolve(&az);
+            let mut results = Vec::with_capacity(pr_ids.len());
+            for chunk in pr_ids.chunks(6) {
+                let batch: Vec<(u64, usize)> = std::thread::scope(|s| {
+                    let handles: Vec<_> = chunk
+                        .iter()
+                        .map(|&pr_id| {
+                            let az = &az;
+                            let auth = &auth;
+                            s.spawn(move || {
+                                azure::api::list_pr_threads(az, auth, pr_id)
+                                    .ok()
+                                    .map(|threads| {
+                                        let count: usize =
+                                            threads.iter().map(|t| t.comments.len()).sum();
+                                        (pr_id, count)
+                                    })
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .filter_map(|h| h.join().ok().flatten())
+                        .collect()
+                });
+                results.extend(batch);
+            }
+            Data::AzurePrCommentCounts(results)
+        });
+    }
+
     pub(crate) fn load_azure_work_items(&mut self, az: &AzureRepo) {
         let az = az.clone();
         let id = self.id();
@@ -694,6 +786,31 @@ fn build_row(
                 });
             });
         });
+}
+
+fn pr_action_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    p: &Palette,
+) -> egui::Response {
+    let text = RichText::new(label)
+        .font(if active {
+            semibold(11.5)
+        } else {
+            FontId::proportional(11.5)
+        })
+        .color(if active { p.accent } else { p.text });
+    let btn = egui::Button::new(text)
+        .fill(if active {
+            p.accent.gamma_multiply(0.14)
+        } else {
+            p.bg
+        })
+        .stroke(Stroke::new(1.0, if active { p.accent } else { p.border }))
+        .corner_radius(5.0)
+        .min_size(vec2(0.0, 22.0));
+    ui.add(btn)
 }
 
 fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {

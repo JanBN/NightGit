@@ -33,6 +33,7 @@ pub enum Page {
 pub enum OverlayKind {
     Working { path: String, staged: bool, change: ChangeKind },
     CommitFile { hash: String, path: String },
+    RangeFile { from: String, to: String, path: String },
     Other,
 }
 
@@ -40,6 +41,7 @@ pub enum OverlayKind {
 pub enum OverlayFilesSource {
     Working { staged: bool },
     Commit(String),
+    Range { from: String, to: String },
 }
 
 #[derive(Clone)]
@@ -284,7 +286,14 @@ impl App {
                 }
             }
             Data::Comparison(d) => {
-                view.compare.result.accept(generation, d);
+                if view.compare.result.accept(generation, d) {
+                    view.compare.on_comparison_loaded(&self.ctx);
+                }
+            }
+            Data::CompareCommitFiles(d) => {
+                if view.compare.commit_files.accept(generation, d) {
+                    view.compare.on_commit_files_loaded(&self.ctx);
+                }
             }
             Data::MergePreview(d) => {
                 if let Some(dialog) = &mut self.dialog {
@@ -292,14 +301,35 @@ impl App {
                 }
             }
             Data::AzureOverview(d) => {
-                view.azure_overview.accept(generation, d);
+                if view.azure_overview.accept(generation, d) && view.azure_overview.items().is_some() {
+                    view.azure_pr_comment_counts.clear();
+                    view.azure_pr_comment_counts_pending.clear();
+                    view.azure_pr_comment_counts_min_gen = generation;
+                }
             }
             Data::AzurePrList(d) => {
-                view.azure_pr_list.accept(generation, d);
+                if view.azure_pr_list.accept(generation, d) && view.azure_pr_list.items().is_some() {
+                    view.azure_pr_comment_counts.clear();
+                    view.azure_pr_comment_counts_pending.clear();
+                    view.azure_pr_comment_counts_min_gen = generation;
+                }
             }
             Data::AzurePrThreads { pr_id, result } => {
+                if let Ok(threads) = &result {
+                    let count: usize = threads.iter().map(|t| t.comments.len()).sum();
+                    view.azure_pr_comment_counts.insert(pr_id, count);
+                    view.azure_pr_comment_counts_pending.remove(&pr_id);
+                }
                 if view.azure_pr_selected == Some(pr_id) {
                     view.azure_pr_threads.accept(generation, result);
+                }
+            }
+            Data::AzurePrCommentCounts(counts) => {
+                if generation > view.azure_pr_comment_counts_min_gen {
+                    for (pr_id, count) in counts {
+                        view.azure_pr_comment_counts.insert(pr_id, count);
+                        view.azure_pr_comment_counts_pending.remove(&pr_id);
+                    }
                 }
             }
             Data::AzureWorkItems(d) => {
@@ -381,6 +411,11 @@ impl App {
             git::DiffSource::Commit(hash) => {
                 OverlayKind::CommitFile { hash: hash.clone(), path: change.path.clone() }
             }
+            git::DiffSource::Range(from, to) => OverlayKind::RangeFile {
+                from: from.clone(),
+                to: to.clone(),
+                path: change.path.clone(),
+            },
             _ => OverlayKind::Other,
         };
         let view = DiffTool::readonly(repo, change, source, &self.ctx);
@@ -410,6 +445,24 @@ impl App {
         });
     }
 
+    pub(crate) fn open_range_in_list(
+        &mut self,
+        files: Vec<FileChange>,
+        index: usize,
+        from: String,
+        to: String,
+    ) {
+        let Some(file) = files.get(index).cloned() else {
+            return;
+        };
+        self.open_readonly(file, git::DiffSource::Range(from.clone(), to.clone()));
+        self.view.overlay_files = Some(OverlayFileList {
+            files,
+            index,
+            source: OverlayFilesSource::Range { from, to },
+        });
+    }
+
     fn step_overlay_file(&mut self, delta: isize) {
         let Some(list) = self.view.overlay_files.clone() else {
             return;
@@ -426,6 +479,9 @@ impl App {
             }
             OverlayFilesSource::Commit(hash) => {
                 self.open_readonly_in_list(list.files, next, hash);
+            }
+            OverlayFilesSource::Range { from, to } => {
+                self.open_range_in_list(list.files, next, from, to);
             }
         }
     }

@@ -234,17 +234,29 @@ pub fn compare_diff(
     diff_revs(repo, &base, right, change)
 }
 
+pub fn diff_revs_opts(
+    repo: &Path,
+    from: &str,
+    to: &str,
+    change: &FileChange,
+    ignore_whitespace: bool,
+) -> GitResult<String> {
+    let mut git = read(repo, &["--literal-pathspecs", "diff"]).args(&DIFF_FLAGS);
+    if ignore_whitespace {
+        git = git.args(&["-w"]);
+    }
+    git = git.args(&[from, to, "--"]);
+    if let Some(old) = &change.old_path {
+        git = git.args(&[old]);
+    }
+    Ok(git.args(&[&change.path]).run()?.text())
+}
+
 pub(super) fn diff_revs(
     repo: &Path,
     from: &str,
     to: &str,
     change: &FileChange,
 ) -> GitResult<String> {
-    let mut git = read(repo, &["--literal-pathspecs", "diff"])
-        .args(&DIFF_FLAGS)
-        .args(&[from, to, "--"]);
-    if let Some(old) = &change.old_path {
-        git = git.args(&[old]);
-    }
-    Ok(git.args(&[&change.path]).run()?.text())
+    diff_revs_opts(repo, from, to, change, false)
 }

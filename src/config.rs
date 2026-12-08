@@ -130,6 +130,7 @@ pub struct Config {
     pub show_repos: bool,
     #[serde(default = "default_true")]
     pub show_scm: bool,
+    pub azure_pr_search: String,
 }
 
 impl Default for Config {
@@ -145,6 +146,7 @@ impl Default for Config {
             flat_changes: false,
             show_repos: true,
             show_scm: true,
+            azure_pr_search: String::new(),
         }
     }
 }

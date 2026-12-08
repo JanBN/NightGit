@@ -1,16 +1,20 @@
-//! Compare two refs: commits on either side and the changed files.
+//! Compare two refs: commits on either side, changed files, and inline/full-screen diff.
 use crate::app::App;
 use crate::git::{self, Comparison};
-use crate::model::Commit;
+use crate::model::{Commit, FileChange};
 use crate::theme::Palette;
+use crate::ui::features::{DiffTool, Feature, FeatureEvent};
 use crate::ui::fonts::semibold;
 use crate::ui::jobs::{Data, short};
 use crate::ui::nav::{OverlayKind, Page, Slot, slot_content};
+use crate::ui::toasts::ToastKind;
 use crate::ui::widgets;
-use egui::{FontId, RichText, Sense, pos2, vec2};
+use egui::{FontId, RichText, Sense, Stroke, pos2, vec2};
+use std::path::PathBuf;
 
 const COMMIT_ROW: f32 = 40.0;
 const FILE_ROW: f32 = 25.0;
+const SPLITTER_W: f32 = 8.0;
 
 pub struct CompareState {
     pub left: String,
@@ -19,6 +23,13 @@ pub struct CompareState {
     pub right_query: String,
     pub merge_base: bool,
     pub result: Slot<Comparison>,
+    pub selected_commit: Option<String>,
+    pub commit_files: Slot<Vec<FileChange>>,
+    pub selected_file: Option<String>,
+    pub diff: Option<DiffTool>,
+    pub repo: Option<PathBuf>,
+    pub commits_split_width: Option<f32>,
+    pub files_split_width: Option<f32>,
 }
 
 impl Default for CompareState {
@@ -30,6 +41,85 @@ impl Default for CompareState {
             right_query: String::new(),
             merge_base: true,
             result: Slot::default(),
+            selected_commit: None,
+            commit_files: Slot::default(),
+            selected_file: None,
+            diff: None,
+            repo: None,
+            commits_split_width: None,
+            files_split_width: None,
+        }
+    }
+}
+
+impl CompareState {
+    pub fn reset_selection(&mut self) {
+        self.selected_commit = None;
+        self.commit_files = Slot::default();
+        self.selected_file = None;
+        self.diff = None;
+    }
+
+    pub fn on_comparison_loaded(&mut self, ctx: &egui::Context) {
+        if self.selected_commit.is_some() {
+            return;
+        }
+        let Some(comp) = self.result.items() else {
+            self.selected_file = None;
+            self.diff = None;
+            return;
+        };
+        let keep = self
+            .selected_file
+            .as_deref()
+            .and_then(|p| comp.files.iter().find(|f| f.path == p))
+            .cloned()
+            .or_else(|| comp.files.first().cloned());
+        match keep {
+            Some(file) => {
+                let base = comp
+                    .merge_base
+                    .clone()
+                    .filter(|_| self.merge_base)
+                    .unwrap_or_else(|| self.left.clone());
+                let source = git::DiffSource::Range(base, self.right.clone());
+                self.set_diff(file, source, ctx);
+            }
+            None => {
+                self.selected_file = None;
+                self.diff = None;
+            }
+        }
+    }
+
+    pub fn on_commit_files_loaded(&mut self, ctx: &egui::Context) {
+        let Some(hash) = self.selected_commit.clone() else {
+            return;
+        };
+        let Some(files) = self.commit_files.items() else {
+            self.selected_file = None;
+            self.diff = None;
+            return;
+        };
+        let keep = self
+            .selected_file
+            .as_deref()
+            .and_then(|p| files.iter().find(|f| f.path == p))
+            .cloned()
+            .or_else(|| files.first().cloned());
+        match keep {
+            Some(file) => self.set_diff(file, git::DiffSource::Commit(hash), ctx),
+            None => {
+                self.selected_file = None;
+                self.diff = None;
+            }
+        }
+    }
+
+    fn set_diff(&mut self, file: FileChange, source: git::DiffSource, ctx: &egui::Context) {
+        self.selected_file = Some(file.path.clone());
+        if let Some(repo) = self.repo.clone() {
+            self.diff = Some(DiffTool::readonly(repo, file, source, ctx).embedded());
         }
     }
 }
@@ -112,9 +202,15 @@ fn ref_picker(
     changed
 }
 
-fn commit_row(ui: &mut egui::Ui, c: &Commit) {
+#[derive(Clone, Copy)]
+enum CommitAction {
+    ToggleSelect,
+    CopyHash,
+}
+
+fn commit_row(ui: &mut egui::Ui, c: &Commit, selected: bool) -> Option<CommitAction> {
     let p = Palette::of(ui);
-    let (rect, response) = widgets::list_row(ui, COMMIT_ROW, false);
+    let (rect, response) = widgets::list_row(ui, COMMIT_ROW, selected);
     let width = rect.width() - 20.0;
     widgets::text_line(
         ui.painter(),
@@ -133,12 +229,53 @@ fn commit_row(ui: &mut egui::Ui, c: &Commit) {
             (&meta, FontId::proportional(11.5), p.text_dim),
         ],
     );
+    let mut action = None;
+    if response.clicked() {
+        action = Some(CommitAction::ToggleSelect);
+    }
     response.context_menu(|ui| {
+        let label = if selected { "Show all branch changes" } else { "View commit files" };
+        if ui.button(label).clicked() {
+            action = Some(CommitAction::ToggleSelect);
+            ui.close();
+        }
         if ui.button("Copy hash").clicked() {
-            ui.ctx().copy_text(c.hash.clone());
+            action = Some(CommitAction::CopyHash);
             ui.close();
         }
     });
+    action
+}
+
+fn draw_splitter(
+    ui: &mut egui::Ui,
+    height: f32,
+    current_width: f32,
+    min_width: f32,
+    max_width: f32,
+    stored: &mut Option<f32>,
+) {
+    let p = Palette::of(ui);
+    let (split_rect, split_resp) =
+        ui.allocate_exact_size(vec2(SPLITTER_W, height), Sense::click_and_drag());
+    let active = split_resp.hovered() || split_resp.dragged();
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let stroke = if active {
+        Stroke::new(2.0, p.accent)
+    } else {
+        Stroke::new(1.0, p.border)
+    };
+    ui.painter().vline(split_rect.center().x, split_rect.y_range(), stroke);
+    if split_resp.double_clicked() {
+        *stored = None;
+    } else {
+        let dx = split_resp.drag_delta().x;
+        if dx != 0.0 {
+            *stored = Some((current_width + dx).clamp(min_width, max_width));
+        }
+    }
 }
 
 impl App {
@@ -151,6 +288,7 @@ impl App {
         self.view.compare.left = current;
         self.view.compare.right = other;
         self.view.compare.result = Slot::default();
+        self.view.compare.reset_selection();
         self.go(Page::Compare);
     }
 
@@ -158,6 +296,7 @@ impl App {
         let Some(repo) = self.selected().cloned() else {
             return;
         };
+        self.view.compare.repo = Some(repo.clone());
         if self.view.compare.left.is_empty()
             && let Some(s) = self.selected_status()
         {
@@ -174,12 +313,28 @@ impl App {
             .load(id, move || Data::Comparison(git::compare(&repo, &left, &right, merge_base)));
     }
 
+    fn select_compare_commit(&mut self, hash: String) {
+        let Some(repo) = self.selected().cloned() else {
+            return;
+        };
+        self.view.compare.repo = Some(repo.clone());
+        self.view.compare.selected_commit = Some(hash.clone());
+        self.view.compare.selected_file = None;
+        self.view.compare.diff = None;
+        let id = self.id();
+        self.view.compare.commit_files.start(id);
+        self.jobs.load(id, move || Data::CompareCommitFiles(git::commit_files(&repo, &hash)));
+    }
+
     pub(crate) fn compare_ui(&mut self, ui: &mut egui::Ui) {
         let p = Palette::of(ui);
-        let loading = self.view.compare.result.loading;
+        let loading = self.view.compare.result.loading || self.view.compare.commit_files.loading;
         widgets::page_header(ui, "Compare", loading, |_| {});
         let mut changed = false;
         let repo = self.selected().cloned();
+        if repo.is_some() {
+            self.view.compare.repo = repo.clone();
+        }
         let refs: Vec<(&str, bool)> = self
             .view
             .branches
@@ -209,6 +364,7 @@ impl App {
         ui.add_space(8.0);
         if changed {
             self.view.compare.result = Slot::default();
+            self.view.compare.reset_selection();
             self.request_comparison();
         }
 
@@ -218,23 +374,63 @@ impl App {
             return;
         }
         let (left, right, merge_base) = (c.left.clone(), c.right.clone(), c.merge_base);
-        let Some(result) = slot_content(ui, &c.result) else {
+        let Some(result) = slot_content(ui, &c.result).cloned() else {
             return;
         };
-        let mut open = None;
+
+        let avail_w = ui.available_width();
+        let height = ui.available_height();
+        let spacing = ui.spacing().item_spacing.x;
+        let min_commits = 200.0;
+        let min_files = 180.0;
+        let min_diff = 280.0;
+        let overhead = 2.0 * SPLITTER_W + 4.0 * spacing;
+
+        let max_commits = (avail_w - overhead - min_files - min_diff).max(min_commits);
+        let default_commits = (avail_w * 0.26).clamp(min_commits, max_commits);
+        let commits_w = self
+            .view
+            .compare
+            .commits_split_width
+            .unwrap_or(default_commits)
+            .clamp(min_commits, max_commits);
+
+        let max_files = (avail_w - overhead - commits_w - min_diff).max(min_files);
+        let default_files = (avail_w * 0.22).clamp(min_files, max_files);
+        let files_w = self
+            .view
+            .compare
+            .files_split_width
+            .unwrap_or(default_files)
+            .clamp(min_files, max_files);
+
+        let mut clicked_commit: Option<String> = None;
+        let mut copy_hash: Option<String> = None;
+        let mut clear_commit = false;
+        let mut select_file: Option<FileChange> = None;
+        let mut open_fullscreen: Option<(Vec<FileChange>, usize)> = None;
         let mut reveal: Option<String> = None;
-        let opened = match self.view.overlay.as_ref().map(|o| &o.kind) {
-            Some(OverlayKind::CommitFile { path, .. }) => Some(path.clone()),
+        let mut next_commits_split = self.view.compare.commits_split_width;
+        let mut next_files_split = self.view.compare.files_split_width;
+
+        let selected_commit = self.view.compare.selected_commit.clone();
+        let selected_file = self.view.compare.selected_file.clone();
+        let overlay_file = match self.view.overlay.as_ref().map(|o| &o.kind) {
+            Some(OverlayKind::CommitFile { path, .. })
+            | Some(OverlayKind::RangeFile { path, .. }) => Some(path.clone()),
             _ => None,
         };
-        let height = ui.available_height();
-        let width = (ui.available_width() - 12.0) / 2.0;
+        let active_file = overlay_file.or(selected_file);
+
+        let mut diff_event = FeatureEvent::None;
+
         ui.horizontal_top(|ui| {
+            // Left pane: commits only in right / only in left.
             ui.allocate_ui_with_layout(
-                vec2(width, height),
+                vec2(commits_w, height),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    ui.set_min_size(vec2(width, height));
+                    ui.set_min_size(vec2(commits_w, height));
                     ui.spacing_mut().item_spacing.y = 0.0;
                     egui::ScrollArea::vertical()
                         .id_salt("compare-commits")
@@ -251,7 +447,21 @@ impl App {
                                 );
                                 ui.add_space(3.0);
                                 for commit in commits {
-                                    commit_row(ui, commit);
+                                    let is_sel = selected_commit.as_deref() == Some(&commit.hash);
+                                    if let Some(action) = commit_row(ui, commit, is_sel) {
+                                        match action {
+                                            CommitAction::ToggleSelect => {
+                                                if is_sel {
+                                                    clear_commit = true;
+                                                } else {
+                                                    clicked_commit = Some(commit.hash.clone());
+                                                }
+                                            }
+                                            CommitAction::CopyHash => {
+                                                copy_hash = Some(commit.hash.clone());
+                                            }
+                                        }
+                                    }
                                 }
                                 if commits.is_empty() {
                                     ui.colored_label(p.text_dim, "No commits");
@@ -261,60 +471,192 @@ impl App {
                         });
                 },
             );
-            ui.separator();
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new(format!("{} changed file(s)", result.files.len()))
-                        .font(semibold(12.5))
-                        .color(p.text_dim),
-                );
-                ui.spacing_mut().item_spacing.y = 0.0;
-                egui::ScrollArea::vertical()
-                    .id_salt("compare-files")
-                    .auto_shrink([false, false])
-                    .show_rows(ui, FILE_ROW, result.files.len(), |ui, range| {
-                        for file in &result.files[range] {
-                            let (rect, response) = ui.allocate_exact_size(
-                                vec2(ui.available_width(), FILE_ROW),
-                                Sense::click(),
+
+            draw_splitter(ui, height, commits_w, min_commits, max_commits, &mut next_commits_split);
+
+            // Middle pane: changed files (either whole comparison or selected commit).
+            ui.allocate_ui_with_layout(
+                vec2(files_w, height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_min_size(vec2(files_w, height));
+                    let active_files: Option<&[FileChange]> = if selected_commit.is_some() {
+                        slot_content(ui, &self.view.compare.commit_files).map(Vec::as_slice)
+                    } else {
+                        Some(result.files.as_slice())
+                    };
+
+                    if let Some(hash) = &selected_commit {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Commit {}  ·  {} file(s)",
+                                    short(hash),
+                                    active_files.map_or(0, |f| f.len())
+                                ))
+                                .font(semibold(12.5))
+                                .color(p.text_dim),
                             );
-                            if opened.as_ref() == Some(&file.path) {
-                                ui.painter().rect_filled(rect, 5.0, p.selected);
-                            } else if response.hovered() {
-                                ui.painter().rect_filled(rect, 5.0, p.hover);
+                            if ui
+                                .small_button("All changes")
+                                .on_hover_text("Return to full branch comparison")
+                                .clicked()
+                            {
+                                clear_commit = true;
                             }
-                            widgets::file_row(ui, rect, file, 0.0);
-                            let response = response.on_hover_text(&file.path);
-                            if response.clicked() {
-                                open = Some(file.clone());
-                            }
-                            response.context_menu(|ui| {
-                                if ui.button("Open diff").clicked() {
-                                    open = Some(file.clone());
-                                    ui.close();
-                                }
-                                ui.separator();
-                                if ui.button("Copy path").clicked() {
-                                    ui.ctx().copy_text(file.path.clone());
-                                    ui.close();
-                                }
-                                if ui.button("Reveal in File Explorer").clicked() {
-                                    reveal = Some(file.path.clone());
-                                    ui.close();
+                        });
+                    } else {
+                        ui.label(
+                            RichText::new(format!("{} changed file(s)", result.files.len()))
+                                .font(semibold(12.5))
+                                .color(p.text_dim),
+                        );
+                    }
+
+                    if let Some(files) = active_files {
+                        let files_vec = files.to_vec();
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        egui::ScrollArea::vertical()
+                            .id_salt("compare-files")
+                            .auto_shrink([false, false])
+                            .show_rows(ui, FILE_ROW, files.len(), |ui, range| {
+                                for idx in range {
+                                    let file = &files[idx];
+                                    let (rect, response) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), FILE_ROW),
+                                        Sense::click(),
+                                    );
+                                    if active_file.as_ref() == Some(&file.path) {
+                                        ui.painter().rect_filled(rect, 5.0, p.selected);
+                                    } else if response.hovered() {
+                                        ui.painter().rect_filled(rect, 5.0, p.hover);
+                                    }
+                                    widgets::file_row(ui, rect, file, 0.0);
+                                    let response = response.on_hover_text(format!(
+                                        "{}\nClick to preview, double-click for full-screen diff",
+                                        file.path
+                                    ));
+                                    if response.double_clicked() {
+                                        open_fullscreen = Some((files_vec.clone(), idx));
+                                    } else if response.clicked() {
+                                        select_file = Some(file.clone());
+                                    }
+                                    response.context_menu(|ui| {
+                                        if ui.button("Open full-screen diff").clicked() {
+                                            open_fullscreen = Some((files_vec.clone(), idx));
+                                            ui.close();
+                                        }
+                                        ui.separator();
+                                        if ui.button("Copy path").clicked() {
+                                            ui.ctx().copy_text(file.path.clone());
+                                            ui.close();
+                                        }
+                                        if ui.button("Reveal in File Explorer").clicked() {
+                                            reveal = Some(file.path.clone());
+                                            ui.close();
+                                        }
+                                    });
                                 }
                             });
-                        }
+                    }
+                },
+            );
+
+            draw_splitter(ui, height, files_w, min_files, max_files, &mut next_files_split);
+
+            // Right pane: embedded DiffTool comparator + full-screen button.
+            ui.vertical(|ui| {
+                ui.set_min_height(height);
+                if let Some(diff) = &mut self.view.compare.diff {
+                    let active_files_list: Vec<FileChange> = if selected_commit.is_some() {
+                        self.view.compare.commit_files.items().cloned().unwrap_or_default()
+                    } else {
+                        result.files.clone()
+                    };
+                    let current_idx = self
+                        .view
+                        .compare
+                        .selected_file
+                        .as_deref()
+                        .and_then(|p| active_files_list.iter().position(|f| f.path == p));
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if let Some(idx) = current_idx
+                                && ui
+                                    .button("⤢ Full screen")
+                                    .on_hover_text("Open diff in full-screen view")
+                                    .clicked()
+                            {
+                                open_fullscreen = Some((active_files_list, idx));
+                            }
+                        });
                     });
+                    ui.push_id(
+                        (&self.view.compare.selected_commit, &self.view.compare.selected_file),
+                        |ui| {
+                            diff_event = diff.show(ui);
+                        },
+                    );
+                } else {
+                    widgets::empty_state(
+                        ui,
+                        "Select a file",
+                        "Click a changed file to inspect its diff, or double-click for full screen.",
+                    );
+                }
             });
         });
-        if let Some(file) = open {
-            let base = result.merge_base.clone().filter(|_| merge_base).unwrap_or(left);
-            self.open_readonly(file, git::DiffSource::Range(base, right));
+
+        self.view.compare.commits_split_width = next_commits_split;
+        self.view.compare.files_split_width = next_files_split;
+
+        if let Some(hash) = copy_hash {
+            ui.ctx().copy_text(hash);
+            self.toasts.push(ToastKind::Success, "Commit hash copied", "");
         }
+        if clear_commit {
+            self.view.compare.reset_selection();
+            self.view.compare.on_comparison_loaded(ui.ctx());
+        } else if let Some(hash) = clicked_commit {
+            self.select_compare_commit(hash);
+        }
+
+        if let Some(file) = select_file {
+            if let Some(hash) = &self.view.compare.selected_commit {
+                let source = git::DiffSource::Commit(hash.clone());
+                self.view.compare.set_diff(file, source, ui.ctx());
+            } else {
+                let base = result.merge_base.clone().filter(|_| merge_base).unwrap_or(left.clone());
+                let source = git::DiffSource::Range(base, right.clone());
+                self.view.compare.set_diff(file, source, ui.ctx());
+            }
+        }
+
+        if let Some((files, index)) = open_fullscreen {
+            if let Some(hash) = self.view.compare.selected_commit.clone() {
+                self.open_readonly_in_list(files, index, hash);
+            } else {
+                let base = result.merge_base.clone().filter(|_| merge_base).unwrap_or(left);
+                self.open_range_in_list(files, index, base, right);
+            }
+        }
+
         if let Some(path) = reveal
             && let Some(repo) = self.selected().cloned()
         {
             self.jobs.reveal_in_explorer(repo.join(path));
+        }
+
+        match diff_event {
+            FeatureEvent::None | FeatureEvent::Close | FeatureEvent::Changed => {}
+            FeatureEvent::Toast { error, text } => {
+                let kind = if error { ToastKind::Error } else { ToastKind::Success };
+                let (title, body) = text.split_once('\n').unwrap_or((&text, ""));
+                self.toasts.push(kind, title, body);
+            }
+            FeatureEvent::Open(view) => {
+                self.open_boxed_overlay(OverlayKind::Other, view);
+            }
         }
     }
 }

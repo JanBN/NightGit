@@ -130,6 +130,9 @@ pub(crate) struct View {
     pub azure_pr_filter: PrStatusFilter,
     pub azure_pr_search: String,
     pub azure_pr_selected: Option<u64>,
+    pub azure_pr_comment_counts: HashMap<u64, usize>,
+    pub azure_pr_comment_counts_pending: HashSet<u64>,
+    pub azure_pr_comment_counts_min_gen: u64,
     pub azure_work_item_cache: HashMap<u64, WorkItem>,
     pub github_repo: Option<(String, GitHubRepo)>,
     pub github_overview: Slot<GhRepoOverview>,
@@ -388,6 +391,8 @@ impl App {
             self.save_config();
         }
         self.view = View::default();
+        self.view.azure_pr_search = self.config.azure_pr_search.clone();
+        self.view.azure_pr_comment_counts_min_gen = self.next_id;
         self.view.log_options.max_count = LOG_PAGE;
         self.switcher = None;
         self.branch_selected.clear();

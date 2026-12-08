@@ -280,7 +280,7 @@ pub(super) fn load(
                 }
                 DiffSource::Commit(hash) => git::commit_diff_opts(repo, hash, &change.path, ignore_ws)?,
                 DiffSource::Range(from, to) => {
-                    git::compare_diff(repo, from, to, ignore_ws, change)?
+                    git::diff_revs_opts(repo, from, to, change, ignore_ws)?
                 }
             };
             git::parse_diff(&text)
@@ -419,7 +419,7 @@ impl DiffTool {
         tool
     }
 
-    pub(super) fn embedded(mut self) -> Self {
+    pub(crate) fn embedded(mut self) -> Self {
         self.embedded = true;
         self
     }

@@ -425,44 +425,6 @@ impl App {
                     }
                 });
             }
-
-            if self.view.github_repo.is_some() {
-                let gh_btn = ui
-                    .small_button("# Issue ▾")
-                    .on_hover_text("Link a GitHub Issue (#number)");
-                egui::Popup::menu(&gh_btn).show(|ui| {
-                    ui.set_min_width(270.0);
-                    if self.view.github_issues.data.is_none() && !self.view.github_issues.loading {
-                        load_gh_issues = true;
-                    }
-                    if self.view.github_issues.loading {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Loading open issues…");
-                        });
-                    } else if let Some(Ok(items)) = &self.view.github_issues.data {
-                        if items.is_empty() {
-                            ui.label(RichText::new("No open issues found").color(p.text_dim));
-                        } else {
-                            egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                                for issue in items {
-                                    let label = format!("#{} {}", issue.number, issue.title);
-                                    if ui.button(label).clicked() {
-                                        insert_wi = Some(issue.number);
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        }
-                    } else if let Some(Err(e)) = &self.view.github_issues.data {
-                        ui.label(RichText::new(e).small().color(p.deleted));
-                    }
-                    ui.separator();
-                    if ui.button("Refresh issues").clicked() {
-                        load_gh_issues = true;
-                    }
-                });
-            }
         });
 
         // Live Conventional Commits prefix suggestions when typing the start of a subject.
@@ -486,44 +448,6 @@ impl App {
                         if ui.small_button(format!("{ty}:")).clicked() {
                             apply_prefix = Some(ty);
                         }
-                    }
-                });
-            }
-
-            if self.view.github_repo.is_some() {
-                let gh_btn = ui
-                    .small_button("# Issue ▾")
-                    .on_hover_text("Link a GitHub Issue (#number)");
-                egui::Popup::menu(&gh_btn).show(|ui| {
-                    ui.set_min_width(270.0);
-                    if self.view.github_issues.data.is_none() && !self.view.github_issues.loading {
-                        load_gh_issues = true;
-                    }
-                    if self.view.github_issues.loading {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Loading open issues…");
-                        });
-                    } else if let Some(Ok(items)) = &self.view.github_issues.data {
-                        if items.is_empty() {
-                            ui.label(RichText::new("No open issues found").color(p.text_dim));
-                        } else {
-                            egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                                for issue in items {
-                                    let label = format!("#{} {}", issue.number, issue.title);
-                                    if ui.button(label).clicked() {
-                                        insert_wi = Some(issue.number);
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        }
-                    } else if let Some(Err(e)) = &self.view.github_issues.data {
-                        ui.label(RichText::new(e).small().color(p.deleted));
-                    }
-                    ui.separator();
-                    if ui.button("Refresh issues").clicked() {
-                        load_gh_issues = true;
                     }
                 });
             }
