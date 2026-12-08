@@ -176,9 +176,23 @@ impl App {
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 let combo_width = (ui.available_width() * 0.2).clamp(90.0, 180.0);
+                let include_remotes = self.view.log_options.include_remotes;
+                let mut branches: Vec<(String, bool, bool)> = self
+                    .view
+                    .branches
+                    .iter()
+                    .filter(|b| !b.is_remote || include_remotes)
+                    .map(|b| {
+                        (
+                            b.name.clone(),
+                            b.is_current,
+                            self.settings.is_favorite_branch(&repo, &b.name),
+                        )
+                    })
+                    .collect();
+                branches.sort_by_key(|(_, _, fav)| !*fav);
                 let options = &mut self.view.log_options;
 
-                let branches = &self.view.branches;
                 egui::ComboBox::from_id_salt("branch-filter")
                     .width(combo_width)
                     .height(420.0)
@@ -188,16 +202,16 @@ impl App {
                         reload |= ui
                             .selectable_value(&mut options.branch, None, "All branches")
                             .changed();
-                        for branch in branches {
-                            if branch.is_remote && !options.include_remotes {
-                                continue;
-                            }
-                            let value = Some(branch.name.clone());
-                            let label = if branch.is_current {
-                                format!("{}  (current)", branch.name)
+                        for (name, is_current, fav) in branches {
+                            let value = Some(name.clone());
+                            let mut label = if is_current {
+                                format!("{name}  (current)")
                             } else {
-                                branch.name.clone()
+                                name
                             };
+                            if fav {
+                                label = format!("★ {label}");
+                            }
                             reload |= ui
                                 .selectable_value(&mut options.branch, value, label)
                                 .changed();

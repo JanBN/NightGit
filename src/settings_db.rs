@@ -1,8 +1,9 @@
 //! SQLite-backed user settings (%APPDATA%\RustGit\settings.db):
 //! theme mode (system/dark/light), diff layout (side-by-side/inline), and custom keyboard shortcuts.
+use crate::app::path_key;
 use crate::config::config_dir;
 use egui::{Key, Modifiers, ThemePreference};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -240,6 +241,8 @@ pub struct SettingsDb {
     pub diff_side_by_side: bool,
     /// Only shortcuts that differ from their default are stored here and in SQLite.
     pub custom_shortcuts: HashMap<ShortcutAction, KeyBinding>,
+    /// Favorite branches per repository (keyed by normalized `path_key`).
+    pub favorite_branches: HashMap<String, HashSet<String>>,
 }
 
 impl Default for SettingsDb {
@@ -249,6 +252,7 @@ impl Default for SettingsDb {
             theme_mode: ThemeMode::System,
             diff_side_by_side: false,
             custom_shortcuts: HashMap::new(),
+            favorite_branches: HashMap::new(),
         }
     }
 }
@@ -287,6 +291,9 @@ impl SettingsDb {
             {
                 store.custom_shortcuts.insert(action, binding);
             }
+        }
+        for (repo, branch) in db.query_pairs("SELECT repo, branch FROM favorite_branches") {
+            store.favorite_branches.entry(repo).or_default().insert(branch);
         }
         store
     }
@@ -341,6 +348,41 @@ impl SettingsDb {
         {
             db.exec_params("DELETE FROM shortcuts", &[]);
         }
+    }
+
+    pub fn is_favorite_branch(&self, repo: &Path, branch: &str) -> bool {
+        let key = path_key(repo);
+        self.favorite_branches.get(&key).is_some_and(|set| set.contains(branch))
+    }
+
+    pub fn toggle_favorite_branch(&mut self, repo: &Path, branch: &str) -> bool {
+        let key = path_key(repo);
+        let set = self.favorite_branches.entry(key.clone()).or_default();
+        let added = if set.remove(branch) {
+            if set.is_empty() {
+                self.favorite_branches.remove(&key);
+            }
+            false
+        } else {
+            set.insert(branch.to_owned());
+            true
+        };
+        if let Some(path) = &self.path
+            && let Some(db) = SqliteDb::open(path)
+        {
+            if added {
+                db.exec_params(
+                    "INSERT OR IGNORE INTO favorite_branches (repo, branch) VALUES (?1, ?2)",
+                    &[&key, branch],
+                );
+            } else {
+                db.exec_params(
+                    "DELETE FROM favorite_branches WHERE repo = ?1 AND branch = ?2",
+                    &[&key, branch],
+                );
+            }
+        }
+        added
     }
 
     fn save_pref(&self, key: &str, value: &str) {
@@ -439,6 +481,11 @@ impl SqliteDb {
             CREATE TABLE IF NOT EXISTS shortcuts (
                 action TEXT PRIMARY KEY,
                 binding TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS favorite_branches (
+                repo TEXT NOT NULL,
+                branch TEXT NOT NULL,
+                PRIMARY KEY (repo, branch)
             );";
         unsafe {
             (api.exec)(db.handle, schema.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
@@ -699,6 +746,18 @@ mod tests {
             reloaded.binding(ShortcutAction::Fetch),
             ShortcutAction::Fetch.default_binding()
         );
+
+        let repo = PathBuf::from(r"C:\Temp\Repo");
+        assert!(!db.is_favorite_branch(&repo, "main"));
+        assert!(db.toggle_favorite_branch(&repo, "main"));
+        assert!(db.toggle_favorite_branch(&repo, "develop"));
+        let reloaded = SettingsDb::load_from(&dir);
+        assert!(reloaded.is_favorite_branch(&repo, "main"));
+        assert!(reloaded.is_favorite_branch(&repo, "develop"));
+        assert!(!db.toggle_favorite_branch(&repo, "main"));
+        let reloaded = SettingsDb::load_from(&dir);
+        assert!(!reloaded.is_favorite_branch(&repo, "main"));
+        assert!(reloaded.is_favorite_branch(&repo, "develop"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

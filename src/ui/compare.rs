@@ -15,6 +15,8 @@ const FILE_ROW: f32 = 25.0;
 pub struct CompareState {
     pub left: String,
     pub right: String,
+    pub left_query: String,
+    pub right_query: String,
     pub merge_base: bool,
     pub result: Slot<Comparison>,
 }
@@ -24,22 +26,87 @@ impl Default for CompareState {
         CompareState {
             left: String::new(),
             right: String::new(),
+            left_query: String::new(),
+            right_query: String::new(),
             merge_base: true,
             result: Slot::default(),
         }
     }
 }
 
-fn ref_combo(ui: &mut egui::Ui, salt: &str, value: &mut String, refs: &[&str]) -> bool {
+fn ref_picker(
+    ui: &mut egui::Ui,
+    salt: &str,
+    value: &mut String,
+    query: &mut String,
+    refs: &[(&str, bool)],
+) -> bool {
+    let p = Palette::of(ui);
     let mut changed = false;
-    egui::ComboBox::from_id_salt(salt)
-        .width(210.0)
-        .height(420.0)
-        .truncate()
-        .selected_text(if value.is_empty() { "Choose…" } else { short(value) })
-        .show_ui(ui, |ui| {
-            for &name in std::iter::once(&"HEAD").chain(refs) {
-                changed |= ui.selectable_value(value, name.to_owned(), name).changed();
+    let display = if value.is_empty() {
+        "Choose…".to_owned()
+    } else {
+        format!("{}  ▾", short(value))
+    };
+    let btn = ui
+        .add(
+            egui::Button::new(widgets::elided(190.0, &[(&display, FontId::proportional(13.0), p.text)]))
+                .min_size(vec2(210.0, 26.0)),
+        )
+        .on_hover_text(if value.is_empty() { "Choose a branch" } else { value.as_str() });
+    let just_opened = btn.clicked();
+    if just_opened {
+        query.clear();
+    }
+
+    egui::Popup::menu(&btn)
+        .id(egui::Id::unique(salt))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(340.0);
+            let edit = ui.add(
+                egui::TextEdit::singleline(query)
+                    .hint_text("Type to filter branches…")
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::Margin::symmetric(8, 5)),
+            );
+            if just_opened {
+                edit.request_focus();
+            }
+            let needle = query.trim().to_lowercase();
+            let mut matches: Vec<(&str, bool)> = std::iter::once(("HEAD", false))
+                .chain(refs.iter().copied())
+                .filter(|(name, _)| needle.is_empty() || name.to_lowercase().contains(&needle))
+                .collect();
+            // Keep "HEAD" first only when no filter, or sort favorites before non-favorites.
+            matches.sort_by_key(|&(name, fav)| (!fav, name != "HEAD"));
+
+            let enter = edit.has_focus()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+            if enter && let Some(&(first, _)) = matches.first() {
+                *value = first.to_owned();
+                changed = true;
+                ui.close();
+            }
+
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical()
+                .id_salt((salt, "scroll"))
+                .max_height(340.0)
+                .auto_shrink([false, false])
+                .show_rows(ui, 24.0, matches.len(), |ui, range| {
+                    for &(name, fav) in &matches[range] {
+                        let selected = *value == name;
+                        let label = if fav { format!("★ {name}") } else { name.to_owned() };
+                        if ui.selectable_label(selected, label).clicked() {
+                            *value = name.to_owned();
+                            changed = true;
+                            ui.close();
+                        }
+                    }
+                });
+            if matches.is_empty() {
+                ui.weak("No matching branches");
             }
         });
     changed
@@ -112,17 +179,28 @@ impl App {
         let loading = self.view.compare.result.loading;
         widgets::page_header(ui, "Compare", loading, |_| {});
         let mut changed = false;
-        let refs: Vec<&str> = self.view.branches.iter().map(|b| b.name.as_str()).collect();
+        let repo = self.selected().cloned();
+        let refs: Vec<(&str, bool)> = self
+            .view
+            .branches
+            .iter()
+            .map(|b| {
+                let fav = repo
+                    .as_ref()
+                    .is_some_and(|r| self.settings.is_favorite_branch(r, &b.name));
+                (b.name.as_str(), fav)
+            })
+            .collect();
         let c = &mut self.view.compare;
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Base").color(p.text_dim));
-            changed |= ref_combo(ui, "compare-left", &mut c.left, &refs);
+            changed |= ref_picker(ui, "compare-left", &mut c.left, &mut c.left_query, &refs);
             if ui.button("⇄").on_hover_text("Swap").clicked() {
                 std::mem::swap(&mut c.left, &mut c.right);
                 changed = true;
             }
             ui.label(RichText::new("Compare").color(p.text_dim));
-            changed |= ref_combo(ui, "compare-right", &mut c.right, &refs);
+            changed |= ref_picker(ui, "compare-right", &mut c.right, &mut c.right_query, &refs);
             changed |= ui
                 .checkbox(&mut c.merge_base, "Since common ancestor")
                 .on_hover_text("Only what the compared side changed, like a pull request")

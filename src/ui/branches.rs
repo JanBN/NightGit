@@ -53,6 +53,7 @@ enum Action {
     AddWorktree(String),
     OpenWorktree(PathBuf),
     ShowInGraph(String),
+    ToggleFavorite(String),
 }
 
 /// A local branch that is safe to offer for cleanup.
@@ -72,6 +73,7 @@ fn selectable(b: &BranchInfo) -> bool {
 fn menu(
     ui: &mut egui::Ui,
     b: &BranchInfo,
+    is_fav: bool,
     remotes: &[Remote],
     upstreams: &[&str],
     out: &mut Option<Action>,
@@ -84,6 +86,9 @@ fn menu(
             ui.close();
         }
     };
+    let fav_label = if is_fav { "Remove from favorites" } else { "Add to favorites" };
+    item(ui, fav_label, true, Action::ToggleFavorite(name()));
+    ui.separator();
     let other = !b.is_current;
     match &b.worktree {
         Some(path) if other => {
@@ -275,7 +280,7 @@ impl App {
         let needle = self.branch_filter.trim().to_lowercase();
         let scope = self.branch_scope;
         let status = self.branch_status;
-        let rows: Vec<&BranchInfo> = list
+        let mut rows: Vec<&BranchInfo> = list
             .iter()
             .filter(|b| match scope {
                 Scope::All => true,
@@ -296,6 +301,7 @@ impl App {
                         .any(|s| s.to_lowercase().contains(&needle))
             })
             .collect();
+        rows.sort_by_key(|b| !self.settings.is_favorite_branch(&repo, &b.name));
 
         let selectable_keys: Vec<(String, bool)> =
             rows.iter().filter(|b| selectable(b)).map(|b| (b.name.clone(), b.is_remote)).collect();
@@ -437,11 +443,34 @@ impl App {
                         }
                     }
 
+                    let is_fav = self.settings.is_favorite_branch(&repo, &b.name);
                     let id = ("branch", &b.name, b.is_remote);
+                    let row_hovered = ui.rect_contains_pointer(rect);
                     widgets::row_actions(ui, rect, id, |ui| {
                         let more = widgets::icon_button(ui, Icon::More, "Branch actions");
                         egui::Popup::menu(&more)
-                            .show(|ui| menu(ui, b, remotes, &upstreams, &mut action));
+                            .show(|ui| menu(ui, b, is_fav, remotes, &upstreams, &mut action));
+                        if is_fav || row_hovered {
+                            let p = Palette::of(ui);
+                            let star = if is_fav { "★" } else { "☆" };
+                            let color = if is_fav { p.modified } else { p.text_dim };
+                            let tip = if is_fav {
+                                "Remove from favorites"
+                            } else {
+                                "Add to favorites"
+                            };
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(star).color(color))
+                                        .frame(false)
+                                        .min_size(vec2(20.0, 20.0)),
+                                )
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                action = Some(Action::ToggleFavorite(b.name.clone()));
+                            }
+                        }
                     });
                     if response.double_clicked() && !b.is_current {
                         action = Some(match &b.worktree {
@@ -449,7 +478,7 @@ impl App {
                             None => Action::Checkout(b.name.clone()),
                         });
                     }
-                    response.context_menu(|ui| menu(ui, b, remotes, &upstreams, &mut action));
+                    response.context_menu(|ui| menu(ui, b, is_fav, remotes, &upstreams, &mut action));
                 }
             });
 
@@ -538,6 +567,9 @@ impl App {
                 self.go(Page::Graph);
                 self.request_log();
             }
+            Action::ToggleFavorite(name) => {
+                self.settings.toggle_favorite_branch(&repo, &name);
+            }
         }
     }
 
@@ -586,7 +618,7 @@ impl App {
                 .iter()
                 .filter(|b| b.name.to_lowercase().contains(&needle))
                 .collect();
-            rows.sort_by_key(|b| b.is_remote);
+            rows.sort_by_key(|b| (!self.settings.is_favorite_branch(&repo, &b.name), b.is_remote));
             // A last row creates a branch with the typed name.
             let typed = switcher.query.trim().to_owned();
             let offer_new = crate::ui::dialogs::valid_ref_name(&typed)
@@ -622,16 +654,19 @@ impl App {
                     let small = FontId::proportional(11.5);
                     match rows.get(i) {
                         Some(b) => {
+                            let is_fav = self.settings.is_favorite_branch(&repo, &b.name);
                             let note = match (b.is_current, b.is_remote) {
                                 (true, _) => "current",
                                 (_, true) => "remote",
                                 _ => "",
                             };
+                            let star = if is_fav { "★ " } else { "" };
                             widgets::text_line(
                                 ui.painter(),
                                 pos,
                                 rect.width() - 20.0,
                                 &[
+                                    (star, FontId::proportional(13.0), p.modified),
                                     (&b.name, FontId::proportional(13.0), p.text),
                                     ("   ", small.clone(), p.text_dim),
                                     (note, small, p.accent),
