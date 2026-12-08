@@ -46,7 +46,7 @@ A native desktop GUI for Windows, built with [egui](https://github.com/emilk/egu
 
 ## Requirements
 
-- Windows (the app uses Windows APIs, other platforms are not supported)
+- Windows (for macOS and Linux see [below](#macos-and-linux))
 - [Git](https://git-scm.com/download/win) available on `PATH`
 - [Rust](https://rustup.rs) 1.96 or newer, to build it
 
@@ -77,6 +77,25 @@ You can pass a repository path to open it right away:
 ```powershell
 .\dist\NightGit.exe C:\path\to\repo
 ```
+
+### macOS and Linux
+
+> **Not supported yet.** Nobody has built NightGit there, and the current code will not compile: it calls Windows APIs directly. The UI toolkit is cross-platform, so a port should be doable.
+
+What a port has to replace:
+
+- Saved tokens (Windows Credential Manager)
+- Settings database loading (`winsqlite3.dll`) and the settings folder (`%APPDATA%`)
+- Opening links, and opening a repository in external tools
+- Windows-only process and file flags
+
+Once that is done, building should be the usual:
+
+```sh
+cargo build --release
+```
+
+The binary would be `target/release/nightgit`. You need Git and Rust; on macOS also the Xcode Command Line Tools, and on Linux a C toolchain, `pkg-config` and the OpenSSL development package.
 
 ### Versioning
 
@@ -119,3 +138,7 @@ Commit author avatars are looked up on Gravatar and GitHub and cached on disk.
 ## Disclaimer
 
 This project is vibe coded. It runs real git commands on your real repositories, so push your work before you try anything adventurous.
+
+## License
+
+[MIT](LICENSE)

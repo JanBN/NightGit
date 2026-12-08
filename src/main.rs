@@ -24,7 +24,6 @@ fn load_app_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result {
-    config::migrate_old_config();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("NightGit")
         .with_inner_size([1500.0, 920.0])

@@ -157,17 +157,9 @@ pub fn save_token(host: &str, token: &str) -> Result<(), String> {
     }
 }
 
-/// Target used before the app was renamed from RustGit.
-fn old_cred_target(host: &str) -> String {
-    cred_target(host).replacen("NightGit:", "RustGit:", 1)
-}
-
 pub fn read_token(host: &str) -> Option<String> {
-    read_target(&cred_target(host)).or_else(|| read_target(&old_cred_target(host)))
-}
-
-fn read_target(target: &str) -> Option<String> {
-    let target_w = wide_z(target);
+    let target = cred_target(host);
+    let target_w = wide_z(&target);
     let mut cred_ptr: *mut CredentialW = ptr::null_mut();
     let ok = unsafe { CredReadW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) };
     if ok == 0 || cred_ptr.is_null() {
@@ -190,13 +182,8 @@ fn read_target(target: &str) -> Option<String> {
 }
 
 pub fn delete_token(host: &str) -> Result<(), String> {
-    // Both, or the old entry would come back through the fallback in `read_token`.
-    delete_target(&old_cred_target(host))?;
-    delete_target(&cred_target(host))
-}
-
-fn delete_target(target: &str) -> Result<(), String> {
-    let target_w = wide_z(target);
+    let target = cred_target(host);
+    let target_w = wide_z(&target);
     let ok = unsafe { CredDeleteW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0) };
     if ok != 0 {
         Ok(())

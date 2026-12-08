@@ -153,28 +153,6 @@ impl Default for Config {
 
 const FILE: &str = "config.json";
 
-/// Copies the settings saved under the app's former name, RustGit, on first start.
-/// The old folder is left untouched.
-pub(crate) fn migrate_old_config() {
-    if std::env::var_os("NIGHTGIT_CONFIG_DIR").is_some_and(|v| !v.is_empty()) {
-        return;
-    }
-    if let Some(appdata) = std::env::var_os("APPDATA").map(PathBuf::from) {
-        copy_settings(&appdata.join("RustGit"), &appdata.join("NightGit"));
-    }
-}
-
-/// Does nothing once `new` exists, so later changes are never overwritten.
-fn copy_settings(old: &Path, new: &Path) {
-    if new.exists() || !old.is_dir() || std::fs::create_dir_all(new).is_err() {
-        return;
-    }
-    for name in [FILE, "settings.db"] {
-        // A missing or unreadable file just means defaults for that part.
-        let _ = std::fs::copy(old.join(name), new.join(name));
-    }
-}
-
 /// `NIGHTGIT_CONFIG_DIR` overrides the default location.
 pub(crate) fn config_dir() -> Option<PathBuf> {
     let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
@@ -540,27 +518,5 @@ mod tests {
         assert!(c.repo_groups.is_empty());
         assert_eq!(c.repos.len(), 1);
         assert!(c.repos[0].favorite);
-    }
-}
-
-#[cfg(test)]
-mod migration_tests {
-    use super::*;
-
-    #[test]
-    fn old_settings_are_copied_once() {
-        let root = std::env::temp_dir().join(format!("nightgit-migration-{}", std::process::id()));
-        let (old, new) = (root.join("RustGit"), root.join("NightGit"));
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(old.join(FILE), "first").unwrap();
-
-        copy_settings(&old, &new);
-        assert_eq!(std::fs::read_to_string(new.join(FILE)).unwrap(), "first");
-
-        std::fs::write(old.join(FILE), "second").unwrap();
-        copy_settings(&old, &new);
-        assert_eq!(std::fs::read_to_string(new.join(FILE)).unwrap(), "first");
-        assert!(old.join(FILE).exists());
-        std::fs::remove_dir_all(&root).unwrap();
     }
 }
