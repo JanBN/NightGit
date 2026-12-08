@@ -599,9 +599,9 @@ fn history_blame_remotes_clone_undo() {
     assert_eq!(remote_list(&r).unwrap().len(), 1);
 
     let dest = t.0.join("klon č. 2");
-    clone_repo(bare.to_str().unwrap(), &dest).unwrap();
+    clone_repo(bare.to_str().unwrap(), &dest, false).unwrap();
     assert!(is_repo(&dest) && dest.join("f.txt").exists());
-    assert!(clone_repo("--upload-pack=x", &t.0.join("no")).is_err());
+    assert!(clone_repo("--upload-pack=x", &t.0.join("no"), false).is_err());
     let fresh = t.0.join("fresh/nested");
     init_repo(&fresh).unwrap();
     assert!(is_repo(&fresh));
@@ -803,7 +803,7 @@ fn bulk_fetch_and_ff_only_pull() {
     let (bare, a) = with_remote(&t);
     let clone = |name: &str| {
         let dir = t.0.join(name);
-        clone_repo(bare.to_str().unwrap(), &dir).unwrap();
+        clone_repo(bare.to_str().unwrap(), &dir, false).unwrap();
         configure(&dir);
         // The clone was checked out with the machine's line ending settings.
         put(&dir, "f.txt", "1\n");

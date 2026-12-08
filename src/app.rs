@@ -56,6 +56,8 @@ pub(crate) struct RepoState {
     /// Commit message draft.
     pub draft: String,
     pub amend: bool,
+    /// Pending request to pre-fill `draft` with HEAD's commit message.
+    pub recall_head: bool,
 }
 
 impl RepoState {
@@ -99,6 +101,11 @@ pub(crate) struct View {
     pub worktree_list: Slot<Vec<Worktree>>,
     pub remote_list: Slot<Vec<Remote>>,
     pub submodule_list: Slot<Vec<Submodule>>,
+    pub submodule_filter: String,
+    pub signatures: HashMap<String, CommitSignature>,
+    pub signing_config: Option<SigningConfig>,
+    pub commit_template: Option<Option<String>>,
+    pub recent_messages: Option<Vec<String>>,
 }
 
 pub struct App {
@@ -113,6 +120,9 @@ pub struct App {
     pub(crate) tools: Vec<Tool>,
     pub(crate) dialog: Option<Dialog>,
     pub(crate) toasts: Toasts,
+    pub(crate) console: crate::ui::console::ConsoleState,
+    pub(crate) avatars: crate::ui::avatars::AvatarCache,
+    pub(crate) open_tabs: Vec<PathBuf>,
     watch: Option<RepoWatch>,
     watch_since: Option<Instant>,
     watch_last: Instant,
@@ -124,6 +134,7 @@ pub struct App {
     pub(crate) only_changes: bool,
     pub(crate) cursor: usize,
     pub(crate) focus_filter: bool,
+    pub(crate) repo_drag: Option<crate::ui::repos::RepoDragItem>,
     pub(crate) scanning: usize,
     /// Folder dialog requested by a button: `Some(true)` = scan.
     pub(crate) pick: Option<bool>,
@@ -131,6 +142,7 @@ pub struct App {
     pub(crate) browse: bool,
     pub(crate) ctx: egui::Context,
     pub(crate) page: Page,
+    pub(crate) stash_split_width: Option<f32>,
     pub(crate) switcher: Option<Switcher>,
     pub(crate) branch_filter: String,
     pub(crate) branch_scope: Scope,
@@ -177,6 +189,7 @@ impl App {
             .map(|p| (p.clone(), RepoState::default()))
             .collect();
 
+        let open_tabs: Vec<PathBuf> = config.selected.iter().cloned().collect();
         let mut app = App {
             config,
             settings,
@@ -189,6 +202,9 @@ impl App {
             tools: Vec::new(),
             dialog: None,
             toasts: Toasts::default(),
+            console: crate::ui::console::ConsoleState::default(),
+            avatars: crate::ui::avatars::AvatarCache::default(),
+            open_tabs,
             watch: None,
             watch_since: None,
             watch_last: Instant::now(),
@@ -199,11 +215,13 @@ impl App {
             only_changes: false,
             cursor: 0,
             focus_filter: false,
+            repo_drag: None,
             scanning: 0,
             pick: None,
             browse: false,
             ctx: cc.egui_ctx.clone(),
             page: Page::Graph,
+            stash_split_width: None,
             switcher: None,
             branch_filter: String::new(),
             branch_scope: Scope::default(),
@@ -270,6 +288,7 @@ impl App {
             self.leaving(move |app| app.select(&ctx, path));
             return;
         }
+        self.ensure_tab(&path);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
             "{} — RustGit",
             repo_name(&path)
@@ -491,19 +510,31 @@ impl App {
         self.run_op(repo, op);
     }
 
+    /// Pre-fill an empty commit message box with the current HEAD commit message.
+    pub(crate) fn fill_head_message(&mut self, repo: &Path) {
+        let Some(state) = self.repos.get_mut(repo) else {
+            return;
+        };
+        if state.draft.trim().is_empty()
+            && let Some(status) = &state.status
+            && !status.head.is_empty()
+        {
+            state.recall_head = true;
+            self.jobs
+                .head_message(repo.to_path_buf(), status.head.clone());
+        }
+    }
+
     /// Toggle amend; an empty message box is pre-filled with the last commit message.
     pub(crate) fn set_amend(&mut self, repo: &Path, amend: bool) {
         let Some(state) = self.repos.get_mut(repo) else {
             return;
         };
         state.amend = amend;
-        if amend
-            && state.draft.trim().is_empty()
-            && let Some(status) = &state.status
-            && !status.head.is_empty()
-        {
-            self.jobs
-                .head_message(repo.to_path_buf(), status.head.clone());
+        if amend {
+            self.fill_head_message(repo);
+        } else {
+            state.recall_head = false;
         }
     }
 
@@ -515,10 +546,12 @@ impl App {
         let dialog = match action {
             GraphAction::SelectCommit(hash) => {
                 self.view.overlay = None;
+                let cached_sig = self.view.signatures.get(&hash).cloned();
                 self.view.details = Some(Details {
                     hash: hash.clone(),
                     files: None,
                     message: None,
+                    signature: cached_sig,
                 });
                 self.jobs.commit_info(repo, hash);
                 return;
@@ -780,21 +813,31 @@ impl App {
                 hash,
                 files,
                 message,
+                signature,
             } => {
+                if let Some(sig) = &signature {
+                    self.view.signatures.insert(hash.clone(), sig.clone());
+                }
                 if self.selected() == Some(&repo)
                     && let Some(details) = &mut self.view.details
                     && details.hash == hash
                 {
                     details.files = Some(files);
                     details.message = message.ok();
+                    if signature.is_some() {
+                        details.signature = signature;
+                    }
                 }
             }
             Msg::HeadMessage { repo, result } => {
-                if let (Some(state), Ok(message)) = (self.repos.get_mut(&repo), result)
-                    && state.amend
-                    && state.draft.trim().is_empty()
-                {
-                    state.draft = message.trim_end().to_owned();
+                if let Some(state) = self.repos.get_mut(&repo) {
+                    let recall = std::mem::take(&mut state.recall_head);
+                    if (state.amend || recall)
+                        && state.draft.trim().is_empty()
+                        && let Ok(message) = result
+                    {
+                        state.draft = message.trim_end().to_owned();
+                    }
                 }
             }
             Msg::OpDone { repo, op, result } => self.on_op_done(repo, op, result),
@@ -917,9 +960,20 @@ impl App {
             if existing.is_none() {
                 known.insert(path_key(&path), path.clone());
                 self.repos.entry(path.clone()).or_default();
+                let next_order = self
+                    .config
+                    .repos
+                    .iter()
+                    .filter(|r| r.group_id.is_none())
+                    .map(|r| r.order)
+                    .max()
+                    .unwrap_or(-1)
+                    + 1;
                 self.config.repos.push(RepoEntry {
                     path: path.clone(),
                     favorite: false,
+                    group_id: None,
+                    order: next_order,
                 });
                 added.push(path);
             }
@@ -1091,23 +1145,47 @@ impl App {
                 }
             }
 
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                ui.add_space(4.0);
-                if widgets::icon_button(ui, Icon::ChevronRight, "Show all sidebars (Ctrl+B)")
-                    .clicked()
-                {
-                    self.config.show_repos = true;
-                    self.config.show_scm = true;
-                    self.save_config();
-                }
-            });
+            let settings_tip = format!(
+                "Settings ({})",
+                self.settings.binding(ShortcutAction::OpenSettings).format()
+            );
+            ui.add_space(4.0);
+            if item(
+                ui,
+                Icon::Settings,
+                self.settings_modal.is_some(),
+                0,
+                &settings_tip,
+            )
+            .clicked()
+            {
+                self.open_settings();
+            }
+
+            if !self.config.show_repos || (has_repo && !self.config.show_scm) {
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                    ui.add_space(4.0);
+                    if widgets::icon_button(ui, Icon::ChevronRight, "Show all sidebars (Ctrl+B)")
+                        .clicked()
+                    {
+                        self.config.show_repos = true;
+                        self.config.show_scm = true;
+                        self.save_config();
+                    }
+                });
+            }
         });
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.settings_modal.as_ref().is_some_and(|m| m.recording.is_some()) {
+        if self
+            .settings_modal
+            .as_ref()
+            .is_some_and(|m| m.keybindings.as_ref().is_some_and(|k| k.recording.is_some()))
+        {
             return;
         }
+        self.handle_tab_shortcuts(ctx);
         let hit = |settings: &SettingsDb, action: ShortcutAction| {
             let b = settings.binding(action);
             ctx.input_mut(|i| i.consume_key(b.modifiers, b.key))
@@ -1174,6 +1252,9 @@ impl App {
         if hit(&self.settings, ShortcutAction::TabRemotes) {
             self.go(Page::Remotes);
         }
+        if hit(&self.settings, ShortcutAction::ToggleConsole) {
+            self.console.open = !self.console.open;
+        }
     }
 
     /// Escape goes back: feature view, then page, then commit details. Runs after the
@@ -1206,6 +1287,16 @@ impl App {
             ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg);
             self.welcome_ui(ui);
             return;
+        }
+        if !self.open_tabs.is_empty() {
+            Panel::top("repo_tabs")
+                .frame(
+                    Frame::new()
+                        .fill(p.sidebar_bg)
+                        .stroke(egui::Stroke::new(1.0, p.border))
+                        .inner_margin(Margin::symmetric(8, 2)),
+                )
+                .show(ui, |ui| self.repo_tabs_ui(ui));
         }
         Panel::top("toolbar")
             .frame(
@@ -1252,7 +1343,9 @@ impl App {
                             widgets::empty_state(ui, "Could not read the history", error);
                         } else if !self.view.log_loaded {
                             ui.centered_and_justified(|ui| ui.spinner());
-                        } else if let Some(action) = self.view.graph.show(ui) {
+                        } else if let Some(action) =
+                            self.view.graph.show(ui, &mut self.avatars, &self.view.signatures)
+                        {
                             self.graph_action(action);
                         }
                     }
@@ -1368,18 +1461,29 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(10, 3)),
             )
             .show(ui, |ui| self.status_bar_ui(ui));
-        if !self.config.show_repos || (self.selected().is_some() && !self.config.show_scm) {
-            Panel::left("activity_bar")
-                .resizable(false)
-                .exact_size(40.0)
+        if self.console.open {
+            Panel::bottom("git_console")
+                .resizable(true)
+                .default_size(210.0)
+                .size_range(120.0..=500.0)
                 .frame(
                     Frame::new()
-                        .fill(p.sidebar_bg)
+                        .fill(p.panel_bg)
                         .stroke(egui::Stroke::new(1.0, p.border))
-                        .inner_margin(Margin::symmetric(4, 6)),
+                        .inner_margin(Margin::symmetric(12, 8)),
                 )
-                .show(ui, |ui| self.activity_bar_ui(ui));
+                .show(ui, |ui| self.console_ui(ui));
         }
+        Panel::left("activity_bar")
+            .resizable(false)
+            .exact_size(40.0)
+            .frame(
+                Frame::new()
+                    .fill(p.sidebar_bg)
+                    .stroke(egui::Stroke::new(1.0, p.border))
+                    .inner_margin(Margin::symmetric(4, 6)),
+            )
+            .show(ui, |ui| self.activity_bar_ui(ui));
         if self.config.show_repos {
             Panel::left("repositories")
                 .resizable(true)

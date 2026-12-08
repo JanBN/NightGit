@@ -73,8 +73,15 @@ pub enum Op {
     RemoteEdit { old: String, name: String, url: Option<String> },
     SubmoduleAdd { url: String, path: String, branch: Option<String> },
     SubmoduleInit(Option<String>),
-    SubmoduleUpdate { path: Option<String>, init: bool, recursive: bool, remote: bool },
+    SubmoduleUpdate { path: Option<String>, init: bool, recursive: bool, remote: bool, force: bool },
     SubmoduleSync { path: Option<String>, recursive: bool },
+    SubmoduleEdit {
+        path: String,
+        url: Option<String>,
+        branch: Option<Option<String>>,
+        sync: bool,
+    },
+    SubmoduleAbsorbGitDirs(Option<String>),
     SubmoduleDeinit { path: String, force: bool },
     SubmoduleRemove(String),
 }
@@ -201,6 +208,8 @@ impl Op {
             Op::SubmoduleInit(_) => "Init submodule",
             Op::SubmoduleUpdate { .. } => "Update submodules",
             Op::SubmoduleSync { .. } => "Sync submodules",
+            Op::SubmoduleEdit { .. } => "Edit submodule",
+            Op::SubmoduleAbsorbGitDirs(_) => "Absorb submodule git dirs",
             Op::SubmoduleDeinit { .. } => "Deinit submodule",
             Op::SubmoduleRemove(_) => "Remove submodule",
         }
@@ -264,6 +273,8 @@ impl Op {
             Op::SubmoduleInit(_) => "Submodule initialized".into(),
             Op::SubmoduleUpdate { .. } => "Submodules updated".into(),
             Op::SubmoduleSync { .. } => "Submodules synced".into(),
+            Op::SubmoduleEdit { path, .. } => format!("Updated submodule {path}"),
+            Op::SubmoduleAbsorbGitDirs(_) => "Absorbed submodule git dirs".into(),
             Op::SubmoduleDeinit { path, .. } => format!("Deinitialized submodule {path}"),
             Op::SubmoduleRemove(path) => format!("Removed submodule {path}"),
         })
@@ -462,12 +473,28 @@ impl Op {
                 git::submodule_init(repo, path.as_deref())?;
                 Ok(Done::default())
             }
-            Op::SubmoduleUpdate { path, init, recursive, remote } => {
-                git::submodule_update(repo, path.as_deref(), *init, *recursive, *remote)?;
+            Op::SubmoduleUpdate { path, init, recursive, remote, force } => {
+                git::submodule_update(repo, path.as_deref(), *init, *recursive, *remote, *force)?;
                 Ok(Done::default())
             }
             Op::SubmoduleSync { path, recursive } => {
                 git::submodule_sync(repo, path.as_deref(), *recursive)?;
+                Ok(Done::default())
+            }
+            Op::SubmoduleEdit { path, url, branch, sync } => {
+                if let Some(url) = url {
+                    git::submodule_set_url(repo, path, url)?;
+                    if *sync {
+                        git::submodule_sync(repo, Some(path), true)?;
+                    }
+                }
+                if let Some(branch) = branch {
+                    git::submodule_set_branch(repo, path, branch.as_deref())?;
+                }
+                Ok(Done::default())
+            }
+            Op::SubmoduleAbsorbGitDirs(path) => {
+                git::submodule_absorbgitdirs(repo, path.as_deref())?;
                 Ok(Done::default())
             }
             Op::SubmoduleDeinit { path, force } => {
@@ -517,6 +544,7 @@ pub enum Msg {
         hash: String,
         files: GitResult<Vec<FileChange>>,
         message: GitResult<String>,
+        signature: Option<CommitSignature>,
     },
     HeadMessage { repo: PathBuf, result: GitResult<String> },
     OpDone { repo: PathBuf, op: Op, result: GitResult<Done> },
@@ -695,9 +723,9 @@ impl Jobs {
         });
     }
 
-    pub fn clone_repo(&self, url: String, dest: PathBuf) {
+    pub fn clone_repo(&self, url: String, dest: PathBuf, recurse_submodules: bool) {
         self.spawn(move |reply| {
-            let result = guard(|| git::clone_repo(&url, &dest));
+            let result = guard(|| git::clone_repo(&url, &dest, recurse_submodules));
             reply.send(Msg::Created { dest, clone: true, result });
         });
     }
@@ -736,7 +764,8 @@ impl Jobs {
         self.on(&self.query, move || {
             let files = guard(|| git::commit_files(&repo, &hash));
             let message = guard(|| git::commit_message(&repo, &hash));
-            Msg::CommitInfo { repo, hash, files, message }
+            let signature = guard(|| git::commit_signature(&repo, &hash)).ok();
+            Msg::CommitInfo { repo, hash, files, message, signature }
         });
     }
 

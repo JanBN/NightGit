@@ -9,7 +9,7 @@ use crate::model::{ChangeKind, FileChange};
 use crate::theme::Palette;
 use crate::ui::fonts::semibold;
 use crate::ui::widgets;
-use egui::{FontId, Key, Modifiers, Rect, RichText, Sense, UiBuilder, pos2, vec2};
+use egui::{Color32, ColorImage, FontId, Key, Modifiers, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, UiBuilder, pos2, vec2};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,47 @@ pub(super) enum Mode {
     Readonly(DiffSource),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ImageDiffMode {
+    #[default]
+    SideBySide,
+    Swipe,
+    OnionSkin,
+    PixelDiff,
+}
+
+impl ImageDiffMode {
+    const ALL: [Self; 4] = [Self::SideBySide, Self::Swipe, Self::OnionSkin, Self::PixelDiff];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::SideBySide => "Side-by-side",
+            Self::Swipe => "Swipe",
+            Self::OnionSkin => "Onion skin",
+            Self::PixelDiff => "Pixel diff",
+        }
+    }
+}
+
+pub(super) struct ImageSide {
+    pub image: ColorImage,
+    pub dims: [u32; 2],
+    pub bytes: usize,
+}
+
+pub(super) struct ImageDiffData {
+    pub old: Option<ImageSide>,
+    pub new: Option<ImageSide>,
+    pub pixel_diff: Option<ColorImage>,
+}
+
+#[derive(Default)]
+struct ImageTextures {
+    old: Option<TextureHandle>,
+    new: Option<TextureHandle>,
+    diff: Option<TextureHandle>,
+}
+
 pub(super) struct Loaded {
     pub patch: FilePatch,
     pub old_lines: Vec<String>,
@@ -30,6 +71,8 @@ pub(super) struct Loaded {
     marks: HashMap<LineId, Vec<Range<usize>>>,
     /// Sizes of both sides of a binary file.
     pub binary: Option<(Option<usize>, Option<usize>)>,
+    pub images: Option<ImageDiffData>,
+    pub submodule: Option<git::SubmoduleDiff>,
     /// Why single lines cannot be staged although this is a working diff.
     pub note: Option<String>,
     pub conflicted: bool,
@@ -49,6 +92,8 @@ impl Loaded {
             new_lines: Vec::new(),
             marks: HashMap::new(),
             binary: None,
+            images: None,
+            submodule: None,
             note: None,
             conflicted: false,
             too_large: None,
@@ -141,6 +186,7 @@ pub(super) fn load(
     let size = |d: &Option<Vec<u8>>| d.as_ref().map(Vec::len);
     if contents.binary {
         doc.binary = Some((size(&contents.old), size(&contents.new)));
+        doc.images = try_load_image_diff(contents.old.as_deref(), contents.new.as_deref());
         return Ok(doc);
     }
     let total = size(&contents.old).unwrap_or(0).max(size(&contents.new).unwrap_or(0)) as u64;
@@ -174,6 +220,27 @@ pub(super) fn load(
             git::parse_diff(&text)
         }
     };
+    let is_subproject = doc
+        .patch
+        .hunks
+        .iter()
+        .any(|h| h.lines.iter().any(|l| l.text.starts_with("Subproject commit ")));
+    if is_subproject {
+        let mut raw = String::new();
+        for h in &doc.patch.hunks {
+            for l in &h.lines {
+                let prefix = match l.kind {
+                    LineKind::Removed => '-',
+                    LineKind::Added => '+',
+                    LineKind::Context => ' ',
+                };
+                raw.push(prefix);
+                raw.push_str(&l.text);
+                raw.push('\n');
+            }
+        }
+        doc.submodule = git::submodule_diff_from_text(repo, &change.path, &raw);
+    }
     Ok(doc.finish())
 }
 
@@ -216,6 +283,10 @@ pub struct DiffTool {
     again: bool,
     confirm: Option<Confirm<Action>>,
     events: Events,
+    image_mode: ImageDiffMode,
+    swipe_pos: f32,
+    onion_alpha: f32,
+    image_textures: Option<ImageTextures>,
 }
 
 fn pref(ctx: &egui::Context, name: &str) -> bool {
@@ -269,6 +340,10 @@ impl DiffTool {
             again: false,
             confirm: None,
             events: Events::default(),
+            image_mode: ImageDiffMode::SideBySide,
+            swipe_pos: 0.5,
+            onion_alpha: 0.5,
+            image_textures: None,
         };
         tool.reload();
         tool
@@ -280,6 +355,7 @@ impl DiffTool {
     }
 
     fn reload(&mut self) {
+        self.image_textures = None;
         let (repo, change, mode, force) =
             (self.repo.clone(), self.change.clone(), self.mode.clone(), self.force_large);
         self.load.start(&self.ctx, move || load(&repo, &change, &mode, force));
@@ -430,6 +506,17 @@ impl DiffTool {
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F7)) {
             self.jump(true);
+        }
+        if !ctx.text_edit_focused()
+            && !ctx.any_popup_open()
+            && ctx.memory(|m| m.top_modal_layer().is_none())
+        {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::J)) {
+                self.jump(true);
+            }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::K)) {
+                self.jump(false);
+            }
         }
         let copy = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
         if copy
@@ -661,9 +748,17 @@ impl DiffTool {
             return;
         }
         if let Some((old, new)) = doc.binary {
+            if doc.images.is_some() {
+                self.render_image_diff(ui, &p);
+                return;
+            }
             let size = |s: Option<usize>| s.map_or("none".to_string(), |n| format!("{n} bytes"));
             let text = format!("Before: {}   After: {}", size(old), size(new));
             return widgets::empty_state(ui, "Binary file", &text);
+        }
+        if let Some(sub) = &doc.submodule {
+            render_submodule_diff(ui, sub, &p);
+            return;
         }
         if doc.patch.hunks.is_empty() {
             let notes = doc.header_notes();
@@ -707,7 +802,7 @@ impl DiffTool {
         let mut pointer = None;
         let rows = &self.rows;
         let current = self.current.map(|c| self.changes[c]);
-        area.show_viewport(ui, |ui, viewport| {
+        let area_out = area.show_viewport(ui, |ui, viewport| {
             let total = rows.len() as f32 * code::ROW;
             ui.set_height(total);
             ui.set_width(width);
@@ -811,6 +906,40 @@ impl DiffTool {
                 }
             }
         });
+        // Paint change markers along the vertical scrollbar track.
+        if !self.rows.is_empty() {
+            let track = area_out.inner_rect;
+            let bar_x0 = (track.right() - 7.0).max(track.left());
+            let bar_x1 = track.right() - 1.0;
+            let total = self.rows.len() as f32;
+            let h = track.height();
+            if h > 16.0 && bar_x1 > bar_x0 {
+                let mut i = 0;
+                while i < self.rows.len() {
+                    if let Some(col_kind) = row_marker_kind(&self.rows[i]) {
+                        let start = i;
+                        while i + 1 < self.rows.len()
+                            && row_marker_kind(&self.rows[i + 1]) == Some(col_kind)
+                        {
+                            i += 1;
+                        }
+                        let y0 = track.top() + (start as f32 / total) * h;
+                        let y1 = (track.top() + ((i + 1) as f32 / total) * h).max(y0 + 2.5);
+                        let color = match col_kind {
+                            LineKind::Added => p.added,
+                            LineKind::Removed => p.deleted,
+                            LineKind::Context => p.modified,
+                        };
+                        ui.painter().rect_filled(
+                            Rect::from_min_max(pos2(bar_x0, y0), pos2(bar_x1, y1.min(track.bottom()))),
+                            1.0,
+                            color.gamma_multiply(0.85),
+                        );
+                    }
+                    i += 1;
+                }
+            }
+        }
         code::scrollbar_x(ui, &mut self.offset_x, max_x, text_width);
 
         if let Some((row, started, dragged, clicked, modifiers)) = pointer
@@ -1002,6 +1131,352 @@ impl Feature for DiffTool {
             self.reload();
         }
     }
+}
+
+impl DiffTool {
+    fn render_image_diff(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let Some(Ok(doc)) = &self.doc else { return };
+        let Some(images) = &doc.images else { return };
+
+        if self.image_textures.is_none() {
+            let ctx = ui.ctx();
+            let tex = ImageTextures {
+                old: images.old.as_ref().map(|s| {
+                    ctx.load_texture(
+                        format!("imgdiff-old-{}", self.change.path),
+                        s.image.clone(),
+                        TextureOptions::LINEAR,
+                    )
+                }),
+                new: images.new.as_ref().map(|s| {
+                    ctx.load_texture(
+                        format!("imgdiff-new-{}", self.change.path),
+                        s.image.clone(),
+                        TextureOptions::LINEAR,
+                    )
+                }),
+                diff: images.pixel_diff.as_ref().map(|img| {
+                    ctx.load_texture(
+                        format!("imgdiff-px-{}", self.change.path),
+                        img.clone(),
+                        TextureOptions::LINEAR,
+                    )
+                }),
+            };
+            self.image_textures = Some(tex);
+        }
+
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for mode in ImageDiffMode::ALL {
+                let enabled = match mode {
+                    ImageDiffMode::SideBySide => true,
+                    ImageDiffMode::Swipe | ImageDiffMode::OnionSkin | ImageDiffMode::PixelDiff => {
+                        images.old.is_some() && images.new.is_some()
+                    }
+                };
+                if ui
+                    .add_enabled(
+                        enabled,
+                        egui::Button::selectable(self.image_mode == mode, mode.label()),
+                    )
+                    .clicked()
+                {
+                    self.image_mode = mode;
+                }
+            }
+            ui.separator();
+            match self.image_mode {
+                ImageDiffMode::Swipe => {
+                    ui.label(RichText::new("Split:").color(p.text_dim));
+                    ui.add(egui::Slider::new(&mut self.swipe_pos, 0.0..=1.0).show_value(false));
+                }
+                ImageDiffMode::OnionSkin => {
+                    ui.label(RichText::new("Blend:").color(p.text_dim));
+                    ui.add(egui::Slider::new(&mut self.onion_alpha, 0.0..=1.0).show_value(false));
+                }
+                _ => {}
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let fmt = |side: Option<&ImageSide>| match side {
+                    Some(s) => format!("{}×{} ({:.1} KB)", s.dims[0], s.dims[1], s.bytes as f32 / 1024.0),
+                    None => "none".to_string(),
+                };
+                ui.label(
+                    RichText::new(format!("{}  →  {}", fmt(images.old.as_ref()), fmt(images.new.as_ref())))
+                        .font(FontId::monospace(11.0))
+                        .color(p.text_dim),
+                );
+            });
+        });
+        ui.separator();
+
+        let Some(tex) = &self.image_textures else { return };
+        let avail = ui.available_size();
+        let draw_fit = |ui: &mut egui::Ui, rect: Rect, handle: &TextureHandle, tint: Color32| {
+            let sz = handle.resolution_vec2();
+            if sz.x <= 0.0 || sz.y <= 0.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+                return rect;
+            }
+            let scale = (rect.width() / sz.x).min(rect.height() / sz.y).min(1.0);
+            let draw_sz = sz * scale;
+            let dst = Rect::from_center_size(rect.center(), draw_sz);
+            ui.painter().rect_stroke(dst, 2.0, Stroke::new(1.0, p.border), egui::StrokeKind::Outside);
+            ui.painter().image(
+                handle.id(),
+                dst,
+                Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                tint,
+            );
+            dst
+        };
+
+        match self.image_mode {
+            ImageDiffMode::SideBySide => {
+                let half_w = ((avail.x - 16.0) * 0.5).max(80.0);
+                let h = (avail.y - 28.0).max(80.0);
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(half_w);
+                        ui.label(RichText::new("Before").font(semibold(12.0)).color(p.deleted));
+                        let (rect, _) = ui.allocate_exact_size(vec2(half_w, h), Sense::hover());
+                        if let Some(old) = &tex.old {
+                            draw_fit(ui, rect.shrink(6.0), old, Color32::WHITE);
+                        } else {
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "No previous image",
+                                FontId::proportional(13.0),
+                                p.text_dim,
+                            );
+                        }
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.set_width(half_w);
+                        ui.label(RichText::new("After").font(semibold(12.0)).color(p.added));
+                        let (rect, _) = ui.allocate_exact_size(vec2(half_w, h), Sense::hover());
+                        if let Some(new) = &tex.new {
+                            draw_fit(ui, rect.shrink(6.0), new, Color32::WHITE);
+                        } else {
+                            ui.painter().text(
+                                rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "Deleted image",
+                                FontId::proportional(13.0),
+                                p.text_dim,
+                            );
+                        }
+                    });
+                });
+            }
+            ImageDiffMode::Swipe => {
+                let (rect, resp) = ui.allocate_exact_size(avail, Sense::click_and_drag());
+                let (Some(old), Some(new)) = (&tex.old, &tex.new) else { return };
+                let sz = new.resolution_vec2().max(old.resolution_vec2());
+                let scale = ((rect.width() - 16.0) / sz.x).min((rect.height() - 16.0) / sz.y).min(1.0);
+                let dst = Rect::from_center_size(rect.center(), sz * scale);
+                if (resp.dragged() || resp.clicked())
+                    && let Some(pos) = resp.interact_pointer_pos()
+                {
+                    self.swipe_pos = ((pos.x - dst.left()) / dst.width().max(1.0)).clamp(0.0, 1.0);
+                }
+                let split_x = dst.left() + dst.width() * self.swipe_pos;
+                let left_rect = Rect::from_min_max(dst.min, pos2(split_x, dst.max.y));
+                let right_rect = Rect::from_min_max(pos2(split_x, dst.min.y), dst.max);
+                ui.painter().image(
+                    old.id(),
+                    left_rect,
+                    Rect::from_min_max(Pos2::ZERO, pos2(self.swipe_pos, 1.0)),
+                    Color32::WHITE,
+                );
+                ui.painter().image(
+                    new.id(),
+                    right_rect,
+                    Rect::from_min_max(pos2(self.swipe_pos, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                ui.painter().rect_stroke(dst, 2.0, Stroke::new(1.0, p.border), egui::StrokeKind::Outside);
+                ui.painter().vline(split_x, dst.y_range(), Stroke::new(2.0, p.accent));
+            }
+            ImageDiffMode::OnionSkin => {
+                let (rect, _) = ui.allocate_exact_size(avail, Sense::hover());
+                if let Some(old) = &tex.old {
+                    draw_fit(ui, rect.shrink(8.0), old, Color32::WHITE);
+                }
+                if let Some(new) = &tex.new {
+                    let alpha = (self.onion_alpha * 255.0).round() as u8;
+                    draw_fit(ui, rect.shrink(8.0), new, Color32::from_white_alpha(alpha));
+                }
+            }
+            ImageDiffMode::PixelDiff => {
+                let (rect, _) = ui.allocate_exact_size(avail, Sense::hover());
+                if let Some(diff) = &tex.diff {
+                    draw_fit(ui, rect.shrink(8.0), diff, Color32::WHITE);
+                }
+            }
+        }
+    }
+}
+
+fn row_marker_kind(row: &Row) -> Option<LineKind> {
+    let mut has_add = false;
+    let mut has_del = false;
+    for cell in row.cells() {
+        match cell.kind {
+            LineKind::Added => has_add = true,
+            LineKind::Removed => has_del = true,
+            LineKind::Context => {}
+        }
+    }
+    match (has_add, has_del) {
+        (true, true) => Some(LineKind::Context), // modified (both sides)
+        (true, false) => Some(LineKind::Added),
+        (false, true) => Some(LineKind::Removed),
+        (false, false) => None,
+    }
+}
+
+fn try_load_image_diff(old: Option<&[u8]>, new: Option<&[u8]>) -> Option<ImageDiffData> {
+    let decode = |bytes: &[u8]| -> Option<ImageSide> {
+        let img = image::load_from_memory(bytes).ok()?;
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        Some(ImageSide {
+            image: ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw()),
+            dims: [w, h],
+            bytes: bytes.len(),
+        })
+    };
+    let old_side = old.and_then(decode);
+    let new_side = new.and_then(decode);
+    if old_side.is_none() && new_side.is_none() {
+        return None;
+    }
+    let pixel_diff = match (&old_side, &new_side) {
+        (Some(a), Some(b)) => {
+            let w = a.dims[0].max(b.dims[0]) as usize;
+            let h = a.dims[1].max(b.dims[1]) as usize;
+            let mut pixels = Vec::with_capacity(w * h);
+            for y in 0..h {
+                for x in 0..w {
+                    let pa = (x < a.dims[0] as usize && y < a.dims[1] as usize)
+                        .then(|| a.image.pixels()[y * a.dims[0] as usize + x]);
+                    let pb = (x < b.dims[0] as usize && y < b.dims[1] as usize)
+                        .then(|| b.image.pixels()[y * b.dims[0] as usize + x]);
+                    let col = match (pa, pb) {
+                        (Some(ca), Some(cb)) if ca == cb => {
+                            let luma = ((ca.r() as u16 + ca.g() as u16 + ca.b() as u16) / 6) as u8;
+                            Color32::from_rgba_unmultiplied(luma, luma, luma, ca.a() / 2)
+                        }
+                        _ => Color32::from_rgb(244, 63, 94),
+                    };
+                    pixels.push(col);
+                }
+            }
+            Some(ColorImage::new([w, h], pixels))
+        }
+        _ => None,
+    };
+    Some(ImageDiffData { old: old_side, new: new_side, pixel_diff })
+}
+
+fn render_submodule_diff(ui: &mut egui::Ui, sub: &git::SubmoduleDiff, p: &Palette) {
+    fn short(s: &str) -> &str {
+        if s.len() > 8 { &s[..8] } else { s }
+    }
+    egui::Frame::new()
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Submodule pointer").font(semibold(15.0)).color(p.text));
+                if sub.dirty {
+                    ui.label(
+                        RichText::new("dirty working tree")
+                            .small()
+                            .color(p.modified),
+                    );
+                }
+                if sub.reversed {
+                    ui.label(
+                        RichText::new("moved backward")
+                            .small()
+                            .color(p.deleted),
+                    );
+                }
+                if !sub.initialized {
+                    ui.label(
+                        RichText::new("not initialized locally")
+                            .small()
+                            .color(p.text_dim),
+                    );
+                }
+            });
+            ui.add_space(10.0);
+
+            egui::Frame::new()
+                .fill(p.panel_bg)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::same(10))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let old_txt = sub.old_sha.as_deref().map(short).unwrap_or("none");
+                        let new_txt = sub.new_sha.as_deref().map(short).unwrap_or("none");
+                        ui.label(
+                            RichText::new(format!("- {old_txt}"))
+                                .monospace()
+                                .color(p.deleted),
+                        );
+                        ui.label(RichText::new("→").color(p.text_dim));
+                        ui.label(
+                            RichText::new(format!("+ {new_txt}"))
+                                .monospace()
+                                .color(p.added),
+                        );
+                        if sub.dirty {
+                            ui.label(RichText::new("(with uncommitted changes)").small().color(p.modified));
+                        }
+                    });
+                });
+
+            ui.add_space(12.0);
+            if !sub.commits.is_empty() {
+                let heading = if sub.reversed {
+                    format!("Commits removed ({}):", sub.commits.len())
+                } else {
+                    format!("Commits included ({}):", sub.commits.len())
+                };
+                ui.label(RichText::new(heading).font(semibold(13.0)).color(p.text));
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("submodule_diff_commits")
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        for c in &sub.commits {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(short(&c.hash))
+                                        .monospace()
+                                        .color(p.accent),
+                                );
+                                ui.label(RichText::new(&c.summary).color(p.text));
+                            });
+                        }
+                    });
+            } else if sub.old_sha == sub.new_sha && sub.dirty {
+                ui.label(
+                    RichText::new("Submodule HEAD is unchanged, but its working tree has uncommitted changes.")
+                        .color(p.text_dim),
+                );
+            } else if !sub.initialized {
+                ui.label(
+                    RichText::new("Initialize the submodule to inspect the commits between these revisions.")
+                        .color(p.text_dim),
+                );
+            }
+        });
 }
 
 #[cfg(test)]

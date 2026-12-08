@@ -16,9 +16,11 @@ const ROW: f32 = 54.0;
 enum Action {
     OpenHere(PathBuf),
     Tool(Tool, PathBuf),
-    Update { path: String, remote: bool },
+    Update { path: String, remote: bool, force: bool },
     Init(String),
     Sync(String),
+    Edit(Submodule),
+    AbsorbGitDirs(String),
     Deinit { path: String, dirty: bool },
     Remove(String),
 }
@@ -50,15 +52,23 @@ fn menu(ui: &mut egui::Ui, s: &Submodule, abs: &PathBuf, out: &mut Option<Action
         ui,
         "Update (init + recursive)",
         true,
-        Action::Update { path: s.path.clone(), remote: false },
+        Action::Update { path: s.path.clone(), remote: false, force: false },
     );
     item(
         ui,
         "Update to remote",
         true,
-        Action::Update { path: s.path.clone(), remote: true },
+        Action::Update { path: s.path.clone(), remote: true, force: false },
+    );
+    item(
+        ui,
+        "Reset to recorded commit (--force)",
+        true,
+        Action::Update { path: s.path.clone(), remote: false, force: true },
     );
     item(ui, "Sync URL", true, Action::Sync(s.path.clone()));
+    item(ui, "Edit URL / branch…", true, Action::Edit(s.clone()));
+    item(ui, "Absorb git dir", initialized, Action::AbsorbGitDirs(s.path.clone()));
     ui.separator();
     item(
         ui,
@@ -74,6 +84,10 @@ fn menu(ui: &mut egui::Ui, s: &Submodule, abs: &PathBuf, out: &mut Option<Action
     }
     if !s.url.is_empty() && ui.button("Copy URL").clicked() {
         ui.ctx().copy_text(s.url.clone());
+        ui.close();
+    }
+    if !s.head.is_empty() && ui.button("Copy commit SHA").clicked() {
+        ui.ctx().copy_text(s.head.clone());
         ui.close();
     }
 }
@@ -93,6 +107,7 @@ impl App {
             init: true,
             recursive: true,
             remote: false,
+            force: false,
         });
 
         let mut global_op: Option<Op> = None;
@@ -112,6 +127,7 @@ impl App {
                     init: true,
                     recursive: true,
                     remote: false,
+                    force: false,
                 });
             }
             if ui
@@ -124,6 +140,7 @@ impl App {
                     init: true,
                     recursive: true,
                     remote: true,
+                    force: false,
                 });
             }
             if ui
@@ -132,6 +149,13 @@ impl App {
                 .clicked()
             {
                 global_op = Some(Op::SubmoduleSync { path: None, recursive: true });
+            }
+            if ui
+                .add_enabled(idle, egui::Button::new("Absorb git dirs"))
+                .on_hover_text("Move submodule .git directories into parent .git/modules")
+                .clicked()
+            {
+                global_op = Some(Op::SubmoduleAbsorbGitDirs(None));
             }
             if widgets::icon_button(ui, Icon::Refresh, "Reload").clicked() {
                 reload = true;
@@ -173,11 +197,64 @@ impl App {
         let tools = self.tools.clone();
         let mut action: Option<Action> = None;
 
+        // Summary + filter bar.
+        let total = list.len();
+        let uninit = list.iter().filter(|s| s.state == SubmoduleState::Uninitialized).count();
+        let modified = list.iter().filter(|s| s.state == SubmoduleState::Modified).count();
+        let conflicted = list.iter().filter(|s| s.state == SubmoduleState::MergeConflict).count();
+        let dirty = list.iter().filter(|s| s.dirty.unwrap_or(0) > 0).count();
+
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.view.submodule_filter)
+                    .hint_text("Filter submodules by path, URL, or branch…")
+                    .desired_width(260.0),
+            );
+            if !self.view.submodule_filter.is_empty() && ui.small_button("×").clicked() {
+                self.view.submodule_filter.clear();
+            }
+            ui.add_space(8.0);
+            ui.label(RichText::new(format!("{total} total")).small().color(p.text_dim));
+            if uninit > 0 {
+                ui.label(RichText::new(format!("· {uninit} uninitialized")).small().color(p.text_dim));
+            }
+            if modified > 0 {
+                ui.label(RichText::new(format!("· {modified} modified")).small().color(p.modified));
+            }
+            if dirty > 0 {
+                ui.label(RichText::new(format!("· {dirty} dirty")).small().color(p.modified));
+            }
+            if conflicted > 0 {
+                ui.label(RichText::new(format!("· {conflicted} conflicted")).small().color(p.conflict));
+            }
+        });
+        ui.add_space(6.0);
+
+        let query = self.view.submodule_filter.trim().to_ascii_lowercase();
+        let filtered: Vec<&Submodule> = list
+            .iter()
+            .filter(|s| {
+                query.is_empty()
+                    || s.path.to_ascii_lowercase().contains(&query)
+                    || s.url.to_ascii_lowercase().contains(&query)
+                    || s.branch.as_deref().is_some_and(|b| b.to_ascii_lowercase().contains(&query))
+            })
+            .collect();
+
+        if filtered.is_empty() {
+            widgets::empty_state(
+                ui,
+                "No matching submodules",
+                "Try a different filter or clear the search box.",
+            );
+            return;
+        }
+
         egui::ScrollArea::vertical()
             .id_salt("submodules")
             .auto_shrink(false)
             .show(ui, |ui| {
-                for s in &list {
+                for s in filtered {
                     let abs = repo.join(&s.path);
                     let initialized = s.state != SubmoduleState::Uninitialized && abs.is_dir();
                     let (rect, resp) =
@@ -210,7 +287,7 @@ impl App {
                     };
 
                     if btn("Update", "Update submodule (--init --recursive)", idle_net) {
-                        action = Some(Action::Update { path: s.path.clone(), remote: false });
+                        action = Some(Action::Update { path: s.path.clone(), remote: false, force: false });
                     }
                     if initialized && btn("Open", "Open submodule as repository in RustGit", true) {
                         action = Some(Action::OpenHere(abs.clone()));
@@ -223,9 +300,21 @@ impl App {
                     }
 
                     // Left text lines: path + state badge + branch/commit, and URL below.
+                    let indent = (s.depth as f32 * 18.0).min(72.0);
+                    if s.depth > 0 {
+                        let gx = rect.left() + 10.0 + indent - 10.0;
+                        ui.painter().line_segment(
+                            [pos2(gx, rect.top() + 8.0), pos2(gx, rect.center().y)],
+                            egui::Stroke::new(1.0, p.border),
+                        );
+                        ui.painter().line_segment(
+                            [pos2(gx, rect.center().y), pos2(gx + 6.0, rect.center().y)],
+                            egui::Stroke::new(1.0, p.border),
+                        );
+                    }
                     let top = rect.top() + 17.0;
                     let bottom = rect.top() + 37.0;
-                    let left = rect.left() + 10.0;
+                    let left = rect.left() + 10.0 + indent;
                     let avail = (right - left - 8.0).max(40.0);
 
                     let (st_label, st_color) = state_badge(s.state, &p);
@@ -284,12 +373,27 @@ impl App {
             Some(Action::OpenHere(path)) => self.open_path(path),
             Some(Action::Tool(tool, path)) => self.jobs.open_tool(tool, path),
             Some(Action::Init(path)) => self.run_op(repo, Op::SubmoduleInit(Some(path))),
-            Some(Action::Update { path, remote }) => self.run_op(
+            Some(Action::Update { path, remote, force }) => self.run_op(
                 repo,
-                Op::SubmoduleUpdate { path: Some(path), init: true, recursive: true, remote },
+                Op::SubmoduleUpdate { path: Some(path), init: true, recursive: true, remote, force },
             ),
             Some(Action::Sync(path)) => {
                 self.run_op(repo, Op::SubmoduleSync { path: Some(path), recursive: true })
+            }
+            Some(Action::Edit(s)) => {
+                let branch = s.branch.unwrap_or_default();
+                self.dialog = Some(Dialog::SubmoduleEdit {
+                    repo,
+                    path: s.path,
+                    old_url: s.url.clone(),
+                    url: s.url,
+                    old_branch: branch.clone(),
+                    branch,
+                    sync: true,
+                });
+            }
+            Some(Action::AbsorbGitDirs(path)) => {
+                self.run_op(repo, Op::SubmoduleAbsorbGitDirs(Some(path)));
             }
             Some(Action::Deinit { path, dirty }) => {
                 self.dialog = Some(Dialog::confirm(

@@ -24,6 +24,25 @@ pub struct Submodule {
     pub dirty: Option<usize>,
     /// Current branch inside an initialized submodule (or detached HEAD short hash).
     pub current_branch: Option<String>,
+    /// Nesting depth (0 = top-level, 1+ = nested inside another submodule).
+    pub depth: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct SubmoduleCommit {
+    pub hash: String,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct SubmoduleDiff {
+    pub old_sha: Option<String>,
+    pub new_sha: Option<String>,
+    pub dirty: bool,
+    pub commits: Vec<SubmoduleCommit>,
+    /// True if `new_sha` is an ancestor of `old_sha` (pointer moved backward).
+    pub reversed: bool,
+    pub initialized: bool,
 }
 
 #[derive(Default)]
@@ -127,7 +146,22 @@ pub fn submodules(repo: &Path) -> GitResult<Vec<Submodule>> {
             state,
             dirty: None,
             current_branch: None,
+            depth: 0,
         });
+    }
+
+    // Sort by path so nested submodules appear directly under their parents, then compute depth.
+    list.sort_by(|a, b| a.path.cmp(&b.path));
+    let paths: Vec<String> = list.iter().map(|s| s.path.clone()).collect();
+    for sub in &mut list {
+        sub.depth = paths
+            .iter()
+            .filter(|p| {
+                p.as_str() != sub.path
+                    && sub.path.starts_with(p.as_str())
+                    && sub.path.as_bytes().get(p.len()) == Some(&b'/')
+            })
+            .count();
     }
 
     // Inspect initialized submodules in parallel for dirty count and current branch.
@@ -192,6 +226,7 @@ pub fn submodule_update(
     init: bool,
     recursive: bool,
     remote: bool,
+    force: bool,
 ) -> GitResult<()> {
     let mut args = vec!["submodule", "update"];
     if init {
@@ -203,11 +238,46 @@ pub fn submodule_update(
     if remote {
         args.push("--remote");
     }
+    if force {
+        args.push("--force");
+    }
     if let Some(p) = path {
         args.push("--");
         args.push(p);
     }
     write(repo, &args).network().run()?;
+    Ok(())
+}
+
+pub fn submodule_set_url(repo: &Path, path: &str, url: &str) -> GitResult<()> {
+    check_name(url.trim())?;
+    write(repo, &["submodule", "set-url", "--", path, url.trim()]).run()?;
+    Ok(())
+}
+
+pub fn submodule_set_branch(repo: &Path, path: &str, branch: Option<&str>) -> GitResult<()> {
+    let branch = branch.map(str::trim).filter(|b| !b.is_empty());
+    let mut args = vec!["submodule", "set-branch"];
+    if let Some(b) = branch {
+        check_name(b)?;
+        args.push("-b");
+        args.push(b);
+    } else {
+        args.push("--default");
+    }
+    args.push("--");
+    args.push(path);
+    write(repo, &args).run()?;
+    Ok(())
+}
+
+pub fn submodule_absorbgitdirs(repo: &Path, path: Option<&str>) -> GitResult<()> {
+    let mut args = vec!["submodule", "absorbgitdirs"];
+    if let Some(p) = path {
+        args.push("--");
+        args.push(p);
+    }
+    write(repo, &args).run()?;
     Ok(())
 }
 
@@ -250,6 +320,93 @@ pub fn submodule_remove(repo: &Path, path: &str) -> GitResult<()> {
     Ok(())
 }
 
+/// Extract `(old_sha, new_sha, dirty)` if `diff_text` represents a gitlink (`Subproject commit`) diff.
+pub fn parse_subproject_diff(diff_text: &str) -> Option<(Option<String>, Option<String>, bool)> {
+    let mut old_sha = None;
+    let mut new_sha = None;
+    let mut dirty = false;
+    let mut saw_subproject = false;
+
+    for line in diff_text.lines() {
+        if let Some(rest) = line.strip_prefix("-Subproject commit ") {
+            saw_subproject = true;
+            let sha = rest.trim();
+            if let Some(clean) = sha.strip_suffix("-dirty") {
+                dirty = true;
+                old_sha = Some(clean.to_owned());
+            } else {
+                old_sha = Some(sha.to_owned());
+            }
+        } else if let Some(rest) = line.strip_prefix("+Subproject commit ") {
+            saw_subproject = true;
+            let sha = rest.trim();
+            if let Some(clean) = sha.strip_suffix("-dirty") {
+                dirty = true;
+                new_sha = Some(clean.to_owned());
+            } else {
+                new_sha = Some(sha.to_owned());
+            }
+        }
+    }
+
+    saw_subproject.then_some((old_sha, new_sha, dirty))
+}
+
+fn read_submodule_commits(sub_path: &Path, range: &str) -> Vec<SubmoduleCommit> {
+    let Ok(out) = read(sub_path, &["log", "--format=%H\t%s", "-n", "40", range]).run() else {
+        return Vec::new();
+    };
+    out.text()
+        .lines()
+        .filter_map(|line| {
+            let (hash, summary) = line.split_once('\t')?;
+            Some(SubmoduleCommit {
+                hash: hash.to_owned(),
+                summary: summary.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Build a rich [`SubmoduleDiff`] from a unified diff containing `Subproject commit` lines.
+pub fn submodule_diff_from_text(
+    repo: &Path,
+    sub_rel_path: &str,
+    diff_text: &str,
+) -> Option<SubmoduleDiff> {
+    let (old_sha, new_sha, dirty) = parse_subproject_diff(diff_text)?;
+    let sub_path = repo.join(sub_rel_path);
+    let initialized = sub_path.is_dir() && is_repo(&sub_path);
+    let mut commits = Vec::new();
+    let mut reversed = false;
+
+    if initialized {
+        if let (Some(old), Some(new)) = (&old_sha, &new_sha) {
+            if old != new {
+                let forward = format!("{old}..{new}");
+                commits = read_submodule_commits(&sub_path, &forward);
+                if commits.is_empty() {
+                    let backward = format!("{new}..{old}");
+                    let rev_commits = read_submodule_commits(&sub_path, &backward);
+                    if !rev_commits.is_empty() {
+                        reversed = true;
+                        commits = rev_commits;
+                    }
+                }
+            }
+        }
+    }
+
+    Some(SubmoduleDiff {
+        old_sha,
+        new_sha,
+        dirty,
+        commits,
+        reversed,
+        initialized,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,5 +432,24 @@ mod tests {
                 .unwrap();
         assert_eq!(st3, SubmoduleState::Modified);
         assert_eq!(path3, "deps/mod");
+    }
+
+    #[test]
+    fn parses_subproject_diff_variants() {
+        let diff = "\
+diff --git a/libs/core b/libs/core
+index 1111111..2222222 160000
+--- a/libs/core
++++ b/libs/core
+@@ -1 +1 @@
+-Subproject commit 1111111111111111111111111111111111111111
++Subproject commit 2222222222222222222222222222222222222222-dirty
+";
+        let (old, new, dirty) = parse_subproject_diff(diff).unwrap();
+        assert_eq!(old.as_deref(), Some("1111111111111111111111111111111111111111"));
+        assert_eq!(new.as_deref(), Some("2222222222222222222222222222222222222222"));
+        assert!(dirty);
+
+        assert!(parse_subproject_diff("@@ -1 +1 @@\n-foo\n+bar\n").is_none());
     }
 }

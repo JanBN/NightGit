@@ -467,9 +467,6 @@ impl App {
                 (Page::Submodules, "Submodules", submodules),
                 (Page::Remotes, "Remotes", 0),
             ] {
-                if page == Page::Submodules && submodules == 0 && self.page != Page::Submodules {
-                    continue;
-                }
                 if widgets::tab(ui, label, count, self.page == page).clicked() {
                     target = Some(page);
                 }
@@ -479,6 +476,36 @@ impl App {
                     .button("Reflog")
                     .on_hover_text("Where HEAD has been; recover lost commits")
                     .clicked();
+                let uninit = self
+                    .view
+                    .submodule_list
+                    .items()
+                    .map_or(0, |list| {
+                        list.iter()
+                            .filter(|s| s.state == crate::git::SubmoduleState::Uninitialized)
+                            .count()
+                    });
+                if uninit > 0
+                    && let Some(repo) = self.selected().cloned()
+                    && ui
+                        .button(
+                            egui::RichText::new(format!("Init submodules ({uninit})"))
+                                .color(p.modified),
+                        )
+                        .on_hover_text("git submodule update --init --recursive")
+                        .clicked()
+                {
+                    self.run_op(
+                        repo,
+                        crate::ui::jobs::Op::SubmoduleUpdate {
+                            path: None,
+                            init: true,
+                            recursive: true,
+                            remote: false,
+                            force: false,
+                        },
+                    );
+                }
             });
         });
         let y = ui.min_rect().bottom();

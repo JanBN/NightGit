@@ -59,12 +59,17 @@ pub fn set_remote_url(repo: &Path, name: &str, url: &str) -> GitResult<String> {
 }
 
 /// Clone into `dest`, which must not exist or be empty; its parent must exist.
-pub fn clone_repo(url: &str, dest: &Path) -> GitResult<String> {
+pub fn clone_repo(url: &str, dest: &Path, recurse_submodules: bool) -> GitResult<String> {
     check_name(url)?;
     let dest = std::path::absolute(dest).map_err(|e| e.to_string())?;
     let parent = dest.parent().ok_or("Choose a folder inside a drive.")?;
     let target = dest.to_str().ok_or("Invalid folder name.")?;
-    Ok(write(parent, &["clone", "--progress", "--", url, target]).network().run()?.message())
+    let mut args = vec!["clone", "--progress"];
+    if recurse_submodules {
+        args.push("--recurse-submodules");
+    }
+    args.extend(["--", url, target]);
+    Ok(write(parent, &args).network().run()?.message())
 }
 
 /// `git init`, creating the folder if needed.

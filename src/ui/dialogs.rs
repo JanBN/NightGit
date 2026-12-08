@@ -87,8 +87,25 @@ pub enum Dialog {
     WorktreeLock { repo: PathBuf, path: PathBuf, reason: String },
     Remote { repo: PathBuf, existing: Option<Remote>, name: String, url: String },
     SubmoduleAdd { repo: PathBuf, url: String, path: String, path_edited: bool, branch: String },
-    Clone { url: String, parent: String, name: String, name_edited: bool },
+    SubmoduleEdit {
+        repo: PathBuf,
+        path: String,
+        old_url: String,
+        url: String,
+        old_branch: String,
+        branch: String,
+        sync: bool,
+    },
+    Clone {
+        url: String,
+        parent: String,
+        name: String,
+        name_edited: bool,
+        recurse_submodules: bool,
+    },
     Init { path: String },
+    NewRepoGroup { parent_id: Option<String>, name: String, repo_to_assign: Option<PathBuf> },
+    RenameRepoGroup { id: String, old_name: String, name: String },
     /// The open view has unsaved work; the closure is what the user wanted to do.
     Leave(Box<dyn FnOnce(&mut App)>),
 }
@@ -276,8 +293,12 @@ impl Dialog {
             Dialog::Remote { existing: None, .. } => ("Add remote", "Add", false),
             Dialog::Remote { .. } => ("Edit remote", "Save", false),
             Dialog::SubmoduleAdd { .. } => ("Add submodule", "Add", false),
+            Dialog::SubmoduleEdit { .. } => ("Edit submodule", "Save", false),
             Dialog::Clone { .. } => ("Clone repository", "Clone", false),
             Dialog::Init { .. } => ("New repository", "Initialize", false),
+            Dialog::NewRepoGroup { parent_id: Some(_), .. } => ("New subgroup", "Create", false),
+            Dialog::NewRepoGroup { parent_id: None, .. } => ("New group", "Create", false),
+            Dialog::RenameRepoGroup { .. } => ("Rename group", "Rename", false),
             Dialog::Leave(_) => ("Discard unsaved work?", "Discard", true),
         }
     }
@@ -770,7 +791,7 @@ impl App {
                     can_confirm = valid && !url.trim().is_empty();
                     enter_confirms = true;
                 }
-                Dialog::Clone { url, parent, name, name_edited } => {
+                Dialog::Clone { url, parent, name, name_edited, recurse_submodules } => {
                     field(ui, "Repository URL or path");
                     if text_input(ui, url, "https://… or git@…").changed() && !*name_edited {
                         *name = clone_name(url);
@@ -779,6 +800,8 @@ impl App {
                     browse = folder_input(ui, parent, "Parent folder").1;
                     field(ui, "Folder name");
                     *name_edited |= text_input(ui, name, "Name of the new folder").changed();
+                    ui.add_space(6.0);
+                    ui.checkbox(recurse_submodules, "Include submodules (--recurse-submodules)");
                     can_confirm = !url.trim().is_empty()
                         && !name.trim().is_empty()
                         && Path::new(parent.trim()).is_absolute();
@@ -817,6 +840,34 @@ impl App {
                     field(ui, "Branch (optional)");
                     text_input(ui, branch, "Default branch");
                     can_confirm = !url.trim().is_empty() && !path.trim().is_empty();
+                    enter_confirms = true;
+                }
+                Dialog::SubmoduleEdit { path, old_url, url, old_branch, branch, sync, .. } => {
+                    ui.colored_label(p.text_dim, format!("Submodule: {path}"));
+                    field(ui, "Repository URL");
+                    text_input(ui, url, "https://github.com/org/repo.git");
+                    field(ui, "Tracked branch (leave empty for default)");
+                    text_input(ui, branch, "Default branch");
+                    let url_changed = url.trim() != old_url.trim();
+                    let branch_changed = branch.trim() != old_branch.trim();
+                    if url_changed {
+                        ui.add_space(6.0);
+                        ui.checkbox(sync, "Sync URL into local .git/config (git submodule sync)");
+                    }
+                    can_confirm = !url.trim().is_empty() && (url_changed || branch_changed);
+                    enter_confirms = true;
+                }
+                Dialog::NewRepoGroup { name, .. } => {
+                    field(ui, "Group name");
+                    text_input(ui, name, "e.g. Work, Backend, Clients");
+                    can_confirm = !name.trim().is_empty();
+                    enter_confirms = true;
+                }
+                Dialog::RenameRepoGroup { old_name, name, .. } => {
+                    ui.colored_label(p.text_dim, format!("Renaming {old_name}"));
+                    field(ui, "New group name");
+                    text_input(ui, name, "Group name");
+                    can_confirm = !name.trim().is_empty() && name.trim() != old_name;
                     enter_confirms = true;
                 }
             }
@@ -956,11 +1007,11 @@ impl App {
                 };
                 self.run_op(repo, op)
             }
-            Dialog::Clone { url, parent, name, .. } => {
+            Dialog::Clone { url, parent, name, recurse_submodules, .. } => {
                 let dest = Path::new(parent.trim()).join(name.trim());
                 self.cloning += 1;
                 self.toasts.push(ToastKind::Info, format!("Cloning into {}", name.trim()), "");
-                self.jobs.clone_repo(url.trim().to_owned(), dest);
+                self.jobs.clone_repo(url.trim().to_owned(), dest, recurse_submodules);
             }
             Dialog::Init { path } => self.jobs.init_repo(PathBuf::from(path.trim())),
             Dialog::SubmoduleAdd { repo, url, path, branch, .. } => {
@@ -973,6 +1024,35 @@ impl App {
                         branch,
                     },
                 )
+            }
+            Dialog::SubmoduleEdit { repo, path, old_url, url, old_branch, branch, sync } => {
+                let new_url = (url.trim() != old_url.trim()).then(|| url.trim().to_owned());
+                let new_branch = (branch.trim() != old_branch.trim()).then(|| {
+                    let b = branch.trim();
+                    (!b.is_empty()).then(|| b.to_owned())
+                });
+                self.run_op(
+                    repo,
+                    Op::SubmoduleEdit {
+                        path,
+                        url: new_url,
+                        branch: new_branch,
+                        sync,
+                    },
+                )
+            }
+            Dialog::NewRepoGroup { parent_id, name, repo_to_assign } => {
+                let id = self.config.create_group(name.trim().to_owned(), parent_id);
+                if let Some(repo_path) = repo_to_assign
+                    && let Some(entry) = self.config.repos.iter_mut().find(|r| r.path == repo_path)
+                {
+                    entry.group_id = Some(id);
+                }
+                self.save_config();
+            }
+            Dialog::RenameRepoGroup { id, name, .. } => {
+                self.config.rename_group(&id, name.trim().to_owned());
+                self.save_config();
             }
             Dialog::Leave(then) => {
                 self.view.overlay = None;
