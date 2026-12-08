@@ -163,6 +163,7 @@ enum SidebarAction {
     CopyPath(PathBuf),
     Reveal(PathBuf),
     RemoveRepo(PathBuf),
+    RemoveRepos(Vec<PathBuf>),
     PinWorktree(PathBuf),
     ToggleWorktreesCollapse(PathBuf),
     SetAllWorktreesCollapsed(bool),
@@ -1901,6 +1902,13 @@ impl App {
                                         action = Some(SidebarAction::ClearRepoSelection);
                                         ui.close();
                                     }
+                                    ui.separator();
+                                    if ui.button("Remove from list").clicked() {
+                                        action = Some(SidebarAction::RemoveRepos(
+                                            selected_paths.clone(),
+                                        ));
+                                        ui.close();
+                                    }
                                     return;
                                 }
                                 let tab_label = if already_open {
@@ -2272,6 +2280,10 @@ impl App {
                 SidebarAction::RemoveRepo(path) => {
                     let ctx = ui.ctx().clone();
                     self.remove_repo(&ctx, &path);
+                }
+                SidebarAction::RemoveRepos(paths) => {
+                    let ctx = ui.ctx().clone();
+                    self.remove_repos(&ctx, &paths);
                 }
                 SidebarAction::ToggleFavoritesCollapse => {
                     self.config.favorites_collapsed = !self.config.favorites_collapsed;

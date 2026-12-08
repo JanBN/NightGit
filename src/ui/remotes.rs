@@ -57,10 +57,11 @@ impl App {
                 .clicked();
         });
         if add {
+            let no_remotes = self.view.remote_list.items().is_some_and(|l| l.is_empty());
             self.dialog = Some(Dialog::Remote {
                 repo: repo.clone(),
                 existing: None,
-                name: String::new(),
+                name: if no_remotes { "origin".to_owned() } else { String::new() },
                 url: String::new(),
             });
         }

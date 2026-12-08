@@ -445,6 +445,9 @@ fn remotes(repo: &Path) -> GitResult<Vec<String>> {
     Ok(read(repo, &["remote"]).run()?.text().lines().map(str::to_string).collect())
 }
 
+/// Error returned by [`push`] when the repository has no configured remotes.
+pub const NO_REMOTE_TO_PUSH_ERR: &str = "This repository has no remote to push to.";
+
 /// Sets upstream on first push.
 pub fn push(repo: &Path) -> GitResult<String> {
     let branch =
@@ -467,7 +470,7 @@ pub fn push(repo: &Path) -> GitResult<String> {
         .or(upstream_remote.filter(|r| all.contains(r)))
         .or_else(|| all.iter().find(|r| *r == "origin").cloned())
         .or_else(|| all.first().cloned())
-        .ok_or("This repository has no remote to push to.")?;
+        .ok_or(NO_REMOTE_TO_PUSH_ERR)?;
     check_name(&remote)?;
     let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
     Ok(write(repo, &["push", "--progress", "--set-upstream"])

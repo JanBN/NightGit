@@ -408,6 +408,10 @@ impl App {
             if self.config.selected.as_deref() == Some(path.as_path()) {
                 deselected = true;
             }
+            if self.repo_anchor.as_ref() == Some(path) {
+                self.repo_anchor = None;
+            }
+            self.repo_selected.remove(path);
             self.repos.remove(path);
         }
         self.prune_states();
@@ -424,20 +428,42 @@ impl App {
     }
 
     pub(crate) fn remove_repo(&mut self, ctx: &egui::Context, path: &Path) {
-        let was_selected = self.config.selected.as_deref() == Some(path);
-        if was_selected && self.has_unsaved_work() {
-            let (ctx, path) = (ctx.clone(), path.to_path_buf());
-            self.leaving(move |app| app.remove_repo(&ctx, &path));
+        self.remove_repos(ctx, &[path.to_path_buf()]);
+    }
+
+    pub(crate) fn remove_repos(&mut self, ctx: &egui::Context, paths: &[PathBuf]) {
+        if paths.is_empty() {
             return;
         }
-        self.config.repos.retain(|r| r.path != path);
-        self.finish_removed_repos(ctx, &[path.to_path_buf()]);
+        let removing_selected = self
+            .config
+            .selected
+            .as_ref()
+            .is_some_and(|sel| paths.contains(sel));
+        if removing_selected && self.has_unsaved_work() {
+            let (ctx, paths) = (ctx.clone(), paths.to_vec());
+            self.leaving(move |app| app.remove_repos(&ctx, &paths));
+            return;
+        }
+        let removed_set: HashSet<&PathBuf> = paths.iter().collect();
+        let before = self.config.repos.len();
+        self.config.repos.retain(|r| !removed_set.contains(&r.path));
+        let count = before - self.config.repos.len();
+        self.finish_removed_repos(ctx, paths);
         self.save_config();
-        self.toasts.push(
-            ToastKind::Info,
-            format!("Removed {} from the list", repo_name(path)),
-            "No files were deleted.",
-        );
+        if count == 1 && paths.len() == 1 {
+            self.toasts.push(
+                ToastKind::Info,
+                format!("Removed {} from the list", repo_name(&paths[0])),
+                "No files were deleted.",
+            );
+        } else if count > 0 {
+            self.toasts.push(
+                ToastKind::Info,
+                format!("Removed {count} repositories from the list"),
+                "No files were deleted.",
+            );
+        }
     }
 
     /// Ask for a fresh status; if one is already running it is repeated afterwards.
@@ -1053,11 +1079,26 @@ impl App {
                         .push_with_action(ToastKind::Success, format!("{title} · {name}"), done.text, action);
                 }
             }
-            Err(e) => self.toasts.push(
-                ToastKind::Error,
-                format!("{} failed · {name}", op.label()),
-                e,
-            ),
+            Err(e) => {
+                if matches!(op, Op::Push)
+                    && e == crate::git::NO_REMOTE_TO_PUSH_ERR
+                    && self.selected() == Some(&repo)
+                    && self.dialog.is_none()
+                {
+                    self.dialog = Some(Dialog::Remote {
+                        repo: repo.clone(),
+                        existing: None,
+                        name: "origin".to_owned(),
+                        url: String::new(),
+                    });
+                } else {
+                    self.toasts.push(
+                        ToastKind::Error,
+                        format!("{} failed · {name}", op.label()),
+                        e,
+                    );
+                }
+            }
         }
         if let Some(next) = follow_up {
             self.run_op(repo.clone(), next);
