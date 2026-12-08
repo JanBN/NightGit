@@ -1,7 +1,7 @@
 //! Azure DevOps page: Pull Requests (with inline thread inspection), Pipelines/Builds,
 //! and My Work Items (with one-click branch creation).
 use crate::app::App;
-use crate::azure::api::{BuildStatus, PullRequest, WorkItem};
+use crate::azure::api::{BuildStatus, PrThread, PullRequest, WorkItem};
 use crate::azure::{self, AzureRepo};
 use crate::theme::Palette;
 use crate::ui::dialogs::Dialog;
@@ -305,113 +305,125 @@ impl App {
         let mut worktree_branch: Option<String> = None;
         let selected_id = self.view.azure_pr_selected;
 
+        let total_avail_h = ui.available_height();
+        let splitter_h = 12.0;
+        let min_list_h = 96.0_f32.min(total_avail_h * 0.4);
+        let min_threads_h = 150.0_f32.min(total_avail_h * 0.45);
+        let max_list_h = (total_avail_h - splitter_h - min_threads_h).max(min_list_h);
+        let default_ratio = if prs.len() <= 2 { 0.30 } else { 0.44 };
         let list_height = if selected_id.is_some() {
-            (ui.available_height() * 0.56).max(160.0)
+            let ratio = self.view.azure_pr_split_ratio.unwrap_or(default_ratio);
+            (total_avail_h * ratio).clamp(min_list_h, max_list_h)
         } else {
-            ui.available_height()
+            total_avail_h
         };
 
-        egui::ScrollArea::vertical()
-            .id_salt("az-pr-list")
-            .max_height(list_height)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for pr in &prs {
-                    let is_selected = selected_id == Some(pr.id);
-                    let frame_fill = if is_selected { p.selected } else { p.panel_bg };
-                    egui::Frame::new()
-                        .fill(frame_fill)
-                        .stroke(Stroke::new(1.0, p.border))
-                        .corner_radius(6.0)
-                        .inner_margin(egui::Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!("#{}", pr.id))
-                                        .monospace()
-                                        .font(semibold(13.0))
-                                        .color(p.accent),
-                                );
-                                ui.label(RichText::new(&pr.title).font(semibold(13.5)).color(p.text));
-                                if pr.is_draft {
-                                    badge(ui, "DRAFT", p.text_dim, p.bg);
-                                }
-                                if pr.has_conflicts() {
-                                    badge(ui, "CONFLICTS", p.deleted, p.bg);
-                                }
-                                let (approved, waiting, rejected) = pr.vote_summary();
-                                if rejected > 0 {
-                                    badge(ui, &format!("{rejected} Rejected"), p.deleted, p.bg);
-                                } else if waiting > 0 {
-                                    badge(ui, &format!("{waiting} Waiting"), p.modified, p.bg);
-                                } else if approved > 0 {
-                                    badge(ui, &format!("{approved} Approved"), p.added, p.bg);
-                                }
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), list_height),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("az-pr-list")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for pr in &prs {
+                            let is_selected = selected_id == Some(pr.id);
+                            let frame_fill = if is_selected { p.selected } else { p.panel_bg };
+                            egui::Frame::new()
+                                .fill(frame_fill)
+                                .stroke(Stroke::new(1.0, p.border))
+                                .corner_radius(6.0)
+                                .inner_margin(egui::Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("#{}", pr.id))
+                                                .monospace()
+                                                .font(semibold(13.0))
+                                                .color(p.accent),
+                                        );
+                                        ui.label(RichText::new(&pr.title).font(semibold(13.5)).color(p.text));
+                                        if pr.is_draft {
+                                            badge(ui, "DRAFT", p.text_dim, p.bg);
+                                        }
+                                        if pr.has_conflicts() {
+                                            badge(ui, "CONFLICTS", p.deleted, p.bg);
+                                        }
+                                        let (approved, waiting, rejected) = pr.vote_summary();
+                                        if rejected > 0 {
+                                            badge(ui, &format!("{rejected} Rejected"), p.deleted, p.bg);
+                                        } else if waiting > 0 {
+                                            badge(ui, &format!("{waiting} Waiting"), p.modified, p.bg);
+                                        } else if approved > 0 {
+                                            badge(ui, &format!("{approved} Approved"), p.added, p.bg);
+                                        }
 
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if pr_action_button(ui, "Open ↗", false, p)
-                                            .on_hover_text("Open pull request in Azure DevOps")
-                                            .clicked()
-                                        {
-                                            *open_url = Some(pr.url.clone());
-                                        }
-                                        let comments_label = match self.view.azure_pr_comment_counts.get(&pr.id) {
-                                            Some(n) => format!("Comments ({n})"),
-                                            None => "Comments".to_string(),
-                                        };
-                                        if pr_action_button(ui, &comments_label, is_selected, p)
-                                            .on_hover_text(if is_selected {
-                                                "Hide discussion threads"
-                                            } else {
-                                                "Show discussion threads"
-                                            })
-                                            .clicked()
-                                        {
-                                            select_pr = Some(pr.id);
-                                        }
-                                    },
-                                );
-                            });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if pr_action_button(ui, "Open ↗", false, p)
+                                                    .on_hover_text("Open pull request in Azure DevOps")
+                                                    .clicked()
+                                                {
+                                                    *open_url = Some(pr.url.clone());
+                                                }
+                                                let comments_label = match self.view.azure_pr_comment_counts.get(&pr.id) {
+                                                    Some(n) => format!("Comments ({n})"),
+                                                    None => "Comments".to_string(),
+                                                };
+                                                if pr_action_button(ui, &comments_label, is_selected, p)
+                                                    .on_hover_text(if is_selected {
+                                                        "Hide discussion threads"
+                                                    } else {
+                                                        "Show discussion threads"
+                                                    })
+                                                    .clicked()
+                                                {
+                                                    select_pr = Some(pr.id);
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "{}  →  {}   ·   {}   ·   {}",
+                                                pr.source_branch, pr.target_branch, pr.created_by, pr.creation_date
+                                            ))
+                                            .font(FontId::proportional(11.5))
+                                            .color(p.text_dim),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if pr_action_button(ui, "+ Worktree", false, p)
+                                                    .on_hover_text(format!(
+                                                        "Checkout {remote_name}/{} in a new worktree",
+                                                        pr.source_branch
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    worktree_branch = Some(format!("{remote_name}/{}", pr.source_branch));
+                                                }
+                                                if pr_action_button(ui, "Checkout", false, p)
+                                                    .on_hover_text(format!(
+                                                        "Checkout {remote_name}/{}",
+                                                        pr.source_branch
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    checkout_branch = Some(format!("{remote_name}/{}", pr.source_branch));
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
                             ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{}  →  {}   ·   {}   ·   {}",
-                                        pr.source_branch, pr.target_branch, pr.created_by, pr.creation_date
-                                    ))
-                                    .font(FontId::proportional(11.5))
-                                    .color(p.text_dim),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if pr_action_button(ui, "+ Worktree", false, p)
-                                            .on_hover_text(format!(
-                                                "Checkout {remote_name}/{} in a new worktree",
-                                                pr.source_branch
-                                            ))
-                                            .clicked()
-                                        {
-                                            worktree_branch = Some(format!("{remote_name}/{}", pr.source_branch));
-                                        }
-                                        if pr_action_button(ui, "Checkout", false, p)
-                                            .on_hover_text(format!(
-                                                "Checkout {remote_name}/{}",
-                                                pr.source_branch
-                                            ))
-                                            .clicked()
-                                        {
-                                            checkout_branch = Some(format!("{remote_name}/{}", pr.source_branch));
-                                        }
-                                    },
-                                );
-                            });
-                        });
-                    ui.add_space(4.0);
-                }
-            });
+                        }
+                    });
+            },
+        );
 
         if let Some(pr_id) = select_pr {
             if self.view.azure_pr_selected == Some(pr_id) {
@@ -428,73 +440,95 @@ impl App {
             self.new_worktree_for(repo_path.clone(), Some(branch));
         }
 
-        // Comment threads drawer.
+        // Resizable comment threads drawer.
         if let Some(pr_id) = self.view.azure_pr_selected {
+            draw_horizontal_splitter(
+                ui,
+                splitter_h,
+                list_height,
+                min_list_h,
+                max_list_h,
+                total_avail_h,
+                p,
+                &mut self.view.azure_pr_split_ratio,
+            );
+
             let mut close_comments = false;
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("PR #{pr_id} Discussion Threads"))
-                        .font(semibold(13.0))
-                        .color(p.text),
-                );
-                if ui.small_button("Open in Azure DevOps ↗").clicked() {
-                    *open_url = Some(az.pull_request_url(pr_id));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("×").on_hover_text("Close comments").clicked() {
-                        close_comments = true;
-                    }
-                });
-            });
-            if close_comments {
-                self.view.azure_pr_selected = None;
-                return;
-            }
-            ui.add_space(4.0);
-            if let Some(threads) = slot_content(ui, &self.view.azure_pr_threads) {
-                if threads.is_empty() {
-                    ui.label(RichText::new("No review comments on this pull request.").color(p.text_dim));
-                } else {
-                    egui::ScrollArea::vertical()
-                        .id_salt(("az-pr-threads", pr_id))
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            for t in threads {
-                                egui::Frame::new()
-                                    .fill(p.panel_bg)
-                                    .stroke(Stroke::new(1.0, p.border))
-                                    .corner_radius(5.0)
-                                    .inner_margin(egui::Margin::same(8))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            if let Some(fp) = &t.file_path {
-                                                let loc = match t.line {
-                                                    Some(l) => format!("{fp}:{l}"),
-                                                    None => fp.clone(),
-                                                };
-                                                ui.label(RichText::new(loc).monospace().small().color(p.accent));
-                                            } else {
-                                                ui.label(RichText::new("General comment").small().color(p.text_dim));
-                                            }
-                                            badge(ui, &t.status, p.text_dim, p.bg);
-                                        });
-                                        for c in &t.comments {
-                                            ui.add_space(3.0);
-                                            ui.label(
-                                                RichText::new(&c.author)
-                                                    .font(semibold(11.5))
-                                                    .color(p.text),
-                                            );
-                                            ui.label(RichText::new(&c.content).color(p.text));
-                                        }
-                                    });
-                                ui.add_space(4.0);
+            egui::Frame::new()
+                .fill(p.sidebar_bg)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(8.0)
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_min_size(ui.available_size());
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("PR #{pr_id}"))
+                                .monospace()
+                                .font(semibold(13.0))
+                                .color(p.accent),
+                        );
+                        ui.label(
+                            RichText::new("Discussion Threads")
+                                .font(semibold(13.5))
+                                .color(p.text),
+                        );
+                        if let Some(Ok(threads)) = &self.view.azure_pr_threads.data {
+                            let total = threads.len();
+                            let active_count = threads
+                                .iter()
+                                .filter(|t| matches!(t.status.as_str(), "active" | "pending"))
+                                .count();
+                            let summary = if active_count > 0 {
+                                format!("{active_count} active · {total} total")
+                            } else {
+                                format!("{total} threads")
+                            };
+                            badge(
+                                ui,
+                                &summary,
+                                if active_count > 0 { p.accent } else { p.text_dim },
+                                p.bg,
+                            );
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if pr_action_button(ui, "✕", false, p)
+                                .on_hover_text("Close discussion threads")
+                                .clicked()
+                            {
+                                close_comments = true;
+                            }
+                            if pr_action_button(ui, "Open in Azure DevOps ↗", false, p).clicked() {
+                                *open_url = Some(az.pull_request_url(pr_id));
                             }
                         });
-                }
+                    });
+                    if close_comments {
+                        return;
+                    }
+                    ui.add_space(8.0);
+                    if let Some(threads) = slot_content(ui, &self.view.azure_pr_threads) {
+                        if threads.is_empty() {
+                            ui.add_space(12.0);
+                            ui.label(
+                                RichText::new("No review comments on this pull request.")
+                                    .color(p.text_dim),
+                            );
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .id_salt(("az-pr-threads", pr_id))
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    for t in threads {
+                                        draw_pr_thread_card(ui, t, p);
+                                        ui.add_space(8.0);
+                                    }
+                                });
+                        }
+                    }
+                });
+            if close_comments {
+                self.view.azure_pr_selected = None;
             }
         }
     }
@@ -822,4 +856,252 @@ fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
         .show(ui, |ui| {
             ui.label(RichText::new(text).font(FontId::proportional(10.5)).color(fg));
         });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_horizontal_splitter(
+    ui: &mut egui::Ui,
+    height: f32,
+    current_list_h: f32,
+    min_list_h: f32,
+    max_list_h: f32,
+    total_avail_h: f32,
+    p: &Palette,
+    stored_ratio: &mut Option<f32>,
+) {
+    let (split_rect, split_resp) = ui.allocate_exact_size(
+        vec2(ui.available_width(), height),
+        egui::Sense::click_and_drag(),
+    );
+    let active = split_resp.hovered() || split_resp.dragged();
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+
+    let line_stroke = if active {
+        Stroke::new(2.0, p.accent)
+    } else {
+        Stroke::new(1.0, p.border)
+    };
+    ui.painter()
+        .hline(split_rect.x_range(), split_rect.center().y, line_stroke);
+
+    let pill_rect = egui::Rect::from_center_size(split_rect.center(), vec2(38.0, 4.0));
+    let pill_color = if active {
+        p.accent
+    } else {
+        p.text_dim.gamma_multiply(0.45)
+    };
+    ui.painter().rect_filled(pill_rect, 2.0, pill_color);
+
+    if split_resp.double_clicked() {
+        *stored_ratio = None;
+    } else {
+        let dy = split_resp.drag_delta().y;
+        if dy != 0.0 && total_avail_h > 0.0 {
+            let new_h = (current_list_h + dy).clamp(min_list_h, max_list_h);
+            *stored_ratio = Some((new_h / total_avail_h).clamp(0.12, 0.85));
+        }
+    }
+    split_resp.on_hover_text("Drag to resize · Double-click to reset");
+}
+
+fn draw_pr_thread_card(ui: &mut egui::Ui, t: &PrThread, p: &Palette) {
+    let (status_label, status_fg, status_bg) = thread_status_style(&t.status, p);
+
+    egui::Frame::new()
+        .fill(p.bg)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::ZERO)
+        .show(ui, |ui| {
+            // Card header with subtle gray tint and non-clipping right-aligned status badge.
+            egui::Frame::new()
+                .fill(p.panel_bg)
+                .corner_radius(egui::CornerRadius {
+                    nw: 8,
+                    ne: 8,
+                    sw: 0,
+                    se: 0,
+                })
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        badge(ui, &status_label, status_fg, status_bg);
+                        ui.add_space(8.0);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            if let Some(fp) = &t.file_path {
+                                let clean = fp.trim_start_matches('/');
+                                let (dir, file) = clean
+                                    .rsplit_once('/')
+                                    .unwrap_or(("", clean));
+                                let file_with_line = match t.line {
+                                    Some(l) => format!("{file}:{l}"),
+                                    None => file.to_string(),
+                                };
+                                let full_loc = match t.line {
+                                    Some(l) => format!("{fp}:{l}"),
+                                    None => fp.clone(),
+                                };
+                                ui.label(
+                                    RichText::new(file_with_line)
+                                        .font(semibold(12.0))
+                                        .color(p.accent),
+                                )
+                                .on_hover_text(&full_loc);
+                                if !dir.is_empty() {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(dir)
+                                                .monospace()
+                                                .font(FontId::monospace(10.5))
+                                                .color(p.text_dim),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&full_loc);
+                                }
+                            } else {
+                                ui.label(
+                                    RichText::new("General PR comment")
+                                        .font(semibold(12.0))
+                                        .color(p.text_dim),
+                                );
+                            }
+                        });
+                    });
+                });
+
+            // Hairline divider between header and comment body.
+            let div_rect = ui.available_rect_before_wrap();
+            ui.painter().hline(
+                div_rect.x_range(),
+                ui.cursor().top(),
+                Stroke::new(1.0, p.border),
+            );
+
+            // Comments list.
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    for (idx, c) in t.comments.iter().enumerate() {
+                        if idx > 0 {
+                            ui.add_space(8.0);
+                            let r = ui.available_rect_before_wrap();
+                            ui.painter().hline(
+                                r.x_range(),
+                                ui.cursor().top(),
+                                Stroke::new(1.0, p.border.gamma_multiply(0.65)),
+                            );
+                            ui.add_space(8.0);
+                        }
+                        ui.horizontal(|ui| {
+                            draw_author_avatar(ui, &c.author, p);
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new(&c.author)
+                                    .font(semibold(12.0))
+                                    .color(p.text),
+                            );
+                            let date_str = format_comment_date(&c.published_date);
+                            if !date_str.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("·  {date_str}"))
+                                        .font(FontId::proportional(11.0))
+                                        .color(p.text_dim),
+                                );
+                            }
+                        });
+                        ui.add_space(3.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(28.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(c.content.trim())
+                                        .font(FontId::proportional(12.5))
+                                        .color(p.text),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    }
+                });
+        });
+}
+
+fn thread_status_style(status: &str, p: &Palette) -> (String, Color32, Color32) {
+    match status {
+        "active" => (
+            "Active".to_string(),
+            p.accent,
+            p.accent.gamma_multiply(0.12),
+        ),
+        "pending" => (
+            "Pending".to_string(),
+            p.modified,
+            p.modified.gamma_multiply(0.14),
+        ),
+        "fixed" => (
+            "Fixed".to_string(),
+            p.added,
+            p.added.gamma_multiply(0.12),
+        ),
+        "closed" => (
+            "Closed".to_string(),
+            p.added,
+            p.added.gamma_multiply(0.12),
+        ),
+        "wontFix" => ("Won't Fix".to_string(), p.text_dim, p.hover),
+        "byDesign" => ("By Design".to_string(), p.text_dim, p.hover),
+        other => (other.to_string(), p.text_dim, p.hover),
+    }
+}
+
+fn draw_author_avatar(ui: &mut egui::Ui, author: &str, p: &Palette) {
+    let size = 20.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+    let hash: usize = author
+        .bytes()
+        .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    let palette = [p.accent, p.added, p.modified, p.conflict];
+    let base = palette[hash % palette.len()];
+    ui.painter()
+        .circle_filled(rect.center(), size * 0.5, base.gamma_multiply(0.18));
+    ui.painter().circle_stroke(
+        rect.center(),
+        size * 0.5,
+        Stroke::new(1.0, base.gamma_multiply(0.4)),
+    );
+
+    let initials: String = author
+        .split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    let label = if initials.is_empty() {
+        "?".to_string()
+    } else {
+        initials
+    };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        semibold(9.5),
+        base,
+    );
+}
+
+fn format_comment_date(raw: &str) -> String {
+    let s = raw.trim();
+    if let (Some(date), Some(time)) = (s.get(..10), s.get(11..16))
+        && s.as_bytes().get(10) == Some(&b'T')
+    {
+        format!("{date} {time}")
+    } else if let Some(date) = s.get(..10) {
+        date.to_string()
+    } else {
+        String::new()
+    }
 }

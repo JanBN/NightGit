@@ -408,14 +408,14 @@ impl App {
         let mut copy_hash: Option<String> = None;
         let mut clear_commit = false;
         let mut select_file: Option<FileChange> = None;
-        let mut open_fullscreen: Option<(Vec<FileChange>, usize)> = None;
+        let mut open_fullscreen: Option<(Vec<FileChange>, usize, bool)> = None;
         let mut reveal: Option<String> = None;
         let mut next_commits_split = self.view.compare.commits_split_width;
         let mut next_files_split = self.view.compare.files_split_width;
 
         let selected_commit = self.view.compare.selected_commit.clone();
         let selected_file = self.view.compare.selected_file.clone();
-        let overlay_file = match self.view.overlay.as_ref().map(|o| &o.kind) {
+        let overlay_file = match self.active_overlay_kind() {
             Some(OverlayKind::CommitFile { path, .. })
             | Some(OverlayKind::RangeFile { path, .. }) => Some(path.clone()),
             _ => None,
@@ -533,17 +533,24 @@ impl App {
                                     }
                                     widgets::file_row(ui, rect, file, 0.0);
                                     let response = response.on_hover_text(format!(
-                                        "{}\nClick to preview, double-click for full-screen diff",
+                                        "{}\nClick to preview, double-click for full-screen diff\nCtrl+Click or Middle-click to open in new tab",
                                         file.path
                                     ));
-                                    if response.double_clicked() {
-                                        open_fullscreen = Some((files_vec.clone(), idx));
+                                    let cmd = ui.input(|i| i.modifiers.command);
+                                    if response.middle_clicked() || (response.clicked() && cmd) {
+                                        open_fullscreen = Some((files_vec.clone(), idx, true));
+                                    } else if response.double_clicked() {
+                                        open_fullscreen = Some((files_vec.clone(), idx, false));
                                     } else if response.clicked() {
                                         select_file = Some(file.clone());
                                     }
                                     response.context_menu(|ui| {
                                         if ui.button("Open full-screen diff").clicked() {
-                                            open_fullscreen = Some((files_vec.clone(), idx));
+                                            open_fullscreen = Some((files_vec.clone(), idx, false));
+                                            ui.close();
+                                        }
+                                        if ui.button("Open diff in new tab").clicked() {
+                                            open_fullscreen = Some((files_vec.clone(), idx, true));
                                             ui.close();
                                         }
                                         ui.separator();
@@ -587,7 +594,7 @@ impl App {
                                     .on_hover_text("Open diff in full-screen view")
                                     .clicked()
                             {
-                                open_fullscreen = Some((active_files_list, idx));
+                                open_fullscreen = Some((active_files_list, idx, false));
                             }
                         });
                     });
@@ -632,12 +639,12 @@ impl App {
             }
         }
 
-        if let Some((files, index)) = open_fullscreen {
+        if let Some((files, index, force_new_tab)) = open_fullscreen {
             if let Some(hash) = self.view.compare.selected_commit.clone() {
-                self.open_readonly_in_list(files, index, hash);
+                self.open_readonly_in_list_in_tab(files, index, hash, force_new_tab);
             } else {
                 let base = result.merge_base.clone().filter(|_| merge_base).unwrap_or(left);
-                self.open_range_in_list(files, index, base, right);
+                self.open_range_in_list_in_tab(files, index, base, right, force_new_tab);
             }
         }
 

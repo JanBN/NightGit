@@ -62,6 +62,52 @@ impl Overlay {
     }
 }
 
+/// An open diff view shown as a tab in the repository tab strip.
+pub struct DiffTab {
+    pub kind: OverlayKind,
+    pub view: Box<dyn Feature>,
+    pub files: Option<OverlayFileList>,
+    pub preview: bool,
+}
+
+impl DiffTab {
+    pub fn has_unsaved_work(&self) -> bool {
+        self.view.has_unsaved_work()
+    }
+
+    pub fn title(&self) -> &str {
+        let path = match &self.kind {
+            OverlayKind::Working { path, .. }
+            | OverlayKind::CommitFile { path, .. }
+            | OverlayKind::RangeFile { path, .. } => path.as_str(),
+            OverlayKind::Other => return "Diff",
+        };
+        path.rsplit('/').next().unwrap_or(path)
+    }
+
+    pub fn tooltip(&self) -> String {
+        let base = match &self.kind {
+            OverlayKind::Working { path, staged: true, .. } => format!("{path} (Staged)"),
+            OverlayKind::Working { path, staged: false, .. } => format!("{path} (Unstaged)"),
+            OverlayKind::CommitFile { hash, path } => {
+                let short = &hash[..hash.len().min(7)];
+                format!("{path} (@ {short})")
+            }
+            OverlayKind::RangeFile { from, to, path } => {
+                let f = &from[..from.len().min(7)];
+                let t = &to[..to.len().min(7)];
+                format!("{path} ({f}..{t})")
+            }
+            OverlayKind::Other => "Diff".to_owned(),
+        };
+        if self.preview {
+            format!("{base}\nPreview tab — double-click to keep open")
+        } else {
+            base
+        }
+    }
+}
+
 /// Data of one page, loaded on a worker. Old content stays visible while reloading.
 pub struct Slot<T> {
     generation: u64,
@@ -112,6 +158,20 @@ pub fn slot_content<'a, T>(ui: &mut egui::Ui, slot: &'a Slot<T>) -> Option<&'a T
 }
 
 impl App {
+    pub(crate) fn active_overlay_kind(&self) -> Option<&OverlayKind> {
+        if let Some(overlay) = &self.view.overlay {
+            Some(&overlay.kind)
+        } else if let Some(idx) = self.view.active_diff_tab {
+            self.view.diff_tabs.get(idx).map(|t| &t.kind)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn has_active_view(&self) -> bool {
+        self.view.overlay.is_some() || self.view.active_diff_tab.is_some()
+    }
+
     pub(crate) fn has_unsaved_work(&self) -> bool {
         self.view.overlay.as_ref().is_some_and(Overlay::has_unsaved_work)
     }
@@ -130,6 +190,7 @@ impl App {
         self.page = page;
         self.view.overlay = None;
         self.view.overlay_files = None;
+        self.view.active_diff_tab = None;
         self.view.details = None;
         self.view.graph.clear_selection();
         self.reload_page();
@@ -137,12 +198,14 @@ impl App {
 
     pub(crate) fn go(&mut self, page: Page) {
         self.leaving(move |app| {
-            if app.page != page {
-                app.view.nav_back.push(app.page);
-                if app.view.nav_back.len() > 30 {
-                    app.view.nav_back.remove(0);
+            if app.page != page || app.view.active_diff_tab.is_some() {
+                if app.page != page {
+                    app.view.nav_back.push(app.page);
+                    if app.view.nav_back.len() > 30 {
+                        app.view.nav_back.remove(0);
+                    }
+                    app.view.nav_forward.clear();
                 }
-                app.view.nav_forward.clear();
             }
             app.switch_page_raw(page);
         });
@@ -151,6 +214,10 @@ impl App {
     pub(crate) fn nav_back(&mut self) {
         if self.view.overlay.is_some() {
             self.close_overlay();
+            return;
+        }
+        if self.view.active_diff_tab.is_some() {
+            self.view.active_diff_tab = None;
             return;
         }
         if self.view.nav_back.is_empty() {
@@ -368,10 +435,126 @@ impl App {
         if let Some(overlay) = &mut self.view.overlay {
             overlay.view.refresh();
         }
+        for tab in &mut self.view.diff_tabs {
+            tab.view.refresh();
+        }
+    }
+
+    pub(crate) fn open_diff_tab(
+        &mut self,
+        kind: OverlayKind,
+        view: Box<dyn Feature>,
+        files: Option<OverlayFileList>,
+        force_new_tab: bool,
+    ) {
+        self.leaving(move |app| {
+            app.view.overlay = None;
+            app.view.overlay_files = None;
+
+            if let Some(existing) = app.view.diff_tabs.iter().position(|t| t.kind == kind) {
+                app.view.active_diff_tab = Some(existing);
+                app.view.scroll_to_active_diff_tab = true;
+                if force_new_tab || app.settings.open_diffs_in_new_tab {
+                    app.view.diff_tabs[existing].preview = false;
+                }
+                if files.is_some() {
+                    app.view.diff_tabs[existing].files = files;
+                }
+                return;
+            }
+
+            let permanent = force_new_tab || app.settings.open_diffs_in_new_tab;
+            if !permanent
+                && let Some(p_idx) = app.view.diff_tabs.iter().position(|t| t.preview)
+            {
+                app.view.diff_tabs[p_idx] = DiffTab { kind, view, files, preview: true };
+                app.view.active_diff_tab = Some(p_idx);
+                app.view.scroll_to_active_diff_tab = true;
+                return;
+            }
+
+            app.view.diff_tabs.push(DiffTab { kind, view, files, preview: !permanent });
+            app.view.active_diff_tab = Some(app.view.diff_tabs.len() - 1);
+            app.view.scroll_to_active_diff_tab = true;
+        });
+    }
+
+    pub(crate) fn close_diff_tab(&mut self, idx: usize) {
+        let Some(tab) = self.view.diff_tabs.get(idx) else {
+            return;
+        };
+        let remove = move |app: &mut App| {
+            if idx < app.view.diff_tabs.len() {
+                app.view.diff_tabs.remove(idx);
+                app.view.active_diff_tab = match app.view.active_diff_tab {
+                    Some(active) if active == idx => {
+                        if app.view.diff_tabs.is_empty() {
+                            None
+                        } else {
+                            Some(idx.min(app.view.diff_tabs.len() - 1))
+                        }
+                    }
+                    Some(active) if active > idx => Some(active - 1),
+                    other => other,
+                };
+            }
+        };
+        if tab.has_unsaved_work() {
+            self.dialog = Some(Dialog::Leave(Box::new(remove)));
+        } else {
+            remove(self);
+        }
+    }
+
+    pub(crate) fn close_other_diff_tabs(&mut self, keep: usize) {
+        if keep >= self.view.diff_tabs.len() {
+            return;
+        }
+        let has_unsaved = self
+            .view
+            .diff_tabs
+            .iter()
+            .enumerate()
+            .any(|(i, t)| i != keep && t.has_unsaved_work());
+        let apply = move |app: &mut App| {
+            if keep < app.view.diff_tabs.len() {
+                let kept = app.view.diff_tabs.swap_remove(keep);
+                app.view.diff_tabs.clear();
+                app.view.diff_tabs.push(kept);
+                app.view.active_diff_tab = Some(0);
+            }
+        };
+        if has_unsaved {
+            self.dialog = Some(Dialog::Leave(Box::new(apply)));
+        } else {
+            apply(self);
+        }
+    }
+
+    pub(crate) fn close_all_diff_tabs(&mut self) {
+        let has_unsaved = self.view.diff_tabs.iter().any(DiffTab::has_unsaved_work);
+        let apply = |app: &mut App| {
+            app.view.diff_tabs.clear();
+            app.view.active_diff_tab = None;
+        };
+        if has_unsaved {
+            self.dialog = Some(Dialog::Leave(Box::new(apply)));
+        } else {
+            apply(self);
+        }
     }
 
     /// A file of the change lists: conflicts open the merge editor, the rest the diff.
     pub(crate) fn open_change(&mut self, change: FileChange, staged: bool) {
+        self.open_change_in_tab(change, staged, false);
+    }
+
+    pub(crate) fn open_change_in_tab(
+        &mut self,
+        change: FileChange,
+        staged: bool,
+        force_new_tab: bool,
+    ) {
         let Some(repo) = self.selected().cloned() else {
             return;
         };
@@ -391,8 +574,7 @@ impl App {
         let kind =
             OverlayKind::Working { path: change.path.clone(), staged, change: change.kind };
         let view = DiffTool::working(repo, change, staged, &self.ctx);
-        self.open_overlay(kind, view);
-        self.view.overlay_files = list;
+        self.open_diff_tab(kind, Box::new(view), list, force_new_tab);
     }
 
     pub(crate) fn open_conflicts(&mut self, path: Option<String>) {
@@ -404,6 +586,15 @@ impl App {
     }
 
     pub(crate) fn open_readonly(&mut self, change: FileChange, source: git::DiffSource) {
+        self.open_readonly_in_tab(change, source, false);
+    }
+
+    pub(crate) fn open_readonly_in_tab(
+        &mut self,
+        change: FileChange,
+        source: git::DiffSource,
+        force_new_tab: bool,
+    ) {
         let Some(repo) = self.selected().cloned() else {
             return;
         };
@@ -419,8 +610,7 @@ impl App {
             _ => OverlayKind::Other,
         };
         let view = DiffTool::readonly(repo, change, source, &self.ctx);
-        self.open_overlay(kind, view);
-        self.view.overlay_files = None;
+        self.open_diff_tab(kind, Box::new(view), None, force_new_tab);
     }
 
     pub(crate) fn open_readonly_in_list(
@@ -429,7 +619,20 @@ impl App {
         index: usize,
         hash: String,
     ) {
+        self.open_readonly_in_list_in_tab(files, index, hash, false);
+    }
+
+    pub(crate) fn open_readonly_in_list_in_tab(
+        &mut self,
+        files: Vec<FileChange>,
+        index: usize,
+        hash: String,
+        force_new_tab: bool,
+    ) {
         let Some(mut file) = files.get(index).cloned() else {
+            return;
+        };
+        let Some(repo) = self.selected().cloned() else {
             return;
         };
         let mut diff_hash = hash.clone();
@@ -437,12 +640,14 @@ impl App {
             diff_hash.push_str("^3");
             file.kind = ChangeKind::Added;
         }
-        self.open_readonly(file, git::DiffSource::Commit(diff_hash));
-        self.view.overlay_files = Some(OverlayFileList {
+        let kind = OverlayKind::CommitFile { hash: diff_hash.clone(), path: file.path.clone() };
+        let view = DiffTool::readonly(repo, file, git::DiffSource::Commit(diff_hash), &self.ctx);
+        let list = Some(OverlayFileList {
             files,
             index,
             source: OverlayFilesSource::Commit(hash),
         });
+        self.open_diff_tab(kind, Box::new(view), list, force_new_tab);
     }
 
     pub(crate) fn open_range_in_list(
@@ -452,18 +657,114 @@ impl App {
         from: String,
         to: String,
     ) {
+        self.open_range_in_list_in_tab(files, index, from, to, false);
+    }
+
+    pub(crate) fn open_range_in_list_in_tab(
+        &mut self,
+        files: Vec<FileChange>,
+        index: usize,
+        from: String,
+        to: String,
+        force_new_tab: bool,
+    ) {
         let Some(file) = files.get(index).cloned() else {
             return;
         };
-        self.open_readonly(file, git::DiffSource::Range(from.clone(), to.clone()));
-        self.view.overlay_files = Some(OverlayFileList {
+        let Some(repo) = self.selected().cloned() else {
+            return;
+        };
+        let kind = OverlayKind::RangeFile {
+            from: from.clone(),
+            to: to.clone(),
+            path: file.path.clone(),
+        };
+        let view = DiffTool::readonly(
+            repo,
+            file,
+            git::DiffSource::Range(from.clone(), to.clone()),
+            &self.ctx,
+        );
+        let list = Some(OverlayFileList {
             files,
             index,
             source: OverlayFilesSource::Range { from, to },
         });
+        self.open_diff_tab(kind, Box::new(view), list, force_new_tab);
     }
 
     fn step_overlay_file(&mut self, delta: isize) {
+        if let Some(tab_idx) = self.view.active_diff_tab
+            && self.view.overlay.is_none()
+        {
+            let Some(list) = self.view.diff_tabs.get(tab_idx).and_then(|t| t.files.clone()) else {
+                return;
+            };
+            let next = list.index as isize + delta;
+            if next < 0 || next as usize >= list.files.len() {
+                return;
+            }
+            let next = next as usize;
+            let Some(repo) = self.selected().cloned() else {
+                return;
+            };
+            let (kind, view, new_source) = match list.source.clone() {
+                OverlayFilesSource::Working { staged } => {
+                    let file = list.files[next].clone();
+                    let kind = OverlayKind::Working {
+                        path: file.path.clone(),
+                        staged,
+                        change: file.kind,
+                    };
+                    let view = Box::new(DiffTool::working(repo, file, staged, &self.ctx))
+                        as Box<dyn Feature>;
+                    (kind, view, OverlayFilesSource::Working { staged })
+                }
+                OverlayFilesSource::Commit(hash) => {
+                    let mut file = list.files[next].clone();
+                    let mut diff_hash = hash.clone();
+                    if file.kind == ChangeKind::Untracked {
+                        diff_hash.push_str("^3");
+                        file.kind = ChangeKind::Added;
+                    }
+                    let kind =
+                        OverlayKind::CommitFile { hash: diff_hash.clone(), path: file.path.clone() };
+                    let view = Box::new(DiffTool::readonly(
+                        repo,
+                        file,
+                        git::DiffSource::Commit(diff_hash),
+                        &self.ctx,
+                    )) as Box<dyn Feature>;
+                    (kind, view, OverlayFilesSource::Commit(hash))
+                }
+                OverlayFilesSource::Range { from, to } => {
+                    let file = list.files[next].clone();
+                    let kind = OverlayKind::RangeFile {
+                        from: from.clone(),
+                        to: to.clone(),
+                        path: file.path.clone(),
+                    };
+                    let view = Box::new(DiffTool::readonly(
+                        repo,
+                        file,
+                        git::DiffSource::Range(from.clone(), to.clone()),
+                        &self.ctx,
+                    )) as Box<dyn Feature>;
+                    (kind, view, OverlayFilesSource::Range { from, to })
+                }
+            };
+            if let Some(tab) = self.view.diff_tabs.get_mut(tab_idx) {
+                tab.kind = kind;
+                tab.view = view;
+                tab.files = Some(OverlayFileList {
+                    files: list.files,
+                    index: next,
+                    source: new_source,
+                });
+            }
+            return;
+        }
+
         let Some(list) = self.view.overlay_files.clone() else {
             return;
         };
@@ -514,6 +815,56 @@ impl App {
         }
     }
 
+    fn draw_file_nav_bar(&self, ui: &mut egui::Ui, list: &OverlayFileList) -> Option<isize> {
+        if list.files.len() <= 1 {
+            return None;
+        }
+        let mut step = None;
+        let prev_b = self.settings.binding(crate::settings_db::ShortcutAction::DiffPrevFile);
+        let next_b = self.settings.binding(crate::settings_db::ShortcutAction::DiffNextFile);
+        if ui.ctx().input_mut(|i| i.consume_key(prev_b.modifiers, prev_b.key)) {
+            step = Some(-1);
+        } else if ui.ctx().input_mut(|i| i.consume_key(next_b.modifiers, next_b.key)) {
+            step = Some(1);
+        }
+
+        let p = Palette::of(ui);
+        egui::Frame::new()
+            .fill(p.sidebar_bg)
+            .inner_margin(egui::Margin::symmetric(12, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let has_prev = list.index > 0;
+                    let has_next = list.index + 1 < list.files.len();
+                    if ui
+                        .add_enabled(has_prev, egui::Button::new("◀ Prev file"))
+                        .on_hover_text(format!("Previous file ({})", prev_b.format()))
+                        .clicked()
+                    {
+                        step = Some(-1);
+                    }
+                    if ui
+                        .add_enabled(has_next, egui::Button::new("Next file ▶"))
+                        .on_hover_text(format!("Next file ({})", next_b.format()))
+                        .clicked()
+                    {
+                        step = Some(1);
+                    }
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "File {} / {}",
+                            list.index + 1,
+                            list.files.len()
+                        ))
+                        .color(p.text_dim),
+                    );
+                });
+            });
+        let y = ui.min_rect().bottom();
+        ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, p.border));
+        step
+    }
+
     /// Draw the open feature view and act on what it reports.
     pub(crate) fn overlay_ui(&mut self, ui: &mut egui::Ui) {
         if self.view.overlay.is_none() {
@@ -527,53 +878,11 @@ impl App {
             self.settings.set_diff_side_by_side(split);
         }
 
-        let mut step: Option<isize> = None;
-        if let Some(list) = &self.view.overlay_files
-            && list.files.len() > 1
-        {
-            let prev_b = self.settings.binding(crate::settings_db::ShortcutAction::DiffPrevFile);
-            let next_b = self.settings.binding(crate::settings_db::ShortcutAction::DiffNextFile);
-            if ui.ctx().input_mut(|i| i.consume_key(prev_b.modifiers, prev_b.key)) {
-                step = Some(-1);
-            } else if ui.ctx().input_mut(|i| i.consume_key(next_b.modifiers, next_b.key)) {
-                step = Some(1);
-            }
-
-            let p = Palette::of(ui);
-            egui::Frame::new()
-                .fill(p.sidebar_bg)
-                .inner_margin(egui::Margin::symmetric(12, 4))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let has_prev = list.index > 0;
-                        let has_next = list.index + 1 < list.files.len();
-                        if ui
-                            .add_enabled(has_prev, egui::Button::new("◀ Prev file"))
-                            .on_hover_text(format!("Previous file ({})", prev_b.format()))
-                            .clicked()
-                        {
-                            step = Some(-1);
-                        }
-                        if ui
-                            .add_enabled(has_next, egui::Button::new("Next file ▶"))
-                            .on_hover_text(format!("Next file ({})", next_b.format()))
-                            .clicked()
-                        {
-                            step = Some(1);
-                        }
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "File {} / {}",
-                                list.index + 1,
-                                list.files.len()
-                            ))
-                            .color(p.text_dim),
-                        );
-                    });
-                });
-            let y = ui.min_rect().bottom();
-            ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, p.border));
-        }
+        let step = self
+            .view
+            .overlay_files
+            .as_ref()
+            .and_then(|list| self.draw_file_nav_bar(ui, list));
 
         let Some(overlay) = &mut self.view.overlay else {
             return;
@@ -607,93 +916,227 @@ impl App {
         }
     }
 
+    /// Draw the active diff tab and act on what it reports.
+    pub(crate) fn diff_tab_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(tab_idx) = self.view.active_diff_tab else {
+            return;
+        };
+        if tab_idx >= self.view.diff_tabs.len() {
+            self.view.active_diff_tab = None;
+            return;
+        }
+
+        if let Some(split) = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique("diff-split")))
+            && split != self.settings.diff_side_by_side
+        {
+            self.settings.set_diff_side_by_side(split);
+        }
+
+        let step = self
+            .view
+            .diff_tabs
+            .get(tab_idx)
+            .and_then(|t| t.files.as_ref())
+            .and_then(|list| self.draw_file_nav_bar(ui, list));
+
+        let Some(tab) = self.view.diff_tabs.get_mut(tab_idx) else {
+            return;
+        };
+        let event = tab.view.show(ui);
+        if tab.preview && tab.view.has_unsaved_work() {
+            tab.preview = false;
+        }
+
+        match event {
+            FeatureEvent::None => {}
+            FeatureEvent::Close => {
+                self.close_diff_tab(tab_idx);
+            }
+            FeatureEvent::Changed => {
+                if let Some(repo) = self.selected().cloned() {
+                    self.request_status(&repo);
+                    self.reload_history();
+                    self.reload_page();
+                }
+            }
+            FeatureEvent::Toast { error, text } => {
+                let kind = if error { ToastKind::Error } else { ToastKind::Success };
+                let (title, body) = text.split_once('\n').unwrap_or((&text, ""));
+                self.toasts.push(kind, title, body);
+            }
+            FeatureEvent::Open(view) => {
+                self.view.overlay = Some(Overlay { kind: OverlayKind::Other, view });
+                self.view.overlay_files = None;
+            }
+        }
+
+        if let Some(delta) = step {
+            self.step_overlay_file(delta);
+        }
+    }
+
     /// The tab strip under the repository name.
     pub(crate) fn tabs_ui(&mut self, ui: &mut egui::Ui) {
         let p = Palette::of(ui);
         let stashes = self.view.stash_list.items().map_or(0, Vec::len);
         let submodules = self.view.submodule_list.items().map_or(0, Vec::len);
         let mut target = None;
-        let mut reflog = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (page, label, count) in [
-                (Page::Graph, "History", 0),
-                (Page::Branches, "Branches", 0),
-                (Page::Compare, "Compare", 0),
-                (Page::Stashes, "Stashes", stashes),
-                (Page::Worktrees, "Worktrees", 0),
-                (Page::Submodules, "Submodules", submodules),
-                (Page::Remotes, "Remotes", 0),
-                (Page::Files, "Files", 0),
-            ] {
-                if widgets::tab(ui, label, count, self.page == page).clicked() {
-                    target = Some(page);
+        let mut select_diff: Option<usize> = None;
+        let mut pin_diff: Option<usize> = None;
+        let mut close_diff: Option<usize> = None;
+        let mut close_others: Option<usize> = None;
+        let mut close_all_diffs = false;
+        let page_active = self.view.active_diff_tab.is_none() && self.view.overlay.is_none();
+        let scroll_to_active = self.view.scroll_to_active_diff_tab;
+        self.view.scroll_to_active_diff_tab = false;
+
+        let strip_rect = egui::Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(ui.available_width(), 30.0),
+        );
+        egui::ScrollArea::horizontal()
+            .id_salt("page-diff-tabs-scroll")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                // Convert vertical mouse wheel to horizontal scrolling when hovering the tab strip.
+                if ui.rect_contains_pointer(strip_rect) {
+                    let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                    if dy.abs() > 0.0 {
+                        ui.scroll_with_delta(egui::vec2(dy, 0.0));
+                    }
                 }
-            }
-            if self.view.azure_repo.is_some() {
-                let pr_count = self
-                    .view
-                    .azure_overview
-                    .items()
-                    .map_or(0, |o| o.pull_requests.len());
-                if widgets::tab(ui, "Azure DevOps", pr_count, self.page == Page::Azure).clicked() {
-                    target = Some(Page::Azure);
-                }
-            }
-            if self.view.github_repo.is_some() {
-                let pr_count = self
-                    .view
-                    .github_overview
-                    .items()
-                    .map_or(0, |o| o.open_prs.len());
-                if widgets::tab(ui, "GitHub", pr_count, self.page == Page::GitHub).clicked() {
-                    target = Some(Page::GitHub);
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                reflog = ui
-                    .button("Reflog")
-                    .on_hover_text("Where HEAD has been; recover lost commits")
-                    .clicked();
-                let uninit = self
-                    .view
-                    .submodule_list
-                    .items()
-                    .map_or(0, |list| {
-                        list.iter()
-                            .filter(|s| s.state == crate::git::SubmoduleState::Uninitialized)
-                            .count()
-                    });
-                if uninit > 0
-                    && let Some(repo) = self.selected().cloned()
-                    && ui
-                        .button(
-                            egui::RichText::new(format!("Init submodules ({uninit})"))
-                                .color(p.modified),
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for (page, label, count) in [
+                        (Page::Graph, "History", 0),
+                        (Page::Branches, "Branches", 0),
+                        (Page::Compare, "Compare", 0),
+                        (Page::Stashes, "Stashes", stashes),
+                        (Page::Worktrees, "Worktrees", 0),
+                        (Page::Submodules, "Submodules", submodules),
+                        (Page::Remotes, "Remotes", 0),
+                        (Page::Files, "Files", 0),
+                    ] {
+                        if widgets::tab(ui, label, count, page_active && self.page == page)
+                            .clicked()
+                        {
+                            target = Some(page);
+                        }
+                    }
+                    if self.view.azure_repo.is_some() {
+                        let pr_count = self
+                            .view
+                            .azure_overview
+                            .items()
+                            .map_or(0, |o| o.pull_requests.len());
+                        if widgets::tab(
+                            ui,
+                            "Azure DevOps",
+                            pr_count,
+                            page_active && self.page == Page::Azure,
                         )
-                        .on_hover_text("git submodule update --init --recursive")
                         .clicked()
-                {
-                    self.run_op(
-                        repo,
-                        crate::ui::jobs::Op::SubmoduleUpdate {
-                            path: None,
-                            init: true,
-                            recursive: true,
-                            remote: false,
-                            force: false,
-                        },
-                    );
-                }
+                        {
+                            target = Some(Page::Azure);
+                        }
+                    }
+                    if self.view.github_repo.is_some() {
+                        let pr_count = self
+                            .view
+                            .github_overview
+                            .items()
+                            .map_or(0, |o| o.open_prs.len());
+                        if widgets::tab(
+                            ui,
+                            "GitHub",
+                            pr_count,
+                            page_active && self.page == Page::GitHub,
+                        )
+                        .clicked()
+                        {
+                            target = Some(Page::GitHub);
+                        }
+                    }
+
+                    if !self.view.diff_tabs.is_empty() {
+                        ui.add_space(4.0);
+                        let sep_rect =
+                            ui.allocate_exact_size(egui::vec2(1.0, 18.0), egui::Sense::hover()).0;
+                        ui.painter().vline(
+                            sep_rect.center().x,
+                            sep_rect.y_range(),
+                            Stroke::new(1.0, p.border),
+                        );
+                        ui.add_space(4.0);
+
+                        for (idx, tab) in self.view.diff_tabs.iter().enumerate() {
+                            let selected = self.view.overlay.is_none()
+                                && self.view.active_diff_tab == Some(idx);
+                            let (resp, x_clicked) =
+                                widgets::diff_tab(ui, tab.title(), selected, tab.preview);
+                            if selected && scroll_to_active {
+                                resp.scroll_to_me(None);
+                            }
+                            let resp = resp.on_hover_text(tab.tooltip());
+                            if x_clicked || resp.middle_clicked() {
+                                close_diff = Some(idx);
+                            } else if resp.double_clicked() {
+                                pin_diff = Some(idx);
+                                select_diff = Some(idx);
+                            } else if resp.clicked() {
+                                select_diff = Some(idx);
+                            }
+                            let is_preview = tab.preview;
+                            resp.context_menu(|ui| {
+                                if is_preview && ui.button("Keep open").clicked() {
+                                    pin_diff = Some(idx);
+                                    ui.close();
+                                }
+                                if ui.button("Close").clicked() {
+                                    close_diff = Some(idx);
+                                    ui.close();
+                                }
+                                if self.view.diff_tabs.len() > 1
+                                    && ui.button("Close others").clicked()
+                                {
+                                    close_others = Some(idx);
+                                    ui.close();
+                                }
+                                if ui.button("Close all diffs").clicked() {
+                                    close_all_diffs = true;
+                                    ui.close();
+                                }
+                            });
+                        }
+                    }
+                });
             });
-        });
         let y = ui.min_rect().bottom();
         ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, p.border));
+        if let Some(idx) = pin_diff
+            && let Some(tab) = self.view.diff_tabs.get_mut(idx)
+        {
+            tab.preview = false;
+        }
+        if let Some(idx) = select_diff {
+            self.leaving(move |app| {
+                app.view.overlay = None;
+                app.view.overlay_files = None;
+                if idx < app.view.diff_tabs.len() {
+                    app.view.active_diff_tab = Some(idx);
+                    app.view.scroll_to_active_diff_tab = true;
+                }
+            });
+        }
+        if let Some(idx) = close_diff {
+            self.close_diff_tab(idx);
+        } else if let Some(idx) = close_others {
+            self.close_other_diff_tabs(idx);
+        } else if close_all_diffs {
+            self.close_all_diff_tabs();
+        }
         if let Some(page) = target {
             self.go(page);
-        }
-        if reflog {
-            self.open_reflog();
         }
     }
 }

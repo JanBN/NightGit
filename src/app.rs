@@ -28,7 +28,7 @@ use crate::ui::compare::CompareState;
 use crate::ui::details::Details;
 use crate::ui::dialogs::Dialog;
 use crate::ui::jobs::{Done, Jobs, Msg, Op, Then};
-use crate::ui::nav::{Overlay, OverlayFileList, OverlayKind, Page, Slot};
+use crate::ui::nav::{DiffTab, Overlay, OverlayFileList, OverlayKind, Page, Slot};
 use crate::ui::toasts::{ToastKind, Toasts};
 use crate::ui::watch::RepoWatch;
 use crate::ui::{fonts, widgets::{self, Icon}};
@@ -105,6 +105,10 @@ pub(crate) struct View {
     /// Feature view covering the current page.
     pub overlay: Option<Overlay>,
     pub overlay_files: Option<OverlayFileList>,
+    /// Open diff tabs for this repository.
+    pub diff_tabs: Vec<DiffTab>,
+    pub active_diff_tab: Option<usize>,
+    pub scroll_to_active_diff_tab: bool,
     pub branch_list: Slot<(Vec<BranchInfo>, Vec<Remote>)>,
     pub compare: CompareState,
     pub stash_list: Slot<Vec<Stash>>,
@@ -130,6 +134,7 @@ pub(crate) struct View {
     pub azure_pr_filter: PrStatusFilter,
     pub azure_pr_search: String,
     pub azure_pr_selected: Option<u64>,
+    pub azure_pr_split_ratio: Option<f32>,
     pub azure_pr_comment_counts: HashMap<u64, usize>,
     pub azure_pr_comment_counts_pending: HashSet<u64>,
     pub azure_pr_comment_counts_min_gen: u64,
@@ -588,11 +593,17 @@ impl App {
 
     pub(crate) fn close_details(&mut self) {
         self.view.details = None;
-        if matches!(
-            self.view.overlay.as_ref().map(|o| &o.kind),
-            Some(OverlayKind::CommitFile { .. })
-        ) {
+        if matches!(self.view.overlay.as_ref().map(|o| &o.kind), Some(OverlayKind::CommitFile { .. }))
+        {
             self.view.overlay = None;
+        }
+        if let Some(idx) = self.view.active_diff_tab
+            && matches!(
+                self.view.diff_tabs.get(idx).map(|t| &t.kind),
+                Some(OverlayKind::CommitFile { .. })
+            )
+        {
+            self.view.active_diff_tab = None;
         }
         self.view.graph.clear_selection();
     }
@@ -890,31 +901,66 @@ impl App {
         }
     }
 
-    /// After the change lists moved, keep an open working diff on the same file.
+    /// After the change lists moved, keep open working diff tabs on the same file.
     fn follow_open_file(&mut self) {
-        let Some(OverlayKind::Working { path, staged, change }) =
-            self.view.overlay.as_ref().map(|o| o.kind.clone())
-        else {
+        let Some(repo) = self.selected().cloned() else {
             return;
         };
-        let Some(status) = self.selected_status() else {
+        let Some(status) = self.selected_status().cloned() else {
             return;
         };
-        let find = |list: &[FileChange]| list.iter().find(|c| c.path == path).cloned();
-        let (same, other) = if staged {
-            (&status.staged, &status.unstaged)
-        } else {
-            (&status.unstaged, &status.staged)
-        };
-        let target = find(same)
-            .map(|c| (c, staged))
-            .or_else(|| find(other).map(|c| (c, !staged)));
-        match target {
-            Some((new, side)) if side != staged || new.kind != change => {
-                self.open_change(new, side)
+        let find = |list: &[FileChange], path: &str| list.iter().find(|c| c.path == path).cloned();
+
+        let mut idx = 0;
+        while idx < self.view.diff_tabs.len() {
+            let OverlayKind::Working { path, staged, change } = self.view.diff_tabs[idx].kind.clone()
+            else {
+                idx += 1;
+                continue;
+            };
+            let (same, other) = if staged {
+                (&status.staged, &status.unstaged)
+            } else {
+                (&status.unstaged, &status.staged)
+            };
+            let target = find(same, &path)
+                .map(|c| (c, staged))
+                .or_else(|| find(other, &path).map(|c| (c, !staged)));
+            match target {
+                Some((new, side)) if side != staged || new.kind != change => {
+                    let kind = OverlayKind::Working {
+                        path: new.path.clone(),
+                        staged: side,
+                        change: new.kind,
+                    };
+                    let view = Box::new(crate::ui::features::DiffTool::working(
+                        repo.clone(),
+                        new,
+                        side,
+                        &self.ctx,
+                    ));
+                    self.view.diff_tabs[idx].kind = kind;
+                    self.view.diff_tabs[idx].view = view;
+                    idx += 1;
+                }
+                Some(_) => {
+                    idx += 1;
+                }
+                None => {
+                    self.view.diff_tabs.remove(idx);
+                    self.view.active_diff_tab = match self.view.active_diff_tab {
+                        Some(active) if active == idx => {
+                            if self.view.diff_tabs.is_empty() {
+                                None
+                            } else {
+                                Some(idx.min(self.view.diff_tabs.len() - 1))
+                            }
+                        }
+                        Some(active) if active > idx => Some(active - 1),
+                        other => other,
+                    };
+                }
             }
-            Some(_) => {}
-            None => self.view.overlay = None,
         }
     }
 
@@ -1671,12 +1717,14 @@ impl App {
             && !self.typing
             && !egui::Popup::is_any_open(ctx)
             && ctx.memory(|m| m.top_modal_layer().is_none());
-        let somewhere = self.view.overlay.is_some()
+        let somewhere = self.has_active_view()
             || self.page != Page::Graph
             || self.view.details.is_some();
         if free && somewhere && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             if self.view.overlay.is_some() {
                 self.close_overlay();
+            } else if let Some(idx) = self.view.active_diff_tab {
+                self.close_diff_tab(idx);
             } else if self.page != Page::Graph {
                 self.go(Page::Graph);
             } else {
@@ -1700,10 +1748,10 @@ impl App {
             )
             .show(ui, |ui| self.toolbar_ui(ui));
         self.banner_ui(ui);
-        let commit_file = |o: &Overlay| matches!(o.kind, OverlayKind::CommitFile { .. });
+        let commit_file = |k: &OverlayKind| matches!(k, OverlayKind::CommitFile { .. });
         if self.page == Page::Graph
             && self.view.details.is_some()
-            && self.view.overlay.as_ref().is_none_or(commit_file)
+            && self.active_overlay_kind().is_none_or(commit_file)
         {
             Panel::bottom("details")
                 .resizable(true)
@@ -1716,7 +1764,7 @@ impl App {
                 )
                 .show(ui, |ui| self.details_ui(ui));
         }
-        let page = self.view.overlay.is_none()
+        let page = !self.has_active_view()
             && self.page != Page::Graph
             && self.page != Page::Files;
         let margin = if page { Margin::symmetric(14, 10) } else { Margin::ZERO };
@@ -1725,6 +1773,10 @@ impl App {
             .show(ui, |ui| {
                 if self.view.overlay.is_some() {
                     self.overlay_ui(ui);
+                    return;
+                }
+                if self.view.active_diff_tab.is_some() {
+                    self.diff_tab_ui(ui);
                     return;
                 }
                 match self.page {

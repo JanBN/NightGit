@@ -19,11 +19,12 @@ pub struct Details {
 
 impl App {
     pub(crate) fn details_ui(&mut self, ui: &mut egui::Ui) {
+        let open_kind = self.active_overlay_kind().cloned();
         let Some(details) = &self.view.details else { return };
         let p = Palette::of(ui);
         let commit = self.view.commits.iter().find(|c| c.hash == details.hash);
         let mut close = false;
-        let mut open_file: Option<(Vec<FileChange>, usize)> = None;
+        let mut open_file: Option<(Vec<FileChange>, usize, bool)> = None;
         let mut history = None;
         let mut blame = None;
         let mut reveal = None;
@@ -101,11 +102,11 @@ impl App {
                         }
                         Some(Ok(files)) => {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            let open = match self.view.overlay.as_ref().map(|o| &o.kind) {
+                            let open = match &open_kind {
                                 Some(OverlayKind::CommitFile { hash, path })
                                     if *hash == details.hash =>
                                 {
-                                    Some(path)
+                                    Some(path.clone())
                                 }
                                 _ => None,
                             };
@@ -206,7 +207,7 @@ impl App {
                                                     vec2(ui.available_width(), 24.0),
                                                     Sense::click(),
                                                 );
-                                                if open == Some(&file.path) {
+                                                if open.as_ref() == Some(&file.path) {
                                                     ui.painter().rect_filled(rect, 5.0, p.selected);
                                                 } else if response.hovered() {
                                                     ui.painter().rect_filled(rect, 5.0, p.hover);
@@ -220,13 +221,23 @@ impl App {
                                                     Some(old) => format!("{old} → {}", file.path),
                                                     None => file.path.clone(),
                                                 };
+                                                let tip = format!(
+                                                    "{tip}\nCtrl+Click or Middle-click to open in new tab"
+                                                );
                                                 let response = response.on_hover_text(tip);
-                                                if response.clicked() {
-                                                    open_file = Some((files.clone(), idx));
+                                                let cmd = ui.input(|i| i.modifiers.command);
+                                                if response.middle_clicked() {
+                                                    open_file = Some((files.clone(), idx, true));
+                                                } else if response.clicked() {
+                                                    open_file = Some((files.clone(), idx, cmd));
                                                 }
                                                 response.context_menu(|ui| {
                                                     if ui.button("Open diff").clicked() {
-                                                        open_file = Some((files.clone(), idx));
+                                                        open_file = Some((files.clone(), idx, false));
+                                                        ui.close();
+                                                    }
+                                                    if ui.button("Open diff in new tab").clicked() {
+                                                        open_file = Some((files.clone(), idx, true));
                                                         ui.close();
                                                     }
                                                     if ui.button("File history").clicked() {
@@ -514,8 +525,8 @@ impl App {
         if close {
             self.close_details();
         }
-        if let Some((files, index)) = open_file {
-            self.open_readonly_in_list(files, index, hash.clone());
+        if let Some((files, index, force_new_tab)) = open_file {
+            self.open_readonly_in_list_in_tab(files, index, hash.clone(), force_new_tab);
         }
         if let Some(repo) = self.selected().cloned() {
             if new_branch {

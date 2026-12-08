@@ -547,7 +547,7 @@ impl App {
         if self.view.repo_files.data.is_none() && !self.view.repo_files.loading {
             self.load_repo_files();
         }
-        if self.page != Page::Files || self.view.overlay.is_some() {
+        if self.page != Page::Files || self.has_active_view() {
             self.go(Page::Files);
         }
     }

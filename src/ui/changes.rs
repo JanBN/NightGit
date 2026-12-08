@@ -262,6 +262,7 @@ impl Changes {
 
 enum Action {
     Open(FileChange, bool),
+    OpenInNewTab(FileChange, bool),
     OpenFile(String),
     Reveal(String),
     Stage(Vec<FileChange>),
@@ -351,7 +352,7 @@ impl App {
         list.sync(status, state.revision, flat);
 
         let p = Palette::of(ui);
-        let open = match self.view.overlay.as_ref().map(|o| &o.kind) {
+        let open = match self.active_overlay_kind() {
             Some(OverlayKind::Working { path, staged, .. }) => Some((path.clone(), *staged)),
             _ => None,
         };
@@ -617,7 +618,9 @@ impl App {
                                     action = Some(Action::OpenFile(change.path.clone()));
                                 }
                             }
-                            if response.clicked() {
+                            if response.middle_clicked() {
+                                action = Some(Action::OpenInNewTab(change.clone(), staged));
+                            } else if response.clicked() {
                                 clicked = Some((index, ui.input(|i| i.modifiers)));
                             }
                             if response.drag_started() && writable {
@@ -630,7 +633,12 @@ impl App {
                                 Some(old) => format!("{old} → {}", change.path),
                                 None => change.path.clone(),
                             };
-                            response.on_hover_text(tip_path).context_menu(|ui| {
+                            let tip_full = if change.kind == ChangeKind::Conflicted {
+                                tip_path
+                            } else {
+                                format!("{tip_path}\nMiddle-click to open in new tab")
+                            };
+                            response.on_hover_text(tip_full).context_menu(|ui| {
                                 ui.set_min_width(190.0);
                                 let n = list.targets(section, *i).len();
                                 let many = if n > 1 { format!(" {n} files") } else { String::new() };
@@ -642,6 +650,10 @@ impl App {
                                 };
                                 if ui.button(first).clicked() {
                                     action = Some(Action::Open(change.clone(), staged));
+                                    ui.close();
+                                }
+                                if !conflicted && ui.button("Open diff in new tab").clicked() {
+                                    action = Some(Action::OpenInNewTab(change.clone(), staged));
                                     ui.close();
                                 }
                                 if ui.add_enabled(exists, egui::Button::new("Open file")).clicked()
@@ -840,6 +852,7 @@ impl App {
     fn changes_action(&mut self, repo: PathBuf, action: Action) {
         match action {
             Action::Open(change, staged) => self.open_change(change, staged),
+            Action::OpenInNewTab(change, staged) => self.open_change_in_tab(change, staged, true),
             Action::OpenFile(path) => self.jobs.open_file(repo.join(path)),
             Action::Reveal(path) => self.jobs.reveal_in_explorer(repo.join(path)),
             Action::Stage(files) => self.stage(repo, files),

@@ -195,6 +195,18 @@ impl App {
                         }
                     });
                 });
+                ui.add_space(4.0);
+                let mut open_new_tab = self.settings.open_diffs_in_new_tab;
+                if ui
+                    .checkbox(&mut open_new_tab, "Open diffs in new tab")
+                    .on_hover_text(
+                        "When off, clicking a file opens it in a single preview tab (italic). \
+                         Ctrl+Click or Middle-click always opens a permanent tab.",
+                    )
+                    .changed()
+                {
+                    self.settings.set_open_diffs_in_new_tab(open_new_tab);
+                }
 
                 ui.add_space(10.0);
                 ui.separator();

@@ -61,6 +61,44 @@ impl App {
                     self.open_command_palette();
                 }
                 ui.add_space(4.0);
+                if ui
+                    .button(RichText::new("Reflog").font(FontId::proportional(11.5)).color(p.text_dim))
+                    .on_hover_text("Where HEAD has been; recover lost commits")
+                    .clicked()
+                {
+                    self.open_reflog();
+                }
+                let uninit = self
+                    .view
+                    .submodule_list
+                    .items()
+                    .map_or(0, |list| {
+                        list.iter()
+                            .filter(|s| s.state == crate::git::SubmoduleState::Uninitialized)
+                            .count()
+                    });
+                if uninit > 0
+                    && ui
+                        .button(
+                            RichText::new(format!("Init submodules ({uninit})"))
+                                .font(FontId::proportional(11.5))
+                                .color(p.modified),
+                        )
+                        .on_hover_text("git submodule update --init --recursive")
+                        .clicked()
+                {
+                    self.run_op(
+                        repo.clone(),
+                        crate::ui::jobs::Op::SubmoduleUpdate {
+                            path: None,
+                            init: true,
+                            recursive: true,
+                            remote: false,
+                            force: false,
+                        },
+                    );
+                }
+                ui.add_space(4.0);
 
                 if let Some((_, az)) = self.view.azure_repo.clone() {
                     let mut az_url: Option<String> = None;
@@ -188,7 +226,7 @@ impl App {
                 }
 
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    let can_back = !self.view.nav_back.is_empty() || self.view.overlay.is_some();
+                    let can_back = !self.view.nav_back.is_empty() || self.has_active_view();
                     let can_fwd = !self.view.nav_forward.is_empty();
                     if ui
                         .add_enabled(can_back, egui::Button::new("◀").min_size(vec2(22.0, 22.0)))
@@ -223,7 +261,7 @@ impl App {
 
         // Row 2: navigation.
         self.tabs_ui(ui);
-        if self.page != Page::Graph || self.view.overlay.is_some() {
+        if self.page != Page::Graph || self.has_active_view() {
             return;
         }
         ui.add_space(5.0);
@@ -384,6 +422,7 @@ impl App {
         }
         if let Some(forward) = step {
             self.view.overlay = None;
+            self.view.active_diff_tab = None;
             self.view.graph.search_step(forward);
         }
     }

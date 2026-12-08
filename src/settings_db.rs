@@ -249,6 +249,8 @@ pub struct SettingsDb {
     path: Option<PathBuf>,
     pub theme_mode: ThemeMode,
     pub diff_side_by_side: bool,
+    /// Open clicked diff files in a permanent new tab instead of a preview tab.
+    pub open_diffs_in_new_tab: bool,
     pub ui_scale: f32,
     pub compact_mode: bool,
     /// Commit details panel shows changed files as a collapsible folder tree instead of flat.
@@ -271,6 +273,7 @@ impl Default for SettingsDb {
             path: None,
             theme_mode: ThemeMode::System,
             diff_side_by_side: false,
+            open_diffs_in_new_tab: false,
             ui_scale: 1.0,
             compact_mode: false,
             details_tree: false,
@@ -306,6 +309,9 @@ impl SettingsDb {
                 }
                 "diff_side_by_side" => {
                     store.diff_side_by_side = v == "1" || v == "true";
+                }
+                "open_diffs_in_new_tab" => {
+                    store.open_diffs_in_new_tab = v == "1" || v == "true";
                 }
                 "ui_scale" => {
                     if let Ok(s) = v.parse::<f32>()
@@ -375,6 +381,11 @@ impl SettingsDb {
     pub fn set_diff_side_by_side(&mut self, split: bool) {
         self.diff_side_by_side = split;
         self.save_pref("diff_side_by_side", if split { "1" } else { "0" });
+    }
+
+    pub fn set_open_diffs_in_new_tab(&mut self, new_tab: bool) {
+        self.open_diffs_in_new_tab = new_tab;
+        self.save_pref("open_diffs_in_new_tab", if new_tab { "1" } else { "0" });
     }
 
     pub fn set_ui_scale(&mut self, scale: f32) {

@@ -106,14 +106,14 @@ impl App {
         }
         let selected = self.view.stash_selected.clone();
         let idle = self.repos.get(&repo).is_some_and(|s| s.task.is_none());
-        let opened = match self.view.overlay.as_ref().map(|o| &o.kind) {
+        let opened = match self.active_overlay_kind() {
             Some(OverlayKind::CommitFile { path, .. }) => Some(path.clone()),
             _ => None,
         };
 
         let mut pick = None;
         let mut action: Option<(Action, Stash)> = None;
-        let mut open: Option<(Vec<crate::model::FileChange>, usize, String)> = None;
+        let mut open: Option<(Vec<crate::model::FileChange>, usize, String, bool)> = None;
         let mut reveal: Option<String> = None;
         let height = ui.available_height();
         let avail_w = ui.available_width();
@@ -240,13 +240,23 @@ impl App {
                                 ui.painter().rect_filled(rect, 5.0, p.hover);
                             }
                             widgets::file_row(ui, rect, file, 0.0);
-                            let response = response.on_hover_text(&file.path);
-                            if response.clicked() {
-                                open = Some((files.clone(), row_idx, stash.hash.clone()));
+                            let response = response.on_hover_text(format!(
+                                "{}\nCtrl+Click or Middle-click to open in new tab",
+                                file.path
+                            ));
+                            let cmd = ui.input(|i| i.modifiers.command);
+                            if response.middle_clicked() {
+                                open = Some((files.clone(), row_idx, stash.hash.clone(), true));
+                            } else if response.clicked() {
+                                open = Some((files.clone(), row_idx, stash.hash.clone(), cmd));
                             }
                             response.context_menu(|ui| {
                                 if ui.button("Open diff").clicked() {
-                                    open = Some((files.clone(), row_idx, stash.hash.clone()));
+                                    open = Some((files.clone(), row_idx, stash.hash.clone(), false));
+                                    ui.close();
+                                }
+                                if ui.button("Open diff in new tab").clicked() {
+                                    open = Some((files.clone(), row_idx, stash.hash.clone(), true));
                                     ui.close();
                                 }
                                 ui.separator();
@@ -270,8 +280,8 @@ impl App {
         {
             self.select_stash(hash);
         }
-        if let Some((files, index, hash)) = open {
-            self.open_readonly_in_list(files, index, hash);
+        if let Some((files, index, hash, force_new_tab)) = open {
+            self.open_readonly_in_list_in_tab(files, index, hash, force_new_tab);
         }
         if let Some(path) = reveal {
             self.jobs.reveal_in_explorer(repo.join(path));

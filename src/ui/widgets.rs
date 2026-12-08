@@ -467,6 +467,103 @@ pub fn tab(ui: &mut Ui, label: &str, count: usize, selected: bool) -> Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Closable diff tab styled as a tab card; preview tabs are rendered in italics.
+/// Returns `(tab_response, close_clicked)`.
+pub fn diff_tab(ui: &mut Ui, label: &str, selected: bool, preview: bool) -> (Response, bool) {
+    let p = Palette::of(ui);
+    let color = if selected { p.text } else { p.text_dim };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        label,
+        0.0,
+        egui::TextFormat {
+            font_id: if preview {
+                FontId::proportional(12.0)
+            } else {
+                crate::ui::fonts::semibold(12.0)
+            },
+            color,
+            italics: preview,
+            ..Default::default()
+        },
+    );
+    let galley = ui.painter().layout_job(job);
+    let close_w = 16.0;
+    let pad_left = 10.0;
+    let pad_right = 6.0;
+    let total_w = pad_left + galley.size().x + 6.0 + close_w + pad_right;
+    let (rect, response) = ui.allocate_exact_size(vec2(total_w, 30.0), Sense::click());
+    let card = Rect::from_min_max(
+        pos2(rect.left() + 1.0, rect.top() + 3.0),
+        pos2(rect.right() - 1.0, rect.bottom()),
+    );
+    let tab_radius = egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 };
+
+    let close_rect = Rect::from_center_size(
+        pos2(card.right() - pad_right - close_w * 0.5, card.center().y),
+        vec2(16.0, 16.0),
+    );
+    let close_resp = ui.interact(close_rect, response.id.with("close"), Sense::click());
+    let tab_hovered = response.hovered() || close_resp.hovered();
+
+    let bg = if selected {
+        p.bg
+    } else if tab_hovered {
+        p.hover
+    } else {
+        p.sidebar_bg.gamma_multiply(0.8)
+    };
+    ui.painter().rect_filled(card, tab_radius, bg);
+    let border_col = if selected { p.border } else { p.border.gamma_multiply(0.55) };
+    ui.painter().rect_stroke(
+        card,
+        tab_radius,
+        Stroke::new(1.0, border_col),
+        egui::StrokeKind::Inside,
+    );
+
+    if selected {
+        // Accent bar along the top of the active diff tab and blend bottom into content.
+        let top_bar = Rect::from_min_max(
+            pos2(card.left() + 1.0, card.top()),
+            pos2(card.right() - 1.0, card.top() + 2.0),
+        );
+        ui.painter().rect_filled(top_bar, 1.0, p.accent);
+        ui.painter().line_segment(
+            [pos2(card.left() + 1.0, card.bottom()), pos2(card.right() - 1.0, card.bottom())],
+            Stroke::new(1.5, p.bg),
+        );
+    }
+
+    ui.painter().galley(
+        pos2(card.left() + pad_left, card.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+
+    if close_resp.hovered() {
+        ui.painter().rect_filled(close_rect, 4.0, p.border);
+    }
+    let x_color = if close_resp.hovered() {
+        p.text
+    } else if selected || tab_hovered {
+        p.text_dim
+    } else {
+        p.text_dim.gamma_multiply(0.65)
+    };
+    let c = close_rect.center();
+    let r = 3.2;
+    ui.painter().line_segment([pos2(c.x - r, c.y - r), pos2(c.x + r, c.y + r)], Stroke::new(1.3, x_color));
+    ui.painter().line_segment([pos2(c.x + r, c.y - r), pos2(c.x - r, c.y + r)], Stroke::new(1.3, x_color));
+
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, label)
+    });
+    let close_clicked = close_resp.clicked();
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    (response, close_clicked)
+}
+
 /// Small tinted label starting at `left`; returns the width used including a gap.
 pub fn pill(painter: &Painter, left: f32, center_y: f32, text: &str, color: Color32) -> f32 {
     let galley = painter.layout_no_wrap(text.to_owned(), crate::ui::fonts::semibold(10.5), color);
