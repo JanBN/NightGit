@@ -1,0 +1,41 @@
+name: macOS
+
+on:
+  push:
+    branches: [macos]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+
+      - name: Test
+        run: bash scripts/macos/ci-run.sh "cargo test" cargo test
+
+      - name: Build universal app and DMG
+        run: bash scripts/macos/ci-run.sh "build.sh" bash scripts/macos/build.sh --universal
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NightGit-macos-universal
+          path: dist/*.dmg
+          if-no-files-found: error

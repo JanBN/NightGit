@@ -41,7 +41,7 @@ impl App {
                 collapse = widgets::icon_button(
                     ui,
                     Icon::Close,
-                    "Hide Source Control sidebar (Ctrl+2)",
+                    &crate::platform::keys("Hide Source Control sidebar (Ctrl+2)"),
                 )
                 .clicked();
                 let (icon, tip) = if flat {
@@ -127,7 +127,7 @@ impl App {
                     item(ui, "Undo last commit…", has_commit, Action::Confirm(Op::UndoCommit));
                     item(ui, "Stash with options…", can_write, Action::StashDialog);
                     ui.separator();
-                    item(ui, "Switch branch…  (Ctrl+Shift+B)", true, Action::Switcher);
+                    item(ui, &crate::platform::keys("Switch branch…  (Ctrl+Shift+B)"), true, Action::Switcher);
                     item(ui, "Manage branches", true, Action::Go(Page::Branches));
                     item(ui, "Remotes and tags", true, Action::Go(Page::Remotes));
                     item(ui, "Reflog", true, Action::Reflog);
@@ -165,7 +165,7 @@ impl App {
                     let label = label.interact(Sense::click());
                     if label
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(format!("Switch branch (Ctrl+Shift+B)\n{name}\n{upstream}"))
+                        .on_hover_text(crate::platform::keys(&format!("Switch branch (Ctrl+Shift+B)\n{name}\n{upstream}")))
                         .clicked()
                     {
                         action = Some(Action::Switcher);
@@ -247,7 +247,7 @@ impl App {
         let can_commit = state.allows(&Op::StageAll)
             && (!status.staged.is_empty() || !status.unstaged.is_empty() || state.amend);
         let can_push = state.net.is_none() && !status.detached;
-        let hint = format!("Message (Ctrl+Enter to commit on {})", status.branch);
+        let hint = crate::platform::keys(&format!("Message (Ctrl+Enter to commit on {})", status.branch));
         let mut amend = state.amend;
         let mut commit = (ui.memory(|m| m.has_focus(message_id))
             && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)))

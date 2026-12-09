@@ -64,7 +64,7 @@ fn menu(ui: &mut egui::Ui, t: &Worktree, out: &mut Option<Action>) {
         ui.ctx().copy_text(t.path.display().to_string());
         ui.close();
     }
-    if ui.button("Reveal in File Explorer").clicked() {
+    if ui.button(crate::platform::REVEAL).clicked() {
         *out = Some(Action::Reveal(path()));
         ui.close();
     }

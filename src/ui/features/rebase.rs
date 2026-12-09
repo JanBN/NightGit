@@ -756,10 +756,10 @@ impl RebaseEditor {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             ui.add_space(2.0);
             ui.label(
-                RichText::new(
+                RichText::new(crate::platform::keys(
                     "   Applied from top (oldest) to bottom. Drag to reorder, Alt+↑/↓ to move, \
                      P R S F D to choose the action.",
-                )
+                ))
                 .color(p.text_dim)
                 .size(TextSize::SM),
             );

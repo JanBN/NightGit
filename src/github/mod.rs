@@ -4,8 +4,11 @@ pub mod api;
 pub mod auth;
 
 use std::collections::BTreeSet;
+#[cfg(windows)]
 use std::ffi::OsStr;
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
 use std::ptr;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -302,6 +305,7 @@ pub fn detect_repo(repo_path: &std::path::Path, custom_hosts: &[String]) -> Opti
 }
 
 /// Open a URL in the user's default browser using ShellExecuteW.
+#[cfg(windows)]
 pub fn open_in_browser(url: &str) -> Result<(), String> {
     let url = url.trim();
     if !(url.starts_with("https://") || url.starts_with("http://")) {
@@ -336,6 +340,20 @@ pub fn open_in_browser(url: &str) -> Result<(), String> {
         Err(format!("Failed to open browser (ShellExecuteW returned {res})."))
     } else {
         Ok(())
+    }
+}
+
+/// Open a URL in the user's default browser.
+#[cfg(target_os = "macos")]
+pub fn open_in_browser(url: &str) -> Result<(), String> {
+    let url = url.trim();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Refusing to open non-HTTP(S) URL.".into());
+    }
+    match std::process::Command::new("/usr/bin/open").arg(url).status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("Failed to open browser ({status}).")),
+        Err(e) => Err(format!("Failed to open browser: {e}")),
     }
 }
 

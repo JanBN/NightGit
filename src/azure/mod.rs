@@ -4,8 +4,11 @@ pub mod api;
 pub mod auth;
 
 use std::collections::BTreeSet;
+#[cfg(windows)]
 use std::ffi::OsStr;
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
 use std::ptr;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -371,10 +374,12 @@ pub fn open_in_browser(url: &str) -> Result<(), String> {
     shell_open(url).map_err(|e| format!("Could not open browser: {e}"))
 }
 
+#[cfg(windows)]
 fn wide_z(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
 fn shell_open(target: &str) -> std::io::Result<()> {
     #[link(name = "shell32")]
     unsafe extern "system" {
@@ -403,6 +408,16 @@ fn shell_open(target: &str) -> std::io::Result<()> {
         Ok(())
     } else {
         Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn shell_open(target: &str) -> std::io::Result<()> {
+    let status = std::process::Command::new("/usr/bin/open").arg(target).status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("open failed ({status})")))
     }
 }
 

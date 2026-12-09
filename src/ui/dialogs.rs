@@ -1046,7 +1046,7 @@ impl App {
                     ui.checkbox(recurse_submodules, "Include submodules (--recurse-submodules)").pointer();
                     can_confirm = !url.trim().is_empty()
                         && !name.trim().is_empty()
-                        && Path::new(parent.trim()).is_absolute();
+                        && crate::platform::expand_home(parent.trim()).is_absolute();
                     enter_confirms = true;
                 }
                 Dialog::CreatePullRequest {
@@ -1135,7 +1135,7 @@ impl App {
                 Dialog::Init { path } => {
                     note(ui, "Runs git init in this folder (created if needed).", p.text_dim);
                     browse = folder_input(ui, path, "Folder").1;
-                    can_confirm = Path::new(path.trim()).is_absolute();
+                    can_confirm = crate::platform::expand_home(path.trim()).is_absolute();
                     enter_confirms = true;
                 }
                 Dialog::SubmoduleAdd { url, path, path_edited, branch, .. } => {
@@ -1407,7 +1407,7 @@ impl App {
                     TreeMode::NewBranch => WorktreeTarget::NewBranch { name, start },
                     TreeMode::Detached => WorktreeTarget::Detached(start.trim().to_owned()),
                 };
-                let path = PathBuf::from(path.trim());
+                let path = crate::platform::expand_home(path.trim());
                 self.run_op(repo, Op::WorktreeAdd { path, target })
             }
             Dialog::WorktreeRemove { repo, path, force, .. } => {
@@ -1435,7 +1435,7 @@ impl App {
                 self.run_op(repo, op)
             }
             Dialog::Clone { url, parent, name, recurse_submodules, .. } => {
-                let dest = Path::new(parent.trim()).join(name.trim());
+                let dest = crate::platform::expand_home(parent.trim()).join(name.trim());
                 self.cloning += 1;
                 self.toasts.push(ToastKind::Info, format!("Cloning into {}", name.trim()), "");
                 self.jobs.clone_repo(url.trim().to_owned(), dest, recurse_submodules);
@@ -1486,7 +1486,7 @@ impl App {
                     },
                 );
             }
-            Dialog::Init { path } => self.jobs.init_repo(PathBuf::from(path.trim())),
+            Dialog::Init { path } => self.jobs.init_repo(crate::platform::expand_home(path.trim())),
             Dialog::SubmoduleAdd { repo, url, path, branch, .. } => {
                 let branch = (!branch.trim().is_empty()).then(|| branch.trim().to_owned());
                 self.run_op(

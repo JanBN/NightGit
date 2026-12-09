@@ -855,7 +855,7 @@ impl App {
                 ui.add_space(Space::XS);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.view.files.filter)
-                        .hint_text("Filter files…  (Ctrl+P)")
+                        .hint_text(crate::platform::keys("Filter files…  (Ctrl+P)"))
                         .desired_width(f32::INFINITY)
                         .margin(egui::Margin::symmetric(8, 5)),
                 );
@@ -950,7 +950,7 @@ impl App {
                     widgets::empty_state(
                         ui,
                         "Select a file to inspect",
-                        "Pick a file from the tree on the left, or press Ctrl+P to search.",
+                        &crate::platform::keys("Pick a file from the tree on the left, or press Ctrl+P to search."),
                     );
                     return;
                 };

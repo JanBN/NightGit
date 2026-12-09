@@ -1,14 +1,15 @@
 //! Author avatars with Gravatar / GitHub noreply lookup, disk cache, and initials fallback.
 use crate::config::config_dir;
+use crate::platform::CommandNoWindow;
 use egui::{Color32, ColorImage, Context, FontId, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 use std::collections::{HashMap, HashSet};
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+// The system's own curl on both.
+const CURL: &str = if cfg!(windows) { "curl.exe" } else { "/usr/bin/curl" };
 
 enum Entry {
     Pending,
@@ -151,12 +152,12 @@ fn load_or_fetch(urls: &[String], cache_path: Option<&std::path::Path>) -> Optio
         return Some(img);
     }
     for url in urls {
-        let Ok(out) = Command::new("curl.exe")
+        let Ok(out) = Command::new(CURL)
             .args(["-sL", "--max-time", "4", "-f", url])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
+            .no_window()
             .output()
         else {
             continue;

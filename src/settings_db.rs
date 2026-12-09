@@ -2,10 +2,12 @@
 //! theme mode (system/dark/light), diff layout (side-by-side/inline), and custom keyboard shortcuts.
 use crate::app::path_key;
 use crate::config::config_dir;
+use crate::platform::MAC;
 use egui::{Key, Modifiers, ThemePreference};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::sync::OnceLock;
 
 const DB_FILE: &str = "settings.db";
@@ -76,11 +78,18 @@ impl KeyBinding {
 
     pub fn format(self) -> String {
         let mut parts = Vec::new();
-        if self.modifiers.command || self.modifiers.ctrl {
+        if MAC {
+            if self.modifiers.ctrl {
+                parts.push("Ctrl".to_string());
+            }
+            if self.modifiers.command || self.modifiers.mac_cmd {
+                parts.push("Cmd".to_string());
+            }
+        } else if self.modifiers.command || self.modifiers.ctrl {
             parts.push("Ctrl".to_string());
         }
         if self.modifiers.alt {
-            parts.push("Alt".to_string());
+            parts.push(if MAC { "Option" } else { "Alt" }.to_string());
         }
         if self.modifiers.shift {
             parts.push("Shift".to_string());
@@ -94,6 +103,8 @@ impl KeyBinding {
         let mut key = None;
         for part in s.split('+').map(str::trim).filter(|p| !p.is_empty()) {
             match part.to_ascii_lowercase().as_str() {
+                // On macOS "Ctrl" is the physical Control key, distinct from Cmd.
+                "ctrl" if MAC => modifiers |= Modifiers::CTRL,
                 "ctrl" | "cmd" | "command" => modifiers |= Modifiers::COMMAND,
                 "alt" | "opt" | "option" => modifiers |= Modifiers::ALT,
                 "shift" => modifiers |= Modifiers::SHIFT,
@@ -216,6 +227,10 @@ impl ShortcutAction {
     }
 
     pub fn default_binding(self) -> KeyBinding {
+        // F5 needs Fn on Mac keyboards.
+        if MAC && self == Self::Refresh {
+            return KeyBinding::new(Modifiers::COMMAND, Key::R);
+        }
         const CMD: Modifiers = Modifiers::COMMAND;
         const CMD_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
         const ALT: Modifiers = Modifiers::ALT;
@@ -520,7 +535,8 @@ impl SettingsDb {
     }
 }
 
-/// Minimal dynamic loader for Windows' built-in `winsqlite3.dll` (no C compiler required).
+/// Minimal binding to the SQLite that ships with the OS: `winsqlite3.dll` (loaded dynamically, no
+/// C compiler required) on Windows, the system libsqlite3 on macOS.
 struct SqliteApi {
     open: unsafe extern "C" fn(*const c_char, *mut *mut c_void) -> c_int,
     close: unsafe extern "C" fn(*mut c_void) -> c_int,
@@ -532,12 +548,14 @@ struct SqliteApi {
     finalize: unsafe extern "C" fn(*mut c_void) -> c_int,
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LoadLibraryA(name: *const c_char) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
 }
 
+#[cfg(windows)]
 fn sqlite_api() -> Option<&'static SqliteApi> {
     static API: OnceLock<Option<SqliteApi>> = OnceLock::new();
     API.get_or_init(|| unsafe {
@@ -566,6 +584,34 @@ fn sqlite_api() -> Option<&'static SqliteApi> {
         })
     })
     .as_ref()
+}
+
+#[cfg(not(windows))]
+#[link(name = "sqlite3")]
+unsafe extern "C" {
+    fn sqlite3_open(path: *const c_char, db: *mut *mut c_void) -> c_int;
+    fn sqlite3_close(db: *mut c_void) -> c_int;
+    fn sqlite3_exec(db: *mut c_void, sql: *const c_char, cb: *mut c_void, arg: *mut c_void, err: *mut *mut c_char) -> c_int;
+    fn sqlite3_prepare_v2(db: *mut c_void, sql: *const c_char, len: c_int, stmt: *mut *mut c_void, tail: *mut *const c_char) -> c_int;
+    fn sqlite3_bind_text(stmt: *mut c_void, i: c_int, text: *const c_char, len: c_int, dtor: *const c_void) -> c_int;
+    fn sqlite3_step(stmt: *mut c_void) -> c_int;
+    fn sqlite3_column_text(stmt: *mut c_void, col: c_int) -> *const c_char;
+    fn sqlite3_finalize(stmt: *mut c_void) -> c_int;
+}
+
+#[cfg(not(windows))]
+fn sqlite_api() -> Option<&'static SqliteApi> {
+    static API: SqliteApi = SqliteApi {
+        open: sqlite3_open,
+        close: sqlite3_close,
+        exec: sqlite3_exec,
+        prepare_v2: sqlite3_prepare_v2,
+        bind_text: sqlite3_bind_text,
+        step: sqlite3_step,
+        column_text: sqlite3_column_text,
+        finalize: sqlite3_finalize,
+    };
+    Some(&API)
 }
 
 struct SqliteDb {
@@ -818,8 +864,11 @@ pub fn capture_key_press(ctx: &egui::Context) -> Option<KeyBinding> {
     ];
     ctx.input(|i| {
         let mut mods = Modifiers::NONE;
-        if i.modifiers.command || i.modifiers.ctrl {
+        if i.modifiers.command || (!MAC && i.modifiers.ctrl) {
             mods |= Modifiers::COMMAND;
+        }
+        if MAC && i.modifiers.ctrl {
+            mods |= Modifiers::CTRL;
         }
         if i.modifiers.alt {
             mods |= Modifiers::ALT;
@@ -885,5 +934,20 @@ mod tests {
         assert!(reloaded.is_favorite_branch(&repo, "develop"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod mac_tests {
+    use super::*;
+
+    #[test]
+    fn mac_bindings_distinguish_cmd_and_ctrl() {
+        let cmd = KeyBinding::new(Modifiers::COMMAND | Modifiers::ALT, Key::R);
+        assert_eq!(cmd.format(), "Cmd+Option+R");
+        assert_eq!(KeyBinding::parse("Cmd+Option+R"), Some(cmd));
+        let ctrl = KeyBinding::new(Modifiers::CTRL, Key::R);
+        assert_eq!(ctrl.format(), "Ctrl+R");
+        assert_eq!(KeyBinding::parse("Ctrl+R"), Some(ctrl));
     }
 }

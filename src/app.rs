@@ -345,7 +345,7 @@ impl App {
             app.select(&cc.egui_ctx, path);
         }
         app.refresh_all();
-        if let Some(arg) = std::env::args_os().nth(1) {
+        if let Some(arg) = std::env::args_os().nth(1).filter(|a| !a.to_string_lossy().starts_with("-psn_")) {
             app.jobs.add_repo(PathBuf::from(arg), true);
         }
         app
@@ -1512,7 +1512,7 @@ impl App {
                 Icon::Folder,
                 self.config.show_repos,
                 0,
-                "Repositories (Ctrl+1)",
+                &crate::platform::keys("Repositories (Ctrl+1)"),
             )
             .clicked()
             {
@@ -1526,7 +1526,7 @@ impl App {
                     Icon::Tree,
                     self.config.show_scm,
                     changes,
-                    "Source Control (Ctrl+2)",
+                    &crate::platform::keys("Source Control (Ctrl+2)"),
                 )
                 .clicked()
                 {
@@ -1554,7 +1554,7 @@ impl App {
 
                 if !self.config.show_repos || (has_repo && !self.config.show_scm) {
                     ui.add_space(Space::XS);
-                    if widgets::icon_button(ui, Icon::ChevronRight, "Show all sidebars (Ctrl+B)")
+                    if widgets::icon_button(ui, Icon::ChevronRight, &crate::platform::keys("Show all sidebars (Ctrl+B)"))
                         .clicked()
                     {
                         self.config.show_repos = true;
@@ -1689,12 +1689,18 @@ impl App {
             self.apply_theme(ctx);
         }
         // Navigation Back / Forward (Alt+Left / Alt+Right or mouse Extra1 / Extra2).
+        let (nav_mods, back_key, forward_key) = if crate::platform::MAC {
+            // Option+arrows move by word in text fields.
+            (Modifiers::COMMAND, Key::OpenBracket, Key::CloseBracket)
+        } else {
+            (Modifiers::ALT, Key::ArrowLeft, Key::ArrowRight)
+        };
         let back = ctx.input_mut(|i| {
-            i.consume_key(Modifiers::ALT, Key::ArrowLeft)
+            i.consume_key(nav_mods, back_key)
                 || i.pointer.button_pressed(egui::PointerButton::Extra1)
         });
         let forward = ctx.input_mut(|i| {
-            i.consume_key(Modifiers::ALT, Key::ArrowRight)
+            i.consume_key(nav_mods, forward_key)
                 || i.pointer.button_pressed(egui::PointerButton::Extra2)
         });
         if back {
@@ -1904,7 +1910,7 @@ impl App {
                         ("Quick Switch Repository", switch_sc.as_str()),
                         ("Toggle Repositories Sidebar", repos_sc.as_str()),
                         ("Settings", settings_sc.as_str()),
-                        ("UI Zoom", "Ctrl + / - / 0"),
+                        ("UI Zoom", crate::platform::pick("Ctrl + / - / 0", "Cmd + / - / 0")),
                         ("Drag & Drop", "Drop any repo folder here"),
                     ] {
                         ui.horizontal(|ui| {

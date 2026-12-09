@@ -122,7 +122,7 @@ fn tree(
         }
         let dir = files[below[0]].path[..end].to_owned();
         let open = !folded.contains(&(section, dir.clone()));
-        let label = dir[prefix..].replace('/', "\\");
+        let label = dir[prefix..].replace('/', std::path::MAIN_SEPARATOR_STR);
         let kind = RowKind::Folder { dir, label, files: below.clone(), open };
         rows.push(Row { section, depth, kind });
         if open {
@@ -530,7 +530,7 @@ impl App {
                                     ui.ctx().copy_text(dir.clone());
                                     ui.close();
                                 }
-                                if ui.button("Reveal in File Explorer").clicked() {
+                                if ui.button(crate::platform::REVEAL).clicked() {
                                     action = Some(Action::Reveal(dir.clone()));
                                     ui.close();
                                 }
@@ -713,7 +713,7 @@ impl App {
                                     ui.ctx().copy_text(change.path.clone());
                                     ui.close();
                                 }
-                                if ui.button("Reveal in File Explorer").clicked() {
+                                if ui.button(crate::platform::REVEAL).clicked() {
                                     action = Some(Action::Reveal(change.path.clone()));
                                     ui.close();
                                 }
@@ -941,7 +941,7 @@ mod tests {
                     RowKind::Folder { label, .. } => format!("[{label}]"),
                     RowKind::File(i) => widgets::split_path(&c.list(r.section)[*i].path).1.into(),
                 };
-                format!("{}{text}", " ".repeat(r.depth))
+                format!("{}{text}", " ".repeat(r.depth)).replace(std::path::MAIN_SEPARATOR, "/")
             })
             .collect()
     }
@@ -963,7 +963,7 @@ mod tests {
             [
                 "Staged Changes",
                 "Changes",
-                "[src\\Services\\CustomerSpecific]",
+                "[src/Services/CustomerSpecific]",
                 " a.cs",
                 " b.cs",
                 "[web]",

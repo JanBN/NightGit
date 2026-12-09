@@ -25,6 +25,10 @@ impl RepoWatch {
         let shared = flags.clone();
         // The watcher lives on its own thread so that setup and teardown never stall the UI.
         std::thread::spawn(move || {
+            // FSEvents reports real paths, so a repository behind a symlink must be resolved.
+            #[cfg(target_os = "macos")]
+            let root = std::fs::canonicalize(&repo).unwrap_or_else(|_| repo.clone());
+            #[cfg(not(target_os = "macos"))]
             let root = repo.clone();
             let handler = move |event: notify::Result<notify::Event>| {
                 let Ok(event) = event else { return };

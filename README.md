@@ -2,7 +2,7 @@
 
 **A totally vibe coded, blazingly fast™ git client written in Rust. Built in one night.** 🌙🦀
 
-A native desktop GUI for Windows, built with [egui](https://github.com/emilk/egui). No Electron, no web view, just your system `git` and a lot of prompting.
+A native desktop GUI for Windows and macOS, built with [egui](https://github.com/emilk/egui). No Electron, no web view, just your system `git` and a lot of prompting.
 
 ![NightGit in light and dark theme](docs/screenshot.png)
 
@@ -40,14 +40,14 @@ A native desktop GUI for Windows, built with [egui](https://github.com/emilk/egu
 
 **Quality of life**
 - Light, dark and system theme, UI zoom and compact density
-- Command palette (`Ctrl+K`), quick file open (`Ctrl+P`), rebindable shortcuts
+- Command palette (`Ctrl+K`), quick file open (`Ctrl+P`), rebindable shortcuts (`Cmd` instead of `Ctrl` on macOS)
 - Open a repository in VS Code, Cursor, Antigravity, Claude Code, Terminal or Explorer
 - Git activity console, so you can see what it actually runs
 
 ## Requirements
 
-- Windows (for macOS and Linux see [below](#macos-and-linux))
-- [Git](https://git-scm.com/download/win) available on `PATH`
+- Windows 10 or newer, or macOS 11 or newer (Apple Silicon or Intel); Linux is not supported, see [below](#macos-and-linux)
+- [Git](https://git-scm.com/download/win) available on `PATH` (on macOS it comes with the Xcode Command Line Tools)
 - [Rust](https://rustup.rs) 1.96 or newer, to build it
 
 ## Build
@@ -80,22 +80,29 @@ You can pass a repository path to open it right away:
 
 ### macOS and Linux
 
-> **Not supported yet.** Nobody has built NightGit there, and the current code will not compile: it calls Windows APIs directly. The UI toolkit is cross-platform, so a port should be doable.
+> **macOS is new and unsigned.** It builds and runs on Apple Silicon and Intel, but it has had far less testing than Windows, and the app is not notarized by Apple. **Linux is still not supported.**
 
-What a port has to replace:
+On macOS:
 
-- Saved tokens (Windows Credential Manager)
-- Settings database loading (`winsqlite3.dll`) and the settings folder (`%APPDATA%`)
-- Opening links, and opening a repository in external tools
-- Windows-only process and file flags
+- Settings live in `~/Library/Application Support/NightGit`
+- Tokens saved in Settings are stored in the macOS Keychain
+- Shortcuts use `Cmd` instead of `Ctrl`
 
-Once that is done, building should be the usual:
+You need the Xcode Command Line Tools (`xcode-select --install`) and [Rust](https://rustup.rs) 1.96 or newer. One command checks that, offers to install what is missing, then builds and starts the app:
 
 ```sh
-cargo build --release
+bash scripts/macos/run.sh
 ```
 
-The binary would be `target/release/nightgit`. You need Git and Rust; on macOS also the Xcode Command Line Tools, and on Linux a C toolchain, `pkg-config` and the OpenSSL development package.
+To build a disk image for Apple Silicon and Intel (`dist/NightGit-<version>-macos-universal.dmg`):
+
+```sh
+bash scripts/macos/build.sh
+```
+
+Because the app is only ad-hoc signed, macOS blocks a downloaded copy at first. Open it via System Settings → Privacy & Security → *Open Anyway*, or run `xattr -dr com.apple.quarantine /Applications/NightGit.app`. Details, a test checklist and troubleshooting (in Slovak): [MACOS.md](MACOS.md).
+
+On Linux, the UI toolkit is cross-platform, but nobody has ported the rest yet.
 
 ### Versioning
 
@@ -109,6 +116,8 @@ The version lives in one place, `version` in `Cargo.toml`, and is shown at the b
 | `build.bat nobump` | none |
 
 A failed build leaves the version unchanged. To release, update the changelog, commit, and tag the commit `vX.Y.Z`.
+
+On macOS, `bash scripts/macos/release.sh [minor|patch|major|nobump]` (default `minor`) does all of that: it bumps the version, tests, builds the DMG, merges into `master`, tags, pushes and creates the GitHub release. It asks before anything is pushed.
 
 ### Tests
 
@@ -127,11 +136,11 @@ Local git features need no account. For the integrations, NightGit uses the firs
 | GitHub | Token saved in Settings, GitHub CLI (`gh`), Git Credential Manager |
 | Azure DevOps | PAT saved in Settings, Git Credential Manager, Azure CLI (`az`) |
 
-Tokens saved in Settings are stored in Windows Credential Manager.
+Tokens saved in Settings are stored in Windows Credential Manager, or in the Keychain on macOS.
 
 ## Where settings live
 
-Settings are stored in `%APPDATA%\NightGit`. Set `NIGHTGIT_CONFIG_DIR` to use a different folder.
+Settings are stored in `%APPDATA%\NightGit` on Windows and in `~/Library/Application Support/NightGit` on macOS. Set `NIGHTGIT_CONFIG_DIR` to use a different folder.
 
 Commit author avatars are looked up on Gravatar and GitHub and cached on disk.
 

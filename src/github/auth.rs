@@ -1,18 +1,20 @@
 //! GitHub authentication:
-//! 1. Saved Personal Access Token in Windows Credential Manager (`CredReadW` / `CredWriteW`).
+//! 1. Saved Personal Access Token in Windows Credential Manager (`CredReadW` / `CredWriteW`)
+//!    or in the macOS Keychain.
 //! 2. GitHub CLI (`gh auth token --hostname <host>`).
 //! 3. Git Credential Manager (`git credential fill` with `GIT_TERMINAL_PROMPT=0`).
 use super::GitHubRepo;
+use crate::platform::CommandNoWindow;
+#[cfg(windows)]
 use std::ffi::OsStr;
 use std::io::Write;
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
+#[cfg(windows)]
 use std::ptr;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthSource {
@@ -25,6 +27,7 @@ pub enum AuthSource {
 impl AuthSource {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::SavedToken if cfg!(target_os = "macos") => "Saved Token (macOS Keychain)",
             Self::SavedToken => "Saved Token (Windows Credential Manager)",
             Self::GitHubCli => "GitHub CLI (gh)",
             Self::GitCredentialManager => "Git Credential Manager",
@@ -83,16 +86,35 @@ pub fn cred_target(host: &str) -> String {
 }
 
 pub fn has_saved_token(host: &str) -> bool {
-    read_token(host).is_some()
+    #[cfg(windows)]
+    {
+        read_token(host).is_some()
+    }
+    // Looks for the item only: reading the secret may prompt the user, and the
+    // settings window asks on every frame.
+    #[cfg(target_os = "macos")]
+    {
+        use security_framework::item::{ItemClass, ItemSearchOptions};
+        ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .service(&cred_target(host))
+            .account(KEYCHAIN_ACCOUNT)
+            .load_attributes(true)
+            .search()
+            .is_ok()
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Windows Credential Manager (advapi32.dll)
 // ---------------------------------------------------------------------------
 
+#[cfg(windows)]
 const CRED_TYPE_GENERIC: u32 = 1;
+#[cfg(windows)]
 const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
 
+#[cfg(windows)]
 #[repr(C)]
 struct CredentialW {
     flags: u32,
@@ -109,6 +131,7 @@ struct CredentialW {
     user_name: *mut u16,
 }
 
+#[cfg(windows)]
 #[link(name = "advapi32")]
 unsafe extern "system" {
     fn CredReadW(
@@ -122,10 +145,12 @@ unsafe extern "system" {
     fn CredFree(buffer: *mut core::ffi::c_void);
 }
 
+#[cfg(windows)]
 fn wide_z(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
 pub fn save_token(host: &str, token: &str) -> Result<(), String> {
     let token = token.trim();
     if token.is_empty() {
@@ -157,6 +182,7 @@ pub fn save_token(host: &str, token: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
 pub fn read_token(host: &str) -> Option<String> {
     let target = cred_target(host);
     let target_w = wide_z(&target);
@@ -181,6 +207,7 @@ pub fn read_token(host: &str) -> Option<String> {
     result.filter(|s| !s.is_empty())
 }
 
+#[cfg(windows)]
 pub fn delete_token(host: &str) -> Result<(), String> {
     let target = cred_target(host);
     let target_w = wide_z(&target);
@@ -194,6 +221,43 @@ pub fn delete_token(host: &str) -> Result<(), String> {
         } else {
             Err(format!("Failed to delete token: {err}"))
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// macOS Keychain: a generic password with the target name as its service
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "macos")]
+const KEYCHAIN_ACCOUNT: &str = "token";
+
+#[cfg(target_os = "macos")]
+pub fn save_token(host: &str, token: &str) -> Result<(), String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("Token cannot be empty.".into());
+    }
+    security_framework::passwords::set_generic_password(
+        &cred_target(host),
+        KEYCHAIN_ACCOUNT,
+        token.as_bytes(),
+    )
+    .map_err(|e| format!("Failed to save token: {e}"))
+}
+
+#[cfg(target_os = "macos")]
+pub fn read_token(host: &str) -> Option<String> {
+    let blob = security_framework::passwords::get_generic_password(&cred_target(host), KEYCHAIN_ACCOUNT)
+        .ok()?;
+    String::from_utf8(blob).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+#[cfg(target_os = "macos")]
+pub fn delete_token(host: &str) -> Result<(), String> {
+    const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+    match security_framework::passwords::delete_generic_password(&cred_target(host), KEYCHAIN_ACCOUNT) {
+        Err(e) if e.code() != ERR_SEC_ITEM_NOT_FOUND => Err(format!("Failed to delete token: {e}")),
+        _ => Ok(()),
     }
 }
 
@@ -214,7 +278,7 @@ fn gh_cli_token(host: &str) -> Option<String> {
 
     let out = Command::new("gh")
         .args(["auth", "token", "--hostname", host])
-        .creation_flags(CREATE_NO_WINDOW)
+        .no_window()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -245,7 +309,7 @@ fn git_credential_fill(host: &str) -> Option<String> {
         .args(["credential", "fill"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
-        .creation_flags(CREATE_NO_WINDOW)
+        .no_window()
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

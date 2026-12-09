@@ -706,7 +706,7 @@ impl ConflictEditor {
         let mut save = false;
         let close = common::header(ui, title, &context, true, |ui| {
             save = common::primary(ui, has_editor && !busy, "Save & stage")
-                .on_hover_text("Ctrl+S")
+                .on_hover_text(crate::platform::keys("Ctrl+S"))
                 .clicked();
             if let Some(path) = &selected {
                 ui.add_enabled_ui(!busy, |ui| {

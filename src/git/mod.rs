@@ -91,13 +91,26 @@ fn walk(dir: &Path, depth_left: usize, found: &mut Vec<PathBuf>) {
 }
 
 fn is_skipped(entry: &std::fs::DirEntry) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const HIDDEN: u32 = 0x2;
     let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
     name.starts_with('.')
         || name.starts_with('$')
         || matches!(name.as_str(), "node_modules" | "target" | "bin" | "obj")
-        || entry.metadata().is_ok_and(|m| m.file_attributes() & HIDDEN != 0)
+        || entry.metadata().is_ok_and(|m| is_hidden(&m))
+}
+
+#[cfg(windows)]
+fn is_hidden(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const HIDDEN: u32 = 0x2;
+    meta.file_attributes() & HIDDEN != 0
+}
+
+/// The Finder's hidden flag (set on `~/Library`, for example).
+#[cfg(target_os = "macos")]
+fn is_hidden(meta: &std::fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const UF_HIDDEN: u32 = 0x8000;
+    meta.st_flags() & UF_HIDDEN != 0
 }
 
 pub fn status(repo: &Path) -> GitResult<RepoStatus> {
@@ -343,7 +356,7 @@ pub fn discard(repo: &Path, changes: &[FileChange]) -> GitResult<()> {
     Ok(())
 }
 
-/// Split paths so that each group fits on a Windows command line.
+/// Split paths so that each group fits on a command line (Windows is the strictest).
 fn chunks(paths: &[String]) -> Vec<&[String]> {
     const LIMIT: usize = 8000;
     let mut out = Vec::new();

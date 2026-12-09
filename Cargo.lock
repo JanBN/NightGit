@@ -2265,6 +2265,7 @@ dependencies = [
  "image",
  "notify",
  "rfd",
+ "security-framework",
  "serde",
  "serde_json",
  "syntect",

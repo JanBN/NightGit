@@ -310,12 +310,14 @@ impl App {
         {
             return;
         }
-        let reverse = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Tab));
+        // Cmd+Tab belongs to the macOS app switcher.
+        let cycle = if crate::platform::MAC { Modifiers::CTRL } else { Modifiers::COMMAND };
+        let reverse = ctx.input_mut(|i| i.consume_key(cycle | Modifiers::SHIFT, Key::Tab));
         if reverse {
             self.cycle_tab(ctx, true);
             return;
         }
-        let forward = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Tab));
+        let forward = ctx.input_mut(|i| i.consume_key(cycle, Key::Tab));
         if forward {
             self.cycle_tab(ctx, false);
             return;
@@ -702,7 +704,7 @@ impl App {
                             action = Some(TabAction::CopyPath(path.clone()));
                             ui.close();
                         }
-                        if ui.button("Reveal in File Explorer").clicked() {
+                        if ui.button(crate::platform::REVEAL).clicked() {
                             action = Some(TabAction::Reveal(path.clone()));
                             ui.close();
                         }

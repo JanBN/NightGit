@@ -197,7 +197,7 @@ impl App {
                                                         ui.ctx().copy_text(dir.clone());
                                                         ui.close();
                                                     }
-                                                    if ui.button("Reveal in File Explorer").clicked() {
+                                                    if ui.button(crate::platform::REVEAL).clicked() {
                                                         reveal = Some(dir.clone());
                                                         ui.close();
                                                     }
@@ -226,7 +226,8 @@ impl App {
                                                     None => file.path.clone(),
                                                 };
                                                 let tip = format!(
-                                                    "{tip}\nDouble-click, Ctrl+Click or Middle-click to open in new tab"
+                                                    "{tip}\nDouble-click, {click} or Middle-click to open in new tab",
+                                                    click = crate::platform::CLICK
                                                 );
                                                 let response = response.on_hover_text(tip);
                                                 let cmd = ui.input(|i| i.modifiers.command);
@@ -259,7 +260,7 @@ impl App {
                                                         ui.ctx().copy_text(file.path.clone());
                                                         ui.close();
                                                     }
-                                                    if ui.button("Reveal in File Explorer").clicked() {
+                                                    if ui.button(crate::platform::REVEAL).clicked() {
                                                         reveal = Some(file.path.clone());
                                                         ui.close();
                                                     }
@@ -622,7 +623,7 @@ fn build_detail_tree<'a>(
         }
         let dir = files[below[0]].1.path[..end].to_owned();
         let open = !folded.contains(&dir);
-        let label = dir[prefix..].replace('/', "\\");
+        let label = dir[prefix..].replace('/', std::path::MAIN_SEPARATOR_STR);
         rows.push(DetailRow::Folder { dir, label, depth, open });
         if open {
             build_detail_tree(rows, folded, files, &below, end + 1, depth + 1);

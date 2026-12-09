@@ -1254,7 +1254,7 @@ impl App {
                     .color(p.text_dim),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::icon_button(ui, Icon::Close, "Hide Repositories sidebar (Ctrl+1)")
+                if widgets::icon_button(ui, Icon::Close, &crate::platform::keys("Hide Repositories sidebar (Ctrl+1)"))
                     .clicked()
                 {
                     self.toggle_repos_sidebar();
@@ -1375,7 +1375,7 @@ impl App {
         let search = ui.add(
             egui::TextEdit::singleline(&mut self.filter)
                 .id(search_id)
-                .hint_text("Search  (Ctrl+Shift+O)")
+                .hint_text(&crate::platform::keys("Search  (Ctrl+Shift+O)"))
                 .desired_width(f32::INFINITY)
                 .margin(egui::Margin::symmetric(8, 5)),
         );
@@ -1478,7 +1478,10 @@ impl App {
             && self.dialog.is_none()
             && !egui::Popup::is_any_open(ui.ctx())
             && !self.repo_selected.is_empty()
-            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete))
+            && ui.input_mut(|i| {
+                i.consume_key(Modifiers::NONE, Key::Delete)
+                    || (crate::platform::MAC && i.consume_key(Modifiers::NONE, Key::Backspace))
+            })
         {
             action = Some(SidebarAction::RemoveRepos(
                 self.selected_repos_in_order(&rows),
@@ -1740,7 +1743,7 @@ impl App {
                                     action = Some(SidebarAction::Select(path.clone()));
                                 } else {
                                     let modifiers = ui.input(|i| i.modifiers);
-                                    let ctrl = modifiers.command || modifiers.ctrl;
+                                    let ctrl = modifiers.command;
                                     if modifiers.shift {
                                         let anchor_path = self
                                             .repo_anchor
@@ -1977,7 +1980,7 @@ impl App {
                                         action = Some(SidebarAction::CopyPath(path.clone()));
                                         ui.close();
                                     }
-                                    if ui.button("Reveal in File Explorer").clicked() {
+                                    if ui.button(crate::platform::REVEAL).clicked() {
                                         action = Some(SidebarAction::Reveal(path.clone()));
                                         ui.close();
                                     }
@@ -2073,7 +2076,7 @@ impl App {
                                     action = Some(SidebarAction::CopyPath(path.clone()));
                                     ui.close();
                                 }
-                                if ui.button("Reveal in File Explorer").clicked() {
+                                if ui.button(crate::platform::REVEAL).clicked() {
                                     action = Some(SidebarAction::Reveal(path.clone()));
                                     ui.close();
                                 }
@@ -2709,14 +2712,14 @@ mod tests {
     #[test]
     fn sorting_modes_order_repos_as_expected() {
         let mut repos = HashMap::new();
-        repos.insert(PathBuf::from(r"C:\r\beta"), state_with_branch("main", 0));
-        repos.insert(PathBuf::from(r"C:\r\alpha"), state_with_branch("zeta", 2));
-        repos.insert(PathBuf::from(r"C:\r\gamma"), state_with_branch("alpha", 0));
+        repos.insert(PathBuf::from("/r/beta"), state_with_branch("main", 0));
+        repos.insert(PathBuf::from("/r/alpha"), state_with_branch("zeta", 2));
+        repos.insert(PathBuf::from("/r/gamma"), state_with_branch("alpha", 0));
 
         let mut list = vec![
-            entry(r"C:\r\beta", false, None, 2),
-            entry(r"C:\r\alpha", false, None, 0),
-            entry(r"C:\r\gamma", false, None, 1),
+            entry("/r/beta", false, None, 2),
+            entry("/r/alpha", false, None, 0),
+            entry("/r/gamma", false, None, 1),
         ];
 
         list.sort_by(|a, b| compare_entries(a, b, RepoSort::NameAsc, &repos));
@@ -2748,8 +2751,8 @@ mod tests {
             ..Default::default()
         };
         let gid = cfg.create_group("AI".into(), None);
-        cfg.repos.push(entry(r"C:\r\alpha", false, None, 1));
-        cfg.repos.push(entry(r"C:\r\beta", false, None, 2));
+        cfg.repos.push(entry("/r/alpha", false, None, 1));
+        cfg.repos.push(entry("/r/beta", false, None, 2));
         let repos = HashMap::new();
 
         let labels = |c: &crate::config::Config| -> Vec<String> {
@@ -2779,7 +2782,7 @@ mod tests {
 
         assert!(move_level_item_relative_in(
             &mut cfg,
-            LevelItemKey::Repo(Path::new(r"C:\r\beta")),
+            LevelItemKey::Repo(Path::new("/r/beta")),
             LevelItemKey::Group(&gid),
             false,
         ));
@@ -2788,7 +2791,7 @@ mod tests {
         assert!(move_level_item_relative_in(
             &mut cfg,
             LevelItemKey::Group(&gid),
-            LevelItemKey::Repo(Path::new(r"C:\r\alpha")),
+            LevelItemKey::Repo(Path::new("/r/alpha")),
             true,
         ));
         assert_eq!(labels(&cfg), vec!["R:beta", "R:alpha", "G:AI"]);
@@ -2816,20 +2819,20 @@ mod tests {
     fn group_stats_tracks_dirty_and_ahead_commits() {
         let mut cfg = crate::config::Config::default();
         let gid = cfg.create_group("AI".into(), None);
-        cfg.repos.push(entry(r"C:\r\clean", false, Some(&gid), 0));
-        cfg.repos.push(entry(r"C:\r\ahead_only", false, Some(&gid), 1));
-        cfg.repos.push(entry(r"C:\r\both", false, Some(&gid), 2));
+        cfg.repos.push(entry("/r/clean", false, Some(&gid), 0));
+        cfg.repos.push(entry("/r/ahead_only", false, Some(&gid), 1));
+        cfg.repos.push(entry("/r/both", false, Some(&gid), 2));
 
         let mut repos = HashMap::new();
-        repos.insert(PathBuf::from(r"C:\r\clean"), state_with_branch("main", 0));
-        repos.insert(PathBuf::from(r"C:\r\ahead_only"), state_with_branch("main", 3));
+        repos.insert(PathBuf::from("/r/clean"), state_with_branch("main", 0));
+        repos.insert(PathBuf::from("/r/ahead_only"), state_with_branch("main", 3));
         let mut both = state_with_branch("main", 11);
         both.status.as_mut().unwrap().unstaged.push(crate::model::FileChange {
             path: "a.rs".into(),
             old_path: None,
             kind: crate::model::ChangeKind::Modified,
         });
-        repos.insert(PathBuf::from(r"C:\r\both"), both);
+        repos.insert(PathBuf::from("/r/both"), both);
 
         let stats = group_stats_in(&cfg, &repos);
         let s = stats.get(&gid).copied().unwrap();

@@ -245,8 +245,9 @@ impl App {
                             }
                             widgets::file_row(ui, rect, file, 0.0);
                             let response = response.on_hover_text(format!(
-                                "{}\nCtrl+Click or Middle-click to open in new tab",
-                                file.path
+                                "{}\n{click} or Middle-click to open in new tab",
+                                file.path,
+                                click = crate::platform::CLICK
                             ));
                             let cmd = ui.input(|i| i.modifiers.command);
                             if response.middle_clicked() {
@@ -268,7 +269,7 @@ impl App {
                                     ui.ctx().copy_text(file.path.clone());
                                     ui.close();
                                 }
-                                if ui.button("Reveal in File Explorer").clicked() {
+                                if ui.button(crate::platform::REVEAL).clicked() {
                                     reveal = Some(file.path.clone());
                                     ui.close();
                                 }

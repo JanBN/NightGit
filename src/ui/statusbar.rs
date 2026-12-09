@@ -37,7 +37,7 @@ impl App {
                         Icon::Branch,
                         &branch_label,
                         p.text,
-                        "Switch branch (Ctrl+Shift+B)",
+                        &crate::platform::keys("Switch branch (Ctrl+Shift+B)"),
                     )
                     .clicked()
                     {
@@ -190,7 +190,7 @@ impl App {
                 }
 
                 ui.label(
-                    RichText::new("Ctrl+B Sidebars  ·  Ctrl+P Files")
+                    RichText::new(crate::platform::keys("Ctrl+B Sidebars  ·  Ctrl+P Files"))
                         .font(FontId::proportional(TextSize::XS))
                         .color(p.text_dim),
                 );

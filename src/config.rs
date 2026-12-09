@@ -156,7 +156,13 @@ const FILE: &str = "config.json";
 /// `NIGHTGIT_CONFIG_DIR` overrides the default location.
 pub(crate) fn config_dir() -> Option<PathBuf> {
     let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-    var("NIGHTGIT_CONFIG_DIR").or_else(|| Some(var("APPDATA")?.join("NightGit")))
+    var("NIGHTGIT_CONFIG_DIR").or_else(|| {
+        if crate::platform::MAC {
+            Some(var("HOME")?.join("Library/Application Support/NightGit"))
+        } else {
+            Some(var("APPDATA")?.join("NightGit"))
+        }
+    })
 }
 
 impl Config {
@@ -329,7 +335,7 @@ impl Config {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let dir = config_dir().ok_or("APPDATA is not set")?;
+        let dir = config_dir().ok_or(crate::platform::pick("APPDATA is not set", "HOME is not set"))?;
         self.save_to(&dir)
     }
 

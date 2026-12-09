@@ -8,11 +8,17 @@ mod github;
 mod graph;
 mod launcher;
 mod model;
+mod platform;
 mod settings_db;
 mod theme;
 mod ui;
 
 fn load_app_icon() -> Option<egui::IconData> {
+    // In a .app bundle the Dock icon comes from the .icns; an empty icon keeps eframe from replacing it.
+    #[cfg(target_os = "macos")]
+    if std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/")) {
+        return Some(egui::IconData::default());
+    }
     let bytes = include_bytes!("../assets/icon.png");
     let img = image::load_from_memory(bytes).ok()?.into_rgba8();
     let (width, height) = img.dimensions();
@@ -24,6 +30,8 @@ fn load_app_icon() -> Option<egui::IconData> {
 }
 
 fn main() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    platform::extend_path();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("NightGit")
         .with_inner_size([1500.0, 920.0])

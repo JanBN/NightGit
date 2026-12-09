@@ -131,7 +131,7 @@ impl App {
                         if (scale - 1.0).abs() > 0.001 && ui.small_button("Reset").clicked() {
                             scale = 1.0;
                         }
-                        if ui.small_button("+").on_hover_text("Zoom in (Ctrl+=)").clicked() {
+                        if ui.small_button("+").on_hover_text(&crate::platform::keys("Zoom in (Ctrl+=)")).clicked() {
                             scale = (scale + 0.05).min(1.50);
                         }
                         let pct = (scale * 200.0).round() / 2.0;
@@ -145,7 +145,7 @@ impl App {
                                 .monospace()
                                 .color(p.text),
                         );
-                        if ui.small_button("−").on_hover_text("Zoom out (Ctrl+-)").clicked() {
+                        if ui.small_button("−").on_hover_text(&crate::platform::keys("Zoom out (Ctrl+-)")).clicked() {
                             scale = (scale - 0.05).max(0.80);
                         }
                         let slider = egui::Slider::new(&mut scale, 0.80..=1.50)
@@ -202,8 +202,8 @@ impl App {
                 if ui
                     .checkbox(&mut open_new_tab, "Open diffs in new tab").pointer()
                     .on_hover_text(
-                        "When off, clicking a file opens it in a single preview tab (italic). \
-                         Ctrl+Click or Middle-click always opens a permanent tab.",
+                        format!("When off, clicking a file opens it in a single preview tab (italic). \
+                         {} or Middle-click always opens a permanent tab.", crate::platform::CLICK),
                     )
                     .changed()
                 {
@@ -324,7 +324,7 @@ impl App {
                     ui.add(
                         egui::TextEdit::singleline(&mut modal.azure_pat)
                             .password(true)
-                            .hint_text("Personal Access Token (stored in Windows Credential Manager)")
+                            .hint_text(format!("Personal Access Token (stored in {})", crate::platform::CREDENTIAL_STORE))
                             .desired_width(250.0),
                     );
                     let has_org = !modal.azure_host.trim().is_empty() && !modal.azure_org.trim().is_empty();
@@ -335,7 +335,7 @@ impl App {
                         match azure::auth::save_pat(&modal.azure_host, &modal.azure_org, &modal.azure_pat) {
                             Ok(()) => {
                                 modal.azure_pat.clear();
-                                modal.azure_msg = Some((false, "PAT saved to Windows Credential Manager.".into()));
+                                modal.azure_msg = Some((false, format!("PAT saved to {}.", crate::platform::CREDENTIAL_STORE)));
                                 self.refresh_azure();
                             }
                             Err(e) => modal.azure_msg = Some((true, e)),
@@ -430,7 +430,7 @@ impl App {
                             Ok(()) => {
                                 modal.github_token.clear();
                                 modal.github_msg =
-                                    Some((false, "Token saved to Windows Credential Manager.".into()));
+                                    Some((false, format!("Token saved to {}.", crate::platform::CREDENTIAL_STORE)));
                                 self.refresh_github();
                             }
                             Err(e) => modal.github_msg = Some((true, e)),

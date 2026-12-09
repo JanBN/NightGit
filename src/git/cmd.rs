@@ -1,8 +1,8 @@
 //! Running the system `git` without console windows, prompts or hangs.
 use super::GitResult;
+use crate::platform::CommandNoWindow;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -53,10 +53,12 @@ pub fn clear_command_log() {
 
 fn format_hms_now() -> String {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    // Convert UTC seconds to local time using Win32 GetLocalTime-style offset?
     // Keeping it simple and dependency-free: use localtime via C or simple HH:MM:SS.
     unsafe extern "C" {
+        #[cfg(windows)]
         fn _localtime64_s(tm: *mut libc_tm, time: *const i64) -> i32;
+        #[cfg(unix)]
+        fn localtime_r(time: *const i64, tm: *mut libc_tm) -> *mut libc_tm;
     }
     #[repr(C)]
     #[derive(Default)]
@@ -70,10 +72,19 @@ fn format_hms_now() -> String {
         tm_wday: i32,
         tm_yday: i32,
         tm_isdst: i32,
+        // The BSD / glibc struct is longer; localtime_r writes all of it.
+        #[cfg(unix)]
+        tm_gmtoff: i64,
+        #[cfg(unix)]
+        tm_zone: usize,
     }
     let t = secs as i64;
     let mut tm = libc_tm::default();
-    if unsafe { _localtime64_s(&mut tm, &t) } == 0 {
+    #[cfg(windows)]
+    let ok = unsafe { _localtime64_s(&mut tm, &t) } == 0;
+    #[cfg(unix)]
+    let ok = !unsafe { localtime_r(&t, &mut tm) }.is_null();
+    if ok {
         format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
     } else {
         let s = secs % 86400;
@@ -105,8 +116,6 @@ fn push_command_log(entry: GitCommandEntry) {
         LOG_SEQ.fetch_add(1, Ordering::Relaxed);
     }
 }
-
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Network commands are killed after this long without any output. Generous so
 /// that an interactive credential manager login still has time to finish.
@@ -217,7 +226,12 @@ impl Git<'_> {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .stdin(if self.input.is_some() { Stdio::piped() } else { Stdio::null() })
-            .creation_flags(CREATE_NO_WINDOW);
+            .no_window();
+        // A group of its own, so that `kill_tree` reaches git's helpers too.
+        #[cfg(unix)]
+        if self.idle_timeout.is_some() {
+            std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        }
         c.envs(self.env.iter().copied());
         if self.read_only {
             c.env("GIT_OPTIONAL_LOCKS", "0");
@@ -367,13 +381,23 @@ fn pump(mut pipe: impl Read + Send + 'static, is_err: bool, tx: mpsc::Sender<(bo
 
 /// git starts helpers (ssh, git-remote-https); stop all of them.
 fn kill_tree(child: &mut Child) {
+    #[cfg(windows)]
     let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &child.id().to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
+        .no_window()
         .status();
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn killpg(pgrp: i32, sig: i32) -> i32;
+        }
+        const SIGKILL: i32 = 9;
+        // The group id is the child's own pid, see `Git::command`.
+        unsafe { killpg(child.id() as i32, SIGKILL) };
+    }
     let _ = child.kill();
     let _ = child.wait();
 }

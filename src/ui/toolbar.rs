@@ -234,13 +234,13 @@ impl App {
                     let can_back = !self.view.nav_back.is_empty() || self.has_active_view();
                     let can_fwd = !self.view.nav_forward.is_empty();
                     let back = ui.add_enabled_ui(can_back, |ui| {
-                        widgets::icon_button(ui, Icon::ArrowLeft, "Back (Alt+←)")
+                        widgets::icon_button(ui, Icon::ArrowLeft, crate::platform::pick("Back (Alt+←)", "Back (Cmd+[)"))
                     });
                     if back.inner.clicked() {
                         self.nav_back();
                     }
                     let forward = ui.add_enabled_ui(can_fwd, |ui| {
-                        widgets::icon_button(ui, Icon::ArrowRight, "Forward (Alt+→)")
+                        widgets::icon_button(ui, Icon::ArrowRight, crate::platform::pick("Forward (Alt+→)", "Forward (Cmd+])"))
                     });
                     if forward.inner.clicked() {
                         self.nav_forward();
@@ -346,7 +346,7 @@ impl App {
                     .on_hover_text("Show remote branches")
                     .changed();
 
-                if widgets::icon_button(ui, Icon::Refresh, "Refresh (F5)").clicked() {
+                if widgets::icon_button(ui, Icon::Refresh, crate::platform::pick("Refresh (F5)", "Refresh (Cmd+R)")).clicked() {
                     self.request_status(&repo);
                     self.reload_history();
                 }
@@ -407,7 +407,7 @@ impl App {
         let edit = ui.add(
             egui::TextEdit::singleline(&mut self.view.search)
                 .id(id)
-                .hint_text("Find commits  (Ctrl+F)")
+                .hint_text(&crate::platform::keys("Find commits  (Ctrl+F)"))
                 .desired_width(width - 18.0)
                 .margin(Margin::symmetric(8, 4)),
         );
