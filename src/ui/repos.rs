@@ -1373,6 +1373,17 @@ impl App {
                 down = i.consume_key(Modifiers::NONE, Key::ArrowDown);
             });
         }
+        let refocus = std::mem::take(&mut self.focus_filter);
+        let mut had_state = false;
+        if refocus {
+            ui.memory_mut(|m| m.request_focus(search_id));
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), search_id) {
+                let end = egui::text::CCursor::new(self.filter.chars().count());
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                state.store(ui.ctx(), search_id);
+                had_state = true;
+            }
+        }
         let search = ui.add(
             egui::TextEdit::singleline(&mut self.filter)
                 .id(search_id)
@@ -1380,8 +1391,14 @@ impl App {
                 .desired_width(f32::INFINITY)
                 .margin(egui::Margin::symmetric(8, 5)),
         );
-        if std::mem::take(&mut self.focus_filter) {
-            search.request_focus();
+        widgets::active_filter_border(ui, &search, !self.filter.trim().is_empty());
+        if refocus
+            && !had_state
+            && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), search_id)
+        {
+            let end = egui::text::CCursor::new(self.filter.chars().count());
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+            state.store(ui.ctx(), search_id);
         }
         if search.changed() {
             self.cursor = 0;

@@ -916,12 +916,13 @@ impl App {
                     });
                 });
                 ui.add_space(Space::XS);
-                ui.add(
+                let filter_resp = ui.add(
                     egui::TextEdit::singleline(&mut self.view.files.filter)
                         .hint_text("Filter files…  (Ctrl+P)")
                         .desired_width(f32::INFINITY)
                         .margin(egui::Margin::symmetric(8, 5)),
                 );
+                widgets::active_filter_border(ui, &filter_resp, !self.view.files.filter.trim().is_empty());
                 ui.add_space(Space::SM);
 
                 let Some(files) = slot_content(ui, &self.view.repo_files) else {

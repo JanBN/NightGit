@@ -219,6 +219,7 @@ impl App {
                         .desired_width(f32::INFINITY)
                         .margin(egui::Margin::symmetric(6, 5)),
                 );
+                widgets::active_filter_border(ui, &edit, !value.trim().is_empty());
                 changed |= edit.changed();
                 if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     run_now = true;

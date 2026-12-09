@@ -549,10 +549,15 @@ impl App {
             .fixed_size(modal_size)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(
+                    let filter_resp = ui.add(
                         egui::TextEdit::singleline(&mut kb.filter)
                             .hint_text("Filter keybindings…")
                             .desired_width(280.0),
+                    );
+                    crate::ui::widgets::active_filter_border(
+                        ui,
+                        &filter_resp,
+                        !kb.filter.trim().is_empty(),
                     );
                     if !kb.filter.is_empty() && ui.button("Clear").clicked() {
                         kb.filter.clear();

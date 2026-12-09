@@ -118,6 +118,9 @@ pub const LANES: [Color32; 10] = [
     rgb(0x5d3bd9),
 ];
 
+/// Strong orange border color for active filter inputs.
+pub const FILTER_ACTIVE: Color32 = Color32::from_rgb(249, 115, 22);
+
 impl Palette {
     pub fn of(ui: &egui::Ui) -> Palette {
         if ui.visuals().dark_mode { DARK } else { LIGHT }

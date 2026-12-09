@@ -319,12 +319,13 @@ impl App {
                 .clicked();
         });
         ui.horizontal_wrapped(|ui| {
-            ui.add(
+            let filter_resp = ui.add(
                 egui::TextEdit::singleline(&mut self.branch_filter)
                     .hint_text("Filter by name, author or subject")
                     .desired_width(260.0)
                     .margin(egui::Margin::symmetric(8, 5)),
             );
+            widgets::active_filter_border(ui, &filter_resp, !self.branch_filter.trim().is_empty());
             for (scope, label) in
                 [(Scope::All, "All"), (Scope::Local, "Local"), (Scope::Remote, "Remote")]
             {

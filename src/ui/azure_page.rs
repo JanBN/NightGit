@@ -196,7 +196,7 @@ impl App {
             }
             ui.separator();
             let filter_active = !self.view.azure_pr_search.trim().is_empty();
-            let active_border = Color32::from_rgb(249, 115, 22);
+            let active_border = crate::theme::FILTER_ACTIVE;
             let search_frame = egui::Frame::new()
                 .fill(if filter_active {
                     active_border.gamma_multiply(0.08)

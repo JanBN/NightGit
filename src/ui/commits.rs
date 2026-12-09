@@ -297,11 +297,12 @@ impl App {
                 if !filter.is_empty() && widgets::icon_button(ui, Icon::Close, "Clear filter").clicked() {
                     filter.clear();
                 }
-                ui.add(
+                let filter_resp = ui.add(
                     egui::TextEdit::singleline(&mut filter)
                         .hint_text("Filter…")
                         .desired_width(ui.available_width().max(60.0)),
                 );
+                widgets::active_filter_border(ui, &filter_resp, !filter.trim().is_empty());
             });
         });
         ui.add_space(Space::XS);

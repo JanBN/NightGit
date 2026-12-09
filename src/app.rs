@@ -1742,6 +1742,59 @@ impl App {
         }
     }
 
+    /// Start filtering repositories when the user types while no text field or modal is active.
+    fn type_to_filter_repos(&mut self, ctx: &egui::Context) {
+        let free = self.dialog.is_none()
+            && self.switcher.is_none()
+            && self.settings_modal.is_none()
+            && self.command_palette.is_none()
+            && self.file_palette.is_none()
+            && !self.repos.is_empty()
+            && !ctx.text_edit_focused()
+            && !ctx.egui_wants_keyboard_input()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.memory(|m| m.top_modal_layer().is_none());
+        if !free {
+            return;
+        }
+        let typed: String = ctx.input(|i| {
+            if i.modifiers.ctrl || i.modifiers.alt || i.modifiers.mac_cmd || i.modifiers.command {
+                return String::new();
+            }
+            let has_key = i
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Key { pressed: true, .. }));
+            if !has_key {
+                return String::new();
+            }
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Text(t)
+                        if !t.is_empty()
+                            && !t.chars().all(char::is_whitespace)
+                            && !t.chars().any(char::is_control) =>
+                    {
+                        Some(t.as_str())
+                    }
+                    _ => None,
+                })
+                .collect()
+        });
+        if typed.is_empty() {
+            return;
+        }
+        if !self.config.show_repos {
+            self.config.show_repos = true;
+            self.save_config();
+        }
+        self.filter.push_str(&typed);
+        self.cursor = 0;
+        self.focus_filter = true;
+        ctx.request_repaint();
+    }
+
     fn main_ui(&mut self, ui: &mut egui::Ui) {
         let p = Palette::of(ui);
         if self.selected().is_none() {
@@ -2054,6 +2107,7 @@ impl eframe::App for App {
             }
         }
         self.handle_drop(&ctx);
+        self.type_to_filter_repos(&ctx);
         self.typing = ctx.text_edit_focused();
 
         if std::mem::take(&mut self.browse) {

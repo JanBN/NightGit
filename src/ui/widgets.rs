@@ -1,7 +1,6 @@
 //! Small painted widgets. Icons are drawn with the painter so they never depend on font glyphs.
-use crate::theme::{Radius, Space, TextSize};
+use crate::theme::{FILTER_ACTIVE, Palette, Radius, Space, TextSize};
 use crate::model::{ChangeKind, FileChange};
-use crate::theme::Palette;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
     Color32, CursorIcon, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind,
@@ -881,6 +880,7 @@ pub fn searchable_picker(
                     .desired_width(f32::INFINITY)
                     .margin(egui::Margin::symmetric(8, 5)),
             );
+            active_filter_border(ui, &edit, !query.trim().is_empty());
             if just_opened {
                 edit.request_focus();
             }
@@ -939,5 +939,17 @@ pub fn searchable_ref_picker(
         true
     } else {
         false
+    }
+}
+
+/// Draw a strong orange border on a filter text input when `active` is true.
+pub fn active_filter_border(ui: &Ui, response: &Response, active: bool) {
+    if active {
+        ui.painter().rect_stroke(
+            response.rect,
+            Radius::MD,
+            Stroke::new(2.0, FILTER_ACTIVE),
+            StrokeKind::Inside,
+        );
     }
 }

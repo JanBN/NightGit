@@ -212,10 +212,15 @@ impl App {
         let dirty = list.iter().filter(|s| s.dirty.unwrap_or(0) > 0).count();
 
         ui.horizontal(|ui| {
-            ui.add(
+            let filter_resp = ui.add(
                 egui::TextEdit::singleline(&mut self.view.submodule_filter)
                     .hint_text("Filter submodules by path, URL, or branch…")
                     .desired_width(260.0),
+            );
+            crate::ui::widgets::active_filter_border(
+                ui,
+                &filter_resp,
+                !self.view.submodule_filter.trim().is_empty(),
             );
             if !self.view.submodule_filter.is_empty() && crate::ui::widgets::icon_button(ui, crate::ui::widgets::Icon::Close, "Clear filter").clicked() {
                 self.view.submodule_filter.clear();

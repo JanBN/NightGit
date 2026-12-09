@@ -306,11 +306,6 @@ impl App {
         let writable = state.allows(&Op::StageAll);
         let flat = self.config.flat_changes;
         if self.view.changes.filter_open {
-            let yellow = if ui.visuals().dark_mode {
-                egui::Color32::from_rgb(0xf5, 0xc4, 0x00)
-            } else {
-                egui::Color32::from_rgb(0xd9, 0x8a, 0x00)
-            };
             let filter_id = egui::Id::unique("changes-filter");
             let has_q = !self.view.changes.filter.is_empty();
             let row_w = ui.available_width();
@@ -338,14 +333,7 @@ impl App {
                     if std::mem::take(&mut self.view.changes.focus_filter) {
                         resp.request_focus();
                     }
-                    if has_q {
-                        ui.painter().rect_stroke(
-                            resp.rect,
-                            Radius::SM,
-                            Stroke::new(1.8, yellow),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
+                    widgets::active_filter_border(ui, &resp, has_q);
                 },
             );
             ui.add_space(Space::XS);

@@ -159,6 +159,7 @@ fn ref_picker(
                     .desired_width(f32::INFINITY)
                     .margin(egui::Margin::symmetric(8, 5)),
             );
+            crate::ui::widgets::active_filter_border(ui, &edit, !query.trim().is_empty());
             if just_opened {
                 edit.request_focus();
             }

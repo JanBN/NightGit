@@ -49,11 +49,12 @@ impl App {
                     .color(p.text_dim),
             );
             ui.add_space(Space::SM);
-            ui.add(
+            let filter_resp = ui.add(
                 egui::TextEdit::singleline(&mut self.console.filter)
                     .hint_text("Filter commands…")
                     .desired_width(180.0),
             );
+            widgets::active_filter_border(ui, &filter_resp, !self.console.filter.trim().is_empty());
             ui.checkbox(&mut self.console.writes_only, "Writes only").pointer()
                 .on_hover_text("Hide read-only polling commands (status, log, diff)");
             ui.checkbox(&mut self.console.only_errors, "Errors only").pointer();

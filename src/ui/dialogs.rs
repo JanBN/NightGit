@@ -944,10 +944,15 @@ impl App {
                                 *azure_loading = false;
                                 match res {
                                     Ok(list) => {
-                                        ui.add(
+                                        let filter_resp = ui.add(
                                             egui::TextEdit::singleline(azure_filter)
                                                 .hint_text("Filter repositories…")
                                                 .desired_width(f32::INFINITY),
+                                        );
+                                        crate::ui::widgets::active_filter_border(
+                                            ui,
+                                            &filter_resp,
+                                            !azure_filter.trim().is_empty(),
                                         );
                                         let needle = azure_filter.trim().to_lowercase();
                                         egui::ScrollArea::vertical()
@@ -1009,10 +1014,15 @@ impl App {
                                 *github_loading = false;
                                 match res {
                                     Ok(list) => {
-                                        ui.add(
+                                        let filter_resp = ui.add(
                                             egui::TextEdit::singleline(github_filter)
                                                 .hint_text("Filter repositories…")
                                                 .desired_width(f32::INFINITY),
+                                        );
+                                        crate::ui::widgets::active_filter_border(
+                                            ui,
+                                            &filter_resp,
+                                            !github_filter.trim().is_empty(),
                                         );
                                         let needle = github_filter.trim().to_lowercase();
                                         egui::ScrollArea::vertical()
