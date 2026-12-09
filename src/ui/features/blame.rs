@@ -110,6 +110,17 @@ pub struct BlameView {
     /// Scroll here (0-based) as soon as the lines are loaded.
     scroll_to: Option<usize>,
     focus_line: Option<usize>,
+    /// Selected lines (anchor, end), 0-based; for copying and linking to the remote.
+    lines_sel: Option<(usize, usize)>,
+    dragging: bool,
+}
+
+/// What the context menu of a line asked for.
+enum MenuAction {
+    Copy,
+    CopyPath,
+    Remote,
+    Reveal,
 }
 
 impl BlameView {
@@ -128,6 +139,8 @@ impl BlameView {
             marks: HashMap::new(),
             scroll_to: None,
             focus_line: None,
+            lines_sel: None,
+            dragging: false,
             offset_x: 0.0,
             events: Events::default(),
             embedded: false,
@@ -196,7 +209,48 @@ impl BlameView {
         self.colors = None;
         self.coloring.cancel();
         self.selected = None;
+        self.lines_sel = None;
         self.reload();
+    }
+
+    fn sel_range(&self) -> Option<(usize, usize)> {
+        self.lines_sel.map(|(a, b)| (a.min(b), a.max(b)))
+    }
+
+    fn run_menu(&mut self, ctx: &egui::Context, action: MenuAction) {
+        let Some(Ok(data)) = &self.data else { return };
+        let range = self.sel_range();
+        match action {
+            MenuAction::Copy => {
+                if let Some((a, b)) = range {
+                    let text: Vec<&str> = data.lines[a..=b.min(data.lines.len() - 1)]
+                        .iter()
+                        .map(|l| l.text.trim_end_matches('\r'))
+                        .collect();
+                    ctx.copy_text(text.join("\n"));
+                }
+            }
+            MenuAction::CopyPath => ctx.copy_text(self.target.path.clone()),
+            MenuAction::Remote => {
+                let lines = range.and_then(|(a, b)| {
+                    Some((data.lines.get(a)?.line as usize, data.lines.get(b)?.line as usize))
+                });
+                let rev = self.target.rev.as_deref();
+                match super::remote_file_url(&self.repo, &self.target.path, rev, lines, ctx) {
+                    Some(url) => {
+                        if let Err(e) = crate::azure::open_in_browser(&url) {
+                            self.events.error(e);
+                        }
+                    }
+                    None => self.events.error("No supported remote configured for this repository"),
+                }
+            }
+            MenuAction::Reveal => {
+                if let Err(e) = crate::launcher::reveal_in_explorer(&self.repo.join(&self.target.path)) {
+                    self.events.error(e);
+                }
+            }
+        }
     }
 
     fn colorize(&mut self, dark: bool) {
@@ -356,6 +410,14 @@ impl BlameView {
         let offset = self.offset_x;
         let mut pick = None;
         let mut open = None;
+        let mut menu = None;
+        let mut sel = self.lines_sel;
+        let mut dragging = self.dragging;
+        let picked = self.sel_range();
+        let (down, shift) = ui.input(|i| (i.pointer.primary_down(), i.modifiers.shift));
+        if !down {
+            dragging = false;
+        }
         let mut area = egui::ScrollArea::vertical()
             .id_salt(("blame", &self.target.path, &self.target.rev))
             .max_height(height)
@@ -369,7 +431,7 @@ impl BlameView {
                 for i in range {
                     let line = &data.lines[i];
                     let (rect, response) =
-                        ui.allocate_exact_size(vec2(width, code::ROW), Sense::click());
+                        ui.allocate_exact_size(vec2(width, code::ROW), Sense::click_and_drag());
                     let response = response.pointer();
                     let first = data.starts[i];
                     let new = uncommitted(&line.hash);
@@ -377,7 +439,9 @@ impl BlameView {
                         let info = egui::Rect::from_min_size(rect.min, vec2(INFO, rect.height()));
                         ui.painter().rect_filled(info, 0.0, p.panel_bg);
                     }
-                    if self.focus_line == Some(i) {
+                    if picked.is_some_and(|(a, b)| (a..=b).contains(&i)) {
+                        ui.painter().rect_filled(rect, 0.0, p.accent.gamma_multiply(0.28));
+                    } else if self.focus_line == Some(i) {
                         ui.painter().rect_filled(rect, 0.0, p.modified.gamma_multiply(0.16));
                     } else if selected_hash == Some(line.hash.as_str()) {
                         ui.painter().rect_filled(rect, 0.0, p.accent.gamma_multiply(0.14));
@@ -455,17 +519,65 @@ impl BlameView {
                             ));
                         })
                     };
+                    if response.drag_started_by(egui::PointerButton::Primary) {
+                        dragging = true;
+                        sel = Some((i, i));
+                    } else if dragging && down && ui.rect_contains_pointer(rect) {
+                        if let Some((a, _)) = sel {
+                            sel = Some((a, i));
+                        }
+                    }
                     if response.clicked() {
                         pick = Some(i);
+                        sel = match sel {
+                            Some((a, _)) if shift => Some((a, i)),
+                            _ => Some((i, i)),
+                        };
                     }
                     if response.double_clicked() {
                         open = Some(line.hash.clone());
                     }
+                    if response.secondary_clicked()
+                        && !picked.is_some_and(|(a, b)| (a..=b).contains(&i))
+                    {
+                        sel = Some((i, i));
+                    }
+                    response.context_menu(|ui| {
+                        ui.set_min_width(200.0);
+                        let has_sel = sel.is_some();
+                        if ui.add_enabled(has_sel, egui::Button::new("Copy")).clicked() {
+                            menu = Some(MenuAction::Copy);
+                            ui.close();
+                        }
+                        if ui.button("Copy file path").clicked() {
+                            menu = Some(MenuAction::CopyPath);
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Open in Remote").clicked() {
+                            menu = Some(MenuAction::Remote);
+                            ui.close();
+                        }
+                        if ui.button("Reveal in File Explorer").clicked() {
+                            menu = Some(MenuAction::Reveal);
+                            ui.close();
+                        }
+                    });
                 }
             });
         code::scrollbar_x(ui, &mut self.offset_x, max_x, visible);
+        self.lines_sel = sel;
+        self.dragging = dragging;
         if let Some(i) = pick {
             self.selected = Some(i);
+        }
+        let ctx = ui.ctx().clone();
+        let copy_key = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)));
+        if copy_key && self.lines_sel.is_some() {
+            self.run_menu(&ctx, MenuAction::Copy);
+        }
+        if let Some(action) = menu {
+            self.run_menu(&ctx, action);
         }
         if let Some(hash) = open {
             self.follow(Follow::Diff, hash);
@@ -519,7 +631,9 @@ impl Feature for BlameView {
             self.events.push(FeatureEvent::Open(Box::new(view)));
         }
         if common::escape(&ctx) {
-            if self.selected.is_some() {
+            if self.lines_sel.is_some() {
+                self.lines_sel = None;
+            } else if self.selected.is_some() {
                 self.selected = None;
             } else if !self.embedded {
                 self.events.push(FeatureEvent::Close);

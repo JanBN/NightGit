@@ -474,40 +474,81 @@ pub fn show(ui: &mut egui::Ui, blocks: &[Block]) {
     });
 }
 
-/// Both versions in one flow: added blocks green, removed blocks red.
-pub fn show_diff(ui: &mut egui::Ui, blocks: &[DiffBlock]) {
-    let p = Palette::of(ui);
+/// Number of changed groups (runs of added / removed blocks).
+pub fn change_groups(blocks: &[DiffBlock]) -> usize {
+    let mut count = 0;
+    let mut prev_changed = false;
+    for b in blocks {
+        let changed = b.change != Change::Same;
+        if changed && !prev_changed {
+            count += 1;
+        }
+        prev_changed = changed;
+    }
+    count
+}
+
+/// Both versions: in one flow (added blocks green, removed red) or, when `split`,
+/// old on the left and new on the right. `focus` scrolls to that changed group.
+pub fn show_diff(ui: &mut egui::Ui, blocks: &[DiffBlock], split: bool, focus: Option<usize>) {
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.add_space(16.0);
-            ui.vertical(|ui| {
-                ui.set_max_width((ui.available_width() - 16.0).min(MAX_WIDTH));
-                for b in blocks {
-                    let color = match b.change {
-                        Change::Same => {
-                            show_block(ui, &b.block, false);
-                            continue;
-                        }
-                        Change::Added => p.added,
-                        Change::Removed => p.deleted,
-                    };
-                    let response = egui::Frame::new()
-                        .fill(color.gamma_multiply(0.12))
-                        .corner_radius(Radius::MD)
-                        .inner_margin(Margin { left: 10, right: 6, top: 2, bottom: 2 })
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            show_block(ui, &b.block, b.change == Change::Removed);
-                        })
-                        .response;
-                    let rect = response.rect;
-                    ui.painter().vline(rect.left() + 2.0, rect.y_range(), Stroke::new(3.0, color));
-                    ui.add_space(4.0);
-                }
+        if split {
+            ui.columns(2, |cols| {
+                show_side(&mut cols[0], blocks, Some(Change::Removed), focus);
+                show_side(&mut cols[1], blocks, Some(Change::Added), focus);
             });
-        });
+        } else {
+            show_side(ui, blocks, None, focus);
+        }
         ui.add_space(24.0);
+    });
+}
+
+/// `only` hides the blocks of the other change kind (split view).
+fn show_side(ui: &mut egui::Ui, blocks: &[DiffBlock], only: Option<Change>, focus: Option<usize>) {
+    let p = Palette::of(ui);
+    ui.horizontal(|ui| {
+        ui.add_space(16.0);
+        ui.vertical(|ui| {
+            ui.set_max_width((ui.available_width() - 16.0).min(MAX_WIDTH));
+            let mut group = 0usize;
+            let mut prev_changed = false;
+            for b in blocks {
+                let changed = b.change != Change::Same;
+                let starts = changed && !prev_changed;
+                prev_changed = changed;
+                if starts {
+                    group += 1;
+                }
+                if changed && only.is_some_and(|o| o != b.change) {
+                    continue;
+                }
+                let color = match b.change {
+                    Change::Same => {
+                        show_block(ui, &b.block, false);
+                        continue;
+                    }
+                    Change::Added => p.added,
+                    Change::Removed => p.deleted,
+                };
+                let response = egui::Frame::new()
+                    .fill(color.gamma_multiply(0.12))
+                    .corner_radius(Radius::MD)
+                    .inner_margin(Margin { left: 10, right: 6, top: 2, bottom: 2 })
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        show_block(ui, &b.block, b.change == Change::Removed);
+                    })
+                    .response;
+                if starts && focus == Some(group - 1) {
+                    response.scroll_to_me(Some(egui::Align::Center));
+                }
+                let rect = response.rect;
+                ui.painter().vline(rect.left() + 2.0, rect.y_range(), Stroke::new(3.0, color));
+                ui.add_space(4.0);
+            }
+        });
     });
 }
 

@@ -2007,14 +2007,6 @@ impl eframe::App for App {
                 .frame(sidebar.fill(p.panel_bg))
                 .show(ui, |ui| self.scm_ui(ui));
         }
-        if self.selected().is_some() && self.search.open {
-            Panel::left("search")
-                .resizable(true)
-                .default_size(340.0)
-                .size_range(260.0..=800.0)
-                .frame(sidebar.fill(p.panel_bg))
-                .show(ui, |ui| self.search_ui(ui));
-        }
         egui::CentralPanel::no_frame().show(ui, |ui| self.main_ui(ui));
 
         self.escape(&ctx);

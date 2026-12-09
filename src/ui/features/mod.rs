@@ -15,7 +15,7 @@ mod tests;
 
 pub use blame::{BlameView, Goto};
 pub use conflicts::ConflictEditor;
-pub use diff::DiffTool;
+pub use diff::{DiffTool, remote_file_url};
 pub use history::HistoryView;
 pub use rebase::RebaseEditor;
 pub use reflog::ReflogView;

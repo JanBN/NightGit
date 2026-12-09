@@ -92,6 +92,16 @@ impl DiffTab {
         path.rsplit('/').next().unwrap_or(path)
     }
 
+    /// Repo-relative path and the commit to look at (`None` = working tree).
+    fn file_target(&self) -> Option<(&str, Option<&str>)> {
+        match &self.kind {
+            OverlayKind::Working { path, .. } => Some((path.as_str(), None)),
+            OverlayKind::CommitFile { hash, path } => Some((path.as_str(), Some(hash.as_str()))),
+            OverlayKind::RangeFile { to, path, .. } => Some((path.as_str(), Some(to.as_str()))),
+            OverlayKind::Other => None,
+        }
+    }
+
     pub fn tooltip(&self) -> String {
         let base = match &self.kind {
             OverlayKind::Working { path, staged: true, .. } => format!("{path} (Staged)"),
@@ -1035,6 +1045,7 @@ impl App {
         let mut close_diff: Option<usize> = None;
         let mut close_others: Option<usize> = None;
         let mut close_all_diffs = false;
+        let mut file_action: Option<(usize, u8)> = None;
         let page_active = self.view.active_diff_tab.is_none() && self.view.overlay.is_none();
         let scroll_to_active = self.view.scroll_to_active_diff_tab;
         self.view.scroll_to_active_diff_tab = false;
@@ -1137,6 +1148,7 @@ impl App {
                                 select_diff = Some(idx);
                             }
                             let is_preview = tab.preview;
+                            let has_file = tab.file_target().is_some();
                             resp.context_menu(|ui| {
                                 if is_preview && ui.button("Keep open").clicked() {
                                     pin_diff = Some(idx);
@@ -1156,6 +1168,21 @@ impl App {
                                     close_all_diffs = true;
                                     ui.close();
                                 }
+                                if has_file {
+                                    ui.separator();
+                                    if ui.button("Copy path").clicked() {
+                                        file_action = Some((idx, 0));
+                                        ui.close();
+                                    }
+                                    if ui.button("Open in Remote").clicked() {
+                                        file_action = Some((idx, 1));
+                                        ui.close();
+                                    }
+                                    if ui.button("Reveal in File Explorer").clicked() {
+                                        file_action = Some((idx, 2));
+                                        ui.close();
+                                    }
+                                }
                             });
                         }
                     }
@@ -1164,6 +1191,31 @@ impl App {
         });
         let y = ui.min_rect().bottom();
         ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, p.border));
+        if let Some((idx, what)) = file_action
+            && let Some(repo) = self.selected().cloned()
+            && let Some((path, rev)) =
+                self.view.diff_tabs.get(idx).and_then(|t| t.file_target()).map(|(p, r)| (p.to_string(), r.map(str::to_string)))
+        {
+            match what {
+                0 => {
+                    ui.ctx().copy_text(path);
+                    self.toasts.push(ToastKind::Success, "Path copied", "");
+                }
+                1 => match crate::ui::features::remote_file_url(&repo, &path, rev.as_deref(), None, ui.ctx()) {
+                    Some(url) => {
+                        if let Err(e) = crate::azure::open_in_browser(&url) {
+                            self.toasts.push(ToastKind::Error, "Could not open the browser", &e);
+                        }
+                    }
+                    None => self.toasts.push(
+                        ToastKind::Error,
+                        "No supported remote",
+                        "No supported remote configured for this repository",
+                    ),
+                },
+                _ => self.jobs.reveal_in_explorer(repo.join(path)),
+            }
+        }
         if let Some(idx) = pin_diff
             && let Some(tab) = self.view.diff_tabs.get_mut(idx)
         {

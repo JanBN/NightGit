@@ -870,13 +870,19 @@ impl App {
         let p = Palette::of(ui);
         let mut clicked_file: Option<String> = None;
         let mut reload_files = false;
+        let mut tree_action: Option<TreeAction> = None;
 
         egui::Panel::left("files-tree")
             .resizable(true)
             .default_size(270.0)
-            .size_range(180.0..=500.0)
+            .size_range(180.0..=800.0)
             .frame(egui::Frame::new().fill(p.panel_bg).inner_margin(Margin::same(8)))
             .show(ui, |ui| {
+                // Text search replaces the tree in the same panel.
+                if self.search.open {
+                    self.search_ui(ui);
+                    return;
+                }
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("FILES").font(semibold(TextSize::SM)).color(p.text_dim));
                     if let Some(files) = self.view.repo_files.items() {
@@ -947,6 +953,7 @@ impl App {
                                     &mut self.view.files.expanded_dirs,
                                     &mut clicked_file,
                                     &p,
+                                    &mut tree_action,
                                 );
                             }
                         } else {
@@ -980,6 +987,7 @@ impl App {
                                         is_sel && scroll_to,
                                         statuses.get(path).copied(),
                                         &p,
+                                        &mut tree_action,
                                     ) {
                                         clicked_file = Some(path.to_string());
                                     }
@@ -992,6 +1000,28 @@ impl App {
         if reload_files {
             self.view.files.invalidate_tree();
             self.load_repo_files();
+        }
+        match tree_action {
+            Some(TreeAction::CopyPath(path)) => {
+                ui.ctx().copy_text(path);
+                self.toasts.push(ToastKind::Success, "Path copied", "");
+            }
+            Some(TreeAction::Remote(path)) => {
+                match crate::ui::features::remote_file_url(&repo, &path, None, None, ui.ctx()) {
+                    Some(url) => {
+                        if let Err(e) = crate::azure::open_in_browser(&url) {
+                            self.toasts.push(ToastKind::Error, "Could not open the browser", &e);
+                        }
+                    }
+                    None => self.toasts.push(
+                        ToastKind::Error,
+                        "No supported remote",
+                        "No supported remote configured for this repository",
+                    ),
+                }
+            }
+            Some(TreeAction::Reveal(path)) => self.jobs.reveal_in_explorer(repo.join(path)),
+            None => {}
         }
         if let Some(path) = clicked_file {
             expand_parents(&mut self.view.files.expanded_dirs, &path);
@@ -1241,6 +1271,7 @@ fn render_dir_node(
     expanded: &mut HashSet<String>,
     clicked_file: &mut Option<String>,
     p: &Palette,
+    action: &mut Option<TreeAction>,
 ) {
     for (dir_name, child) in &node.dirs {
         let dir_path = if prefix.is_empty() {
@@ -1271,6 +1302,17 @@ fn render_dir_node(
             (rect.width() - indent - 20.0).max(10.0),
             &[(dir_name, FontId::proportional(TextSize::SM), text_color)],
         );
+        resp.context_menu(|ui| {
+            ui.set_min_width(200.0);
+            if ui.button("Copy path").clicked() {
+                *action = Some(TreeAction::CopyPath(dir_path.clone()));
+                ui.close();
+            }
+            if ui.button("Reveal in File Explorer").clicked() {
+                *action = Some(TreeAction::Reveal(dir_path.clone()));
+                ui.close();
+            }
+        });
         if resp.clicked() {
             if is_open {
                 expanded.remove(&dir_path);
@@ -1290,6 +1332,7 @@ fn render_dir_node(
                 expanded,
                 clicked_file,
                 p,
+                action,
             );
         }
     }
@@ -1305,6 +1348,7 @@ fn render_dir_node(
             is_sel && scroll_to,
             statuses.get(full_path.as_str()).copied(),
             p,
+            action,
         ) {
             *clicked_file = Some(full_path.clone());
         }
@@ -1321,6 +1365,7 @@ fn render_file_row(
     scroll_to: bool,
     status: Option<ChangeKind>,
     p: &Palette,
+    action: &mut Option<TreeAction>,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
     let resp = resp.pointer();
@@ -1351,7 +1396,30 @@ fn render_file_row(
             widgets::kind_color(p, kind),
         );
     }
+    resp.context_menu(|ui| {
+        ui.set_min_width(200.0);
+        if ui.button("Copy path").clicked() {
+            *action = Some(TreeAction::CopyPath(full_path.to_string()));
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Open in Remote").clicked() {
+            *action = Some(TreeAction::Remote(full_path.to_string()));
+            ui.close();
+        }
+        if ui.button("Reveal in File Explorer").clicked() {
+            *action = Some(TreeAction::Reveal(full_path.to_string()));
+            ui.close();
+        }
+    });
     resp.on_hover_text(full_path).clicked()
+}
+
+/// What a context menu of the file tree asked for (repo-relative path).
+enum TreeAction {
+    CopyPath(String),
+    Remote(String),
+    Reveal(String),
 }
 
 #[cfg(test)]

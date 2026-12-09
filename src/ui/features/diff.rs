@@ -343,6 +343,8 @@ pub struct DiffTool {
     /// Markdown shown formatted, and that rendering of the loaded diff.
     rendered: bool,
     md_diff: Option<Vec<crate::ui::markdown::DiffBlock>>,
+    md_current: Option<usize>,
+    md_scroll: bool,
     expanded: HashSet<usize>,
     selection: BTreeSet<LineId>,
     /// Selection kept while extending by dragging.
@@ -404,8 +406,10 @@ impl DiffTool {
             split: pref(ctx, "diff-split"),
             full: pref(ctx, "diff-full"),
             ignore_ws: pref(ctx, "diff-ignore-ws"),
-            rendered: pref(ctx, "diff-md-rendered"),
+            rendered: false,
             md_diff: None,
+            md_current: None,
+            md_scroll: false,
             expanded: HashSet::new(),
             selection: BTreeSet::new(),
             base: BTreeSet::new(),
@@ -747,7 +751,9 @@ impl DiffTool {
                             .on_hover_text("Show the Markdown formatted, with changed parts marked");
                     }
                     ui.separator();
-                    let some = !self.changes.is_empty();
+                    let md_view = rendered && crate::ui::markdown::is_markdown(&self.change.path);
+                    let md_groups = self.md_diff.as_deref().map_or(0, crate::ui::markdown::change_groups);
+                    let some = if md_view { md_groups > 0 } else { !self.changes.is_empty() };
                     let prev = ui.add_enabled(some, egui::Button::new("Prev").frame_when_inactive(false));
                     if prev.on_hover_text("Previous change (Shift+F7)").clicked() {
                         jump = Some(false);
@@ -756,8 +762,13 @@ impl DiffTool {
                     if next.on_hover_text("Next change (F7)").clicked() {
                         jump = Some(true);
                     }
-                    if let Some(c) = self.current {
-                        let position = format!("{}/{}", c + 1, self.changes.len());
+                    let (cur, total) = if md_view {
+                        (self.md_current, md_groups)
+                    } else {
+                        (self.current, self.changes.len())
+                    };
+                    if let Some(c) = cur {
+                        let position = format!("{}/{}", c + 1, total);
                         ui.label(RichText::new(position).color(p.text_dim));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -769,7 +780,7 @@ impl DiffTool {
         common::separator(ui);
         if rendered != self.rendered {
             self.rendered = rendered;
-            set_pref(ui.ctx(), "diff-md-rendered", rendered);
+            self.md_current = None;
         }
         if view_changed {
             (self.split, self.full) = (split, full);
@@ -788,7 +799,13 @@ impl DiffTool {
             self.reload();
         }
         if let Some(forward) = jump {
-            self.jump(forward);
+            if self.rendered && crate::ui::markdown::is_markdown(&self.change.path) {
+                let groups = self.md_diff.as_deref().map_or(0, crate::ui::markdown::change_groups);
+                self.md_current = diffdoc::step_change(groups, self.md_current, forward);
+                self.md_scroll = true;
+            } else {
+                self.jump(forward);
+            }
         }
         if let Some(action) = action {
             self.request(action);
@@ -915,7 +932,8 @@ impl DiffTool {
                 let new = crate::ui::markdown::parse(&doc.new_lines.join("\n"));
                 crate::ui::markdown::diff(&old, &new)
             });
-            crate::ui::markdown::show_diff(ui, diff);
+            let focus = if std::mem::take(&mut self.md_scroll) { self.md_current } else { None };
+            crate::ui::markdown::show_diff(ui, diff, self.split, focus);
             return;
         }
         if doc.patch.hunks.is_empty() {
@@ -1714,6 +1732,33 @@ fn render_submodule_diff(ui: &mut egui::Ui, sub: &git::SubmoduleDiff, p: &Palett
                 );
             }
         });
+}
+
+/// URL of a file on the hosted remote; `rev` is a commit (`None` = the checked-out branch),
+/// `line` an optional 1-based line range.
+pub fn remote_file_url(
+    repo: &Path,
+    path: &str,
+    rev: Option<&str>,
+    line: Option<(usize, usize)>,
+    ctx: &egui::Context,
+) -> Option<String> {
+    let hosts = |key: &str| -> Vec<String> {
+        ctx.data(|d| d.get_temp(egui::Id::unique(key))).unwrap_or_default()
+    };
+    let source = match rev {
+        None => DiffSource::WorkTree,
+        Some(r) => DiffSource::Commit(r.strip_suffix('^').unwrap_or(r).to_string()),
+    };
+    let change = FileChange { path: path.to_string(), old_path: None, kind: ChangeKind::Modified };
+    let target = resolve_remote(
+        repo,
+        &change,
+        &Mode::Readonly(source),
+        &hosts("azure-custom-hosts"),
+        &hosts("github-custom-hosts"),
+    )?;
+    Some(target.file_url(path, line))
 }
 
 fn resolve_remote(
