@@ -1427,9 +1427,11 @@ impl App {
                 (BulkOp::Fetch, "Fetch all", "Fetch every repository and worktree"),
                 (BulkOp::PullFfOnly, "Pull all", "Fast-forward every branch that can be"),
             ] {
-                let button = egui::Button::new(label)
-                    .frame_when_inactive(false)
-                    .min_size(vec2(width, 26.0));
+                let button = egui::Button::new(RichText::new(label).size(TextSize::SM))
+                    .fill(p.control.gamma_multiply(0.55))
+                    .stroke(Stroke::new(1.0, p.border.gamma_multiply(0.5)))
+                    .corner_radius(Radius::SM)
+                    .min_size(vec2(width, 24.0));
                 if ui
                     .add_enabled(!self.repos.is_empty(), button)
                     .on_hover_text(tip)
@@ -1438,9 +1440,11 @@ impl App {
                     self.start_bulk(op);
                 }
             }
-            let button = egui::Button::new("Work")
-                .frame_when_inactive(false)
-                .min_size(vec2(width, 26.0));
+            let button = egui::Button::new(RichText::new("Work").size(TextSize::SM))
+                .fill(p.control.gamma_multiply(0.55))
+                .stroke(Stroke::new(1.0, p.border.gamma_multiply(0.5)))
+                .corner_radius(Radius::SM)
+                .min_size(vec2(width, 24.0));
             if ui
                 .add_enabled(!self.repos.is_empty(), button)
                 .on_hover_text("Unfinished work in all repositories: uncommitted, unpushed, stashes")
@@ -1452,7 +1456,14 @@ impl App {
         if running && self.bulk.as_ref().is_some_and(|b| !b.open) {
             ui.label(RichText::new("Still running…").small().color(p.text_dim));
         }
-        ui.add_space(2.0);
+        ui.add_space(4.0);
+        let (sep_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().hline(
+            sep_rect.x_range(),
+            sep_rect.center().y,
+            Stroke::new(1.0, p.border.gamma_multiply(0.7)),
+        );
+        ui.add_space(3.0);
 
         let rows = self.visible_rows();
         let repo_indices: Vec<usize> = rows
@@ -1539,27 +1550,14 @@ impl App {
             .id_salt("repo-list")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let clip = ui.clip_rect();
-                let full_clip = Rect::from_min_max(
-                    pos2(clip.left() - m.panel_margin.left as f32, clip.top()),
-                    pos2(clip.right() + m.panel_margin.right as f32, clip.bottom()),
-                );
-                let line_painter = ui.painter().with_clip_rect(full_clip);
-                let mut zebra = false;
                 for (index, row) in rows.iter().enumerate() {
-                    let row_rect = match row {
+                    let _ = match row {
                         ListRow::FavoritesHeader { count, collapsed } => {
-                            zebra = false;
                             let (rect, response) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), group_row_h),
                                 Sense::click(),
                             );
                             let response = response.pointer();
-                            let bg_rect = Rect::from_min_max(
-                                pos2(full_clip.left(), rect.top()),
-                                pos2(full_clip.right(), rect.bottom()),
-                            );
-                            line_painter.rect_filled(bg_rect, 0.0, p.text_dim.gamma_multiply(0.075));
                             paint_favorites_header(ui, rect, *count, *collapsed, response.hovered());
                             if response.clicked() {
                                 action = Some(SidebarAction::ToggleFavoritesCollapse);
@@ -1581,17 +1579,18 @@ impl App {
                             dirty_count,
                             ahead_commits,
                         } => {
-                            zebra = false;
                             let (rect, response) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), group_row_h),
                                 Sense::click_and_drag(),
                             );
                             let response = response.pointer();
-                            let bg_rect = Rect::from_min_max(
-                                pos2(full_clip.left(), rect.top()),
-                                pos2(full_clip.right(), rect.bottom()),
-                            );
-                            line_painter.rect_filled(bg_rect, 0.0, p.text_dim.gamma_multiply(0.075));
+                            if *depth == 0 && index > 0 {
+                                ui.painter().hline(
+                                    rect.left() + 6.0..=rect.right() - 6.0,
+                                    rect.top() + 0.5,
+                                    Stroke::new(1.0, p.border.gamma_multiply(0.55)),
+                                );
+                            }
                             paint_group_row(
                                 ui,
                                 rect,
@@ -1742,20 +1741,11 @@ impl App {
                                 sense,
                             );
                             let response = response.pointer();
-                            if !*child {
-                                if zebra {
-                                    let bg_rect = Rect::from_min_max(
-                                        pos2(full_clip.left(), rect.top()),
-                                        pos2(full_clip.right(), rect.bottom()),
-                                    );
-                                    line_painter.rect_filled(
-                                        bg_rect,
-                                        0.0,
-                                        p.text_dim.gamma_multiply(0.045),
-                                    );
-                                }
-                                zebra = !zebra;
-                            }
+                            let has_next_child = *child
+                                && matches!(
+                                    rows.get(index + 1),
+                                    Some(ListRow::Repo { child: true, .. })
+                                );
                             let selected = self.config.selected.as_ref() == Some(path);
                             let multi_selected = !*child
                                 && self.repo_selected.contains(path)
@@ -1774,6 +1764,7 @@ impl App {
                                 *favorite,
                                 *depth,
                                 *child,
+                                has_next_child,
                                 *worktree_count,
                                 *worktrees_collapsed,
                                 selected,
@@ -2189,27 +2180,6 @@ impl App {
                             rect
                         }
                     };
-                    let depth = match row {
-                        ListRow::FavoritesHeader { .. } => 0,
-                        ListRow::Group { depth, .. } | ListRow::Repo { depth, .. } => *depth,
-                    };
-                    for d in 0..depth {
-                        let rail_x = row_rect.left() + d as f32 * 14.0 + 12.0;
-                        ui.painter().vline(
-                            rail_x,
-                            row_rect.y_range(),
-                            Stroke::new(1.5, p.accent.gamma_multiply(0.28)),
-                        );
-                    }
-                    if let Some(next) = rows.get(index + 1)
-                        && !matches!(next, ListRow::Repo { child: true, .. })
-                    {
-                        line_painter.hline(
-                            full_clip.x_range(),
-                            row_rect.bottom() - 0.5,
-                            Stroke::new(1.0, p.border.gamma_multiply(0.85)),
-                        );
-                    }
                 }
 
                 // Empty space below the list acts as a drop zone to ungroup / move to root.
@@ -2523,6 +2493,7 @@ impl App {
         favorite: bool,
         depth: usize,
         child: bool,
+        has_next_child: bool,
         worktree_count: usize,
         worktrees_collapsed: bool,
         selected: bool,
@@ -2531,57 +2502,72 @@ impl App {
     ) -> (Option<Rect>, Option<Rect>) {
         let p = Palette::of(ui);
         let painter = ui.painter();
+        paint_indent_guides(painter, rect, depth, &p);
         let mut rect = rect;
         let indent = depth as f32 * 14.0;
         if indent > 0.0 {
             rect.min.x += indent;
         }
         if child {
-            // Tree connector to the repository above.
-            let line = Stroke::new(1.0, p.text_dim.gamma_multiply(0.45));
-            let x = rect.left() + 8.0;
-            painter.line_segment([pos2(x, rect.top()), pos2(x, rect.center().y)], line);
-            painter.line_segment([pos2(x, rect.center().y), pos2(x + 7.0, rect.center().y)], line);
-            rect.min.x += 17.0;
+            // Tree connector to the parent repository above.
+            let line = Stroke::new(1.0, p.text_dim.gamma_multiply(0.32));
+            let x = rect.left() + 10.0;
+            let bottom_y = if has_next_child { rect.bottom() } else { rect.center().y };
+            painter.line_segment([pos2(x, rect.top()), pos2(x, bottom_y)], line);
+            painter.line_segment([pos2(x, rect.center().y), pos2(x + 9.0, rect.center().y)], line);
+            rect.min.x += 20.0;
         }
-        let card = rect.shrink2(vec2(0.0, 1.5));
+        let card = rect.shrink2(vec2(2.0, 1.5));
         if selected {
             painter.rect_filled(card, Radius::MD, p.selected);
-            let inset = (card.height() * 0.18).clamp(4.0, 9.0);
+            painter.rect_stroke(
+                card,
+                Radius::MD,
+                Stroke::new(
+                    1.0,
+                    p.accent.gamma_multiply(if multi_selected { 0.65 } else { 0.35 }),
+                ),
+                StrokeKind::Inside,
+            );
+            let inset = (card.height() * 0.20).clamp(4.0, 8.0);
             let bar = Rect::from_min_size(
                 card.min + vec2(0.0, inset),
                 vec2(3.0, (card.height() - inset * 2.0).max(4.0)),
             );
             painter.rect_filled(bar, 2.0, p.accent);
-            if multi_selected {
-                painter.rect_stroke(
-                    card,
-                    Radius::MD,
-                    Stroke::new(1.0, p.accent.gamma_multiply(0.6)),
-                    StrokeKind::Inside,
-                );
-            }
         } else if multi_selected {
             painter.rect_filled(card, Radius::MD, p.accent.gamma_multiply(0.14));
             painter.rect_stroke(
                 card,
                 Radius::MD,
-                Stroke::new(1.0, p.accent.gamma_multiply(0.6)),
+                Stroke::new(1.0, p.accent.gamma_multiply(0.55)),
                 StrokeKind::Inside,
             );
         } else if hover {
-            painter.rect_filled(card, Radius::MD, p.hover);
-        } else if child {
-            painter.rect_filled(card, Radius::MD, p.text_dim.gamma_multiply(0.06));
+            painter.rect_filled(card, Radius::MD, p.hover.gamma_multiply(0.75));
         }
         let Some(state) = self.repos.get(path) else {
             return (None, None);
         };
 
+        let dot_color = if state.error.is_some() {
+            p.deleted
+        } else if state.operation.is_some() {
+            p.conflict
+        } else if state.status.as_ref().is_some_and(|s| s.change_count() > 0) {
+            p.modified
+        } else if state.status.as_ref().is_some_and(|s| s.ahead > 0) {
+            p.added
+        } else if selected {
+            p.accent
+        } else {
+            p.text_dim.gamma_multiply(0.35)
+        };
+
         let single_line = rect.height() < 34.0;
         if single_line {
-            let cy = rect.center().y;
-            let mut right = rect.right() - 8.0;
+            let cy = card.center().y;
+            let mut right = card.right() - 8.0;
 
             if let Some(status) = &state.status {
                 let mut sync = String::new();
@@ -2659,11 +2645,13 @@ impl App {
                 wt_pill_rect = Some(pill_rect);
             }
 
-            let mut left = rect.left() + 10.0;
+            let icon_x = card.left() + 12.0;
             if favorite {
-                widgets::paint_star(painter, pos2(left + 4.5, cy), 5.0, p.modified, true);
-                left += 13.0;
+                widgets::paint_star(painter, pos2(icon_x, cy), 4.5, p.modified, true);
+            } else {
+                painter.circle_filled(pos2(icon_x, cy), 2.8, dot_color);
             }
+            let left = card.left() + 22.0;
             let avail = (right - left).max(0.0);
             let name_galley = painter.layout_no_wrap(name.to_owned(), semibold(TextSize::SM), p.text);
             let name_w = name_galley.size().x.min(avail * 0.62);
@@ -2711,9 +2699,9 @@ impl App {
             return (wt_pill_rect, branch_rect);
         }
 
-        let top = rect.top() + (rect.height() * 0.30).clamp(12.0, 16.0);
-        let bottom = rect.bottom() - (rect.height() * 0.28).clamp(11.0, 15.0);
-        let mut right = rect.right() - 10.0;
+        let top = card.top() + (card.height() * 0.31).clamp(11.0, 15.0);
+        let bottom = card.bottom() - (card.height() * 0.27).clamp(10.0, 14.0);
+        let mut right = card.right() - 8.0;
         let mut right_bottom = right;
 
         if let Some(status) = &state.status {
@@ -2746,13 +2734,13 @@ impl App {
                     sync_color,
                 ) + 6.0;
             } else if status.upstream.is_none() && !status.detached && !status.head.is_empty() {
-                let width = 22.0;
+                let width = 20.0;
                 let pill_rect = Rect::from_min_size(
-                    pos2(right_bottom - width, bottom - 8.5),
-                    vec2(width, 17.0),
+                    pos2(right_bottom - width, bottom - 8.0),
+                    vec2(width, 16.0),
                 );
-                painter.rect_filled(pill_rect, 8.5, p.added.gamma_multiply(0.18));
-                let icon_rect = Rect::from_center_size(pill_rect.center(), vec2(12.0, 12.0));
+                painter.rect_filled(pill_rect, 8.0, p.added.gamma_multiply(0.18));
+                let icon_rect = Rect::from_center_size(pill_rect.center(), vec2(11.0, 11.0));
                 widgets::paint_icon(painter, icon_rect, Icon::Publish, p.added);
                 right_bottom -= width + 6.0;
             }
@@ -2792,16 +2780,23 @@ impl App {
             wt_pill_rect = Some(pill_rect);
         }
 
-        let mut left = rect.left() + 12.0;
+        let icon_x = card.left() + 13.0;
         if favorite {
-            widgets::paint_star(painter, pos2(left + 5.0, top), 6.0, p.modified, true);
-            left += 15.0;
+            widgets::paint_star(painter, pos2(icon_x, top), 4.8, p.modified, true);
+        } else {
+            painter.circle_filled(pos2(icon_x, top), 3.0, dot_color);
         }
+        let left = card.left() + 23.0;
+        let name_color = if child && !selected {
+            p.text.gamma_multiply(0.92)
+        } else {
+            p.text
+        };
         widgets::text_line(
             painter,
             pos2(left, top),
-            right - left,
-            &[(name, semibold(TextSize::MD), p.text)],
+            (right - left).max(0.0),
+            &[(name, semibold(TextSize::MD), name_color)],
         );
 
         let (line, color) = if let Some(operation) = state.operation {
@@ -2814,12 +2809,17 @@ impl App {
         } else {
             ("…".to_owned(), p.text_dim)
         };
-        let left = rect.left() + 12.0;
+        widgets::paint_icon(
+            painter,
+            Rect::from_center_size(pos2(icon_x, bottom), vec2(10.5, 10.5)),
+            Icon::Branch,
+            color.gamma_multiply(0.8),
+        );
         widgets::text_line(
             painter,
             pos2(left, bottom),
-            right_bottom - left,
-            &[(&line, FontId::proportional(TextSize::SM), color)],
+            (right_bottom - left).max(0.0),
+            &[(&line, FontId::proportional(TextSize::XS), color)],
         );
         // Clickable only while there is a branch to switch from.
         let switchable = state.operation.is_none()
@@ -2827,12 +2827,12 @@ impl App {
             && state.status.as_ref().is_some_and(|s| !s.detached);
         let branch_rect = switchable.then(|| {
             let text_w = painter
-                .layout_no_wrap(line, FontId::proportional(TextSize::SM), color)
+                .layout_no_wrap(line, FontId::proportional(TextSize::XS), color)
                 .size()
                 .x;
             Rect::from_min_size(
-                pos2(left - 3.0, bottom - 9.0),
-                vec2((text_w + 6.0).min((right_bottom - left).max(0.0) + 3.0), 18.0),
+                pos2(icon_x - 6.0, bottom - 8.5),
+                vec2((left - icon_x + 6.0 + text_w + 4.0).min((right_bottom - icon_x + 6.0).max(0.0)), 17.0),
             )
         });
         (wt_pill_rect, branch_rect)
@@ -2864,34 +2864,48 @@ impl App {
     }
 }
 
+fn paint_indent_guides(painter: &egui::Painter, rect: Rect, depth: usize, p: &Palette) {
+    if depth == 0 {
+        return;
+    }
+    let guide = Stroke::new(1.0, p.text_dim.gamma_multiply(0.20));
+    for d in 0..depth {
+        let x = rect.left() + d as f32 * 14.0 + 10.0;
+        painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], guide);
+    }
+}
+
 fn paint_favorites_header(ui: &egui::Ui, rect: Rect, count: usize, collapsed: bool, hover: bool) {
     let p = Palette::of(ui);
     let painter = ui.painter();
-    let card = rect.shrink2(vec2(0.0, 1.0));
+    let card = rect.shrink2(vec2(2.0, 1.5));
     if hover {
-        painter.rect_filled(card, Radius::MD, p.hover);
+        painter.rect_filled(card, Radius::MD, p.hover.gamma_multiply(0.75));
     }
-    let y = rect.center().y;
+    let y = card.center().y;
     let chevron = if collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
     widgets::paint_icon(
         painter,
-        Rect::from_center_size(pos2(rect.left() + 12.0, y), vec2(12.0, 12.0)),
+        Rect::from_center_size(pos2(rect.left() + 10.0, y), vec2(11.0, 11.0)),
         chevron,
         p.text_dim,
     );
-    widgets::paint_star(painter, pos2(rect.left() + 26.0, y), 5.0, p.modified, true);
-    let right = rect.right() - 10.0;
-    let count_rect = painter.text(
-        pos2(right, y),
-        egui::Align2::RIGHT_CENTER,
-        count.to_string(),
-        FontId::proportional(TextSize::XS),
-        p.text_dim,
-    );
+    widgets::paint_star(painter, pos2(rect.left() + 24.0, y), 4.8, p.modified, true);
+    let mut right = card.right() - 8.0;
+    if count > 0 {
+        right -= widgets::badge(
+            painter,
+            right,
+            y,
+            &count.to_string(),
+            p.control.gamma_multiply(0.8),
+            p.text_dim,
+        ) + 6.0;
+    }
     widgets::text_line(
         painter,
-        pos2(rect.left() + 36.0, y),
-        count_rect.left() - (rect.left() + 42.0),
+        pos2(rect.left() + 35.0, y),
+        (right - (rect.left() + 35.0)).max(0.0),
         &[("FAVORITES", semibold(TextSize::XS), p.text_dim)],
     );
 }
@@ -2910,45 +2924,51 @@ fn paint_group_row(
 ) {
     let p = Palette::of(ui);
     let painter = ui.painter();
+    paint_indent_guides(painter, rect, depth, &p);
     let mut rect = rect;
     rect.min.x += depth as f32 * 14.0;
-    let card = rect.shrink2(vec2(0.0, 1.0));
+    let card = rect.shrink2(vec2(2.0, 1.5));
     if hover {
-        painter.rect_filled(card, Radius::MD, p.hover);
+        painter.rect_filled(card, Radius::MD, p.hover.gamma_multiply(0.75));
     }
-    let y = rect.center().y;
+    let y = card.center().y;
     let chevron = if collapsed { Icon::ChevronRight } else { Icon::ChevronDown };
     widgets::paint_icon(
         painter,
-        Rect::from_center_size(pos2(rect.left() + 12.0, y), vec2(12.0, 12.0)),
+        Rect::from_center_size(pos2(rect.left() + 10.0, y), vec2(11.0, 11.0)),
         chevron,
         p.text_dim,
     );
+    let folder_color = if collapsed {
+        p.text_dim
+    } else {
+        p.accent.gamma_multiply(0.85)
+    };
     widgets::paint_icon(
         painter,
-        Rect::from_center_size(pos2(rect.left() + 27.0, y), vec2(13.0, 13.0)),
+        Rect::from_center_size(pos2(rect.left() + 24.0, y), vec2(13.0, 13.0)),
         Icon::Folder,
-        p.accent.gamma_multiply(0.85),
+        folder_color,
     );
-    let mut right = rect.right() - 10.0;
+    let mut right = card.right() - 8.0;
     if dirty_count > 0 {
-        let drawn = painter.text(
-            pos2(right, y),
-            egui::Align2::RIGHT_CENTER,
-            format!("{dirty_count} / {repo_count}"),
-            FontId::proportional(TextSize::XS),
+        right -= widgets::badge(
+            painter,
+            right,
+            y,
+            &format!("{dirty_count}/{repo_count}"),
+            p.modified.gamma_multiply(0.15),
             p.modified,
-        );
-        right = drawn.left() - 6.0;
+        ) + 6.0;
     } else if repo_count > 0 {
-        let drawn = painter.text(
-            pos2(right, y),
-            egui::Align2::RIGHT_CENTER,
-            repo_count.to_string(),
-            FontId::proportional(TextSize::XS),
+        right -= widgets::badge(
+            painter,
+            right,
+            y,
+            &repo_count.to_string(),
+            p.control.gamma_multiply(0.8),
             p.text_dim,
-        );
-        right = drawn.left() - 6.0;
+        ) + 6.0;
     }
     if ahead_commits > 0 {
         right -= widgets::badge(
@@ -2962,8 +2982,8 @@ fn paint_group_row(
     }
     widgets::text_line(
         painter,
-        pos2(rect.left() + 39.0, y),
-        right - (rect.left() + 39.0),
+        pos2(rect.left() + 36.0, y),
+        (right - (rect.left() + 36.0)).max(0.0),
         &[(name, semibold(TextSize::SM), p.text)],
     );
 }
