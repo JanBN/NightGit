@@ -1368,10 +1368,16 @@ impl App {
         let focused = ui.memory(|m| m.has_focus(search_id));
         let (mut up, mut down) = (false, false);
         if focused {
-            ui.input_mut(|i| {
-                up = i.consume_key(Modifiers::NONE, Key::ArrowUp);
-                down = i.consume_key(Modifiers::NONE, Key::ArrowDown);
-            });
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.filter.clear();
+                self.cursor = 0;
+                ui.memory_mut(|m| m.surrender_focus(search_id));
+            } else {
+                ui.input_mut(|i| {
+                    up = i.consume_key(Modifiers::NONE, Key::ArrowUp);
+                    down = i.consume_key(Modifiers::NONE, Key::ArrowDown);
+                });
+            }
         }
         let refocus = std::mem::take(&mut self.focus_filter);
         let mut had_state = false;
@@ -1489,6 +1495,17 @@ impl App {
             ui.vertical_centered(|ui| ui.colored_label(p.text_dim, text));
         }
 
+        if self.repo_list_active
+            && !self.typing
+            && self.dialog.is_none()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.ctx().memory(|m| m.top_modal_layer().is_none())
+            && !self.filter.is_empty()
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.filter.clear();
+            self.cursor = 0;
+        }
         if !self.typing
             && self.dialog.is_none()
             && !self.repo_selected.is_empty()

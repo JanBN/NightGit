@@ -28,7 +28,9 @@ pub type GitResult<T> = Result<T, String>;
 #[allow(unused_imports)]
 pub use branch::*;
 #[allow(unused_imports)]
-pub use cmd::{GitCommandEntry, clear_command_log, command_log, command_log_seq};
+pub use cmd::{
+    GitCommandEntry, clear_command_log, command_log, command_log_seq, current_local_datetime_iso,
+};
 #[allow(unused_imports)]
 pub use contents::*;
 #[allow(unused_imports)]
@@ -131,17 +133,21 @@ pub fn log(repo: &Path, opts: &LogOptions) -> GitResult<Vec<Commit>> {
         author = format!("--author={a}");
         args.extend(["--fixed-strings", "--regexp-ignore-case", author.as_str()]);
     }
-    match &opts.branch {
-        Some(b) => {
-            check_name(b)?;
-            args.push(b);
-        }
-        None => {
-            args.extend(["HEAD", "--branches", "--tags"]);
-            if opts.include_remotes {
-                args.push("--remotes");
+    if opts.current_branch {
+        args.push("HEAD");
+    } else {
+        match &opts.branch {
+            Some(b) => {
+                check_name(b)?;
+                args.push(b);
             }
-            args.push("refs/stash");
+            None => {
+                args.extend(["HEAD", "--branches", "--tags"]);
+                if opts.include_remotes {
+                    args.push("--remotes");
+                }
+                args.push("refs/stash");
+            }
         }
     }
     args.push("--");
@@ -226,13 +232,42 @@ pub fn stage_all(repo: &Path) -> GitResult<()> {
     Ok(())
 }
 
-pub fn unstage(repo: &Path, paths: &[String]) -> GitResult<()> {
+pub(crate) const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// Tree-ish to compare/reset staged changes against when amending `HEAD`
+/// (`HEAD~1`, or [`EMPTY_TREE`] for a root commit; `None` if `HEAD` is unborn).
+pub(crate) fn amend_base(repo: &Path) -> GitResult<Option<String>> {
+    if read(repo, &["rev-parse", "--verify", "--quiet", "HEAD"]).output()?.code != 0 {
+        return Ok(None);
+    }
+    let has_parent = read(repo, &["rev-parse", "--verify", "--quiet", "HEAD~1"])
+        .output()?
+        .code
+        == 0;
+    Ok(Some(if has_parent { "HEAD~1".to_owned() } else { EMPTY_TREE.to_owned() }))
+}
+
+/// Staged changes relative to `HEAD`'s first parent (used while amending `HEAD`).
+pub fn amend_staged_files(repo: &Path) -> GitResult<Vec<FileChange>> {
+    let Some(base) = amend_base(repo)? else {
+        return Ok(status(repo)?.staged);
+    };
+    let out = read(repo, &["diff", "--cached", "--name-status", "-z", "-M", &base, "--"]).run()?;
+    Ok(parse::name_status(&out.text()))
+}
+
+fn unstage_against(repo: &Path, paths: &[String], base: Option<&str>) -> GitResult<()> {
     if paths.is_empty() {
         return Ok(());
     }
     // Unstaging only the new side of a rename would leave "old deleted" staged.
     let wanted: HashSet<&str> = paths.iter().map(String::as_str).collect();
-    let staged = read(repo, &["diff", "--cached", "--name-status", "-z", "-M"]).run()?;
+    let mut diff_args = vec!["diff", "--cached", "--name-status", "-z", "-M"];
+    if let Some(b) = base {
+        diff_args.push(b);
+    }
+    diff_args.push("--");
+    let staged = read(repo, &diff_args).run()?;
     let mut all = paths.to_vec();
     all.extend(
         parse::name_status(&staged.text())
@@ -240,8 +275,22 @@ pub fn unstage(repo: &Path, paths: &[String]) -> GitResult<()> {
             .filter(|c| c.kind == ChangeKind::Renamed && wanted.contains(c.path.as_str()))
             .filter_map(|c| c.old_path),
     );
+    let mut reset_args = vec!["reset", "-q"];
+    if let Some(b) = base {
+        reset_args.push(b);
+    }
+    with_paths(repo, &reset_args, &all)
+}
+
+pub fn unstage(repo: &Path, paths: &[String]) -> GitResult<()> {
     // No explicit "HEAD": this form also works before the first commit.
-    with_paths(repo, &["reset", "-q"], &all)
+    unstage_against(repo, paths, None)
+}
+
+/// Unstage `paths` relative to `HEAD`'s parent so they are excluded from an amended commit.
+pub fn unstage_amend(repo: &Path, paths: &[String]) -> GitResult<()> {
+    let base = amend_base(repo)?;
+    unstage_against(repo, paths, base.as_deref())
 }
 
 pub fn unstage_all(repo: &Path) -> GitResult<()> {
@@ -251,6 +300,18 @@ pub fn unstage_all(repo: &Path) -> GitResult<()> {
     }
     // With a pathspec, reset keeps an in-progress merge (MERGE_HEAD) alive.
     write(repo, &["reset", "-q", "--", ":/"]).run()?;
+    Ok(())
+}
+
+/// Unstage every change relative to `HEAD`'s parent while amending.
+pub fn unstage_all_amend(repo: &Path) -> GitResult<()> {
+    let Some(base) = amend_base(repo)? else {
+        return unstage_all(repo);
+    };
+    if amend_staged_files(repo)?.is_empty() {
+        return Ok(());
+    }
+    write(repo, &["reset", "-q", &base, "--", ":/"]).run()?;
     Ok(())
 }
 
@@ -402,20 +463,86 @@ fn delete_file(repo: &Path, relative: &str) -> GitResult<()> {
     Ok(())
 }
 
+/// Advanced options for creating or amending a commit.
+#[derive(Clone, Debug, Default)]
+pub struct CommitOptions {
+    pub message: String,
+    pub amend: bool,
+    pub author_name: Option<String>,
+    pub author_email: Option<String>,
+    pub author_date: Option<String>,
+    pub committer_name: Option<String>,
+    pub committer_email: Option<String>,
+    pub committer_date: Option<String>,
+    pub signoff: bool,
+    pub allow_empty: bool,
+    pub no_verify: bool,
+    /// `Some(true)` forces `-S`, `Some(false)` forces `--no-gpg-sign`, `None` uses git config.
+    pub gpg_sign: Option<bool>,
+}
+
 /// Returns git's summary. With `amend`, an empty message keeps the old one.
 pub fn commit(repo: &Path, message: &str, amend: bool) -> GitResult<String> {
+    commit_with_options(
+        repo,
+        &CommitOptions { message: message.to_owned(), amend, ..Default::default() },
+    )
+}
+
+/// Create or amend a commit with full control over author, dates, hooks, and signing.
+pub fn commit_with_options(repo: &Path, opts: &CommitOptions) -> GitResult<String> {
     let mut args = vec!["commit"];
-    if amend {
+    if opts.amend {
         args.push("--amend");
     }
-    let git = if amend && message.trim().is_empty() {
+    if opts.signoff {
+        args.push("--signoff");
+    }
+    if opts.allow_empty {
+        args.push("--allow-empty");
+    }
+    if opts.no_verify {
+        args.push("--no-verify");
+    }
+    match opts.gpg_sign {
+        Some(true) => args.push("-S"),
+        Some(false) => args.push("--no-gpg-sign"),
+        None => {}
+    }
+    let mut git = if opts.amend && opts.message.trim().is_empty() {
         args.push("--no-edit");
         write(repo, &args)
     } else {
         args.extend(["-F", "-"]);
-        write(repo, &args).input(message.as_bytes().to_vec())
+        write(repo, &args).input(opts.message.as_bytes().to_vec())
     };
+    if let Some(v) = opts.author_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        git = git.env("GIT_AUTHOR_NAME", v);
+    }
+    if let Some(v) = opts.author_email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        git = git.env("GIT_AUTHOR_EMAIL", v);
+    }
+    if let Some(v) = opts.author_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        git = git.env("GIT_AUTHOR_DATE", v);
+    }
+    if let Some(v) = opts.committer_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        git = git.env("GIT_COMMITTER_NAME", v);
+    }
+    if let Some(v) = opts.committer_email.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        git = git.env("GIT_COMMITTER_EMAIL", v);
+    }
+    if let Some(v) = opts.committer_date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        git = git.env("GIT_COMMITTER_DATE", v);
+    }
     Ok(git.run()?.message())
+}
+
+/// Configured `(user.name, user.email)` for the repository (empty string if unset).
+pub fn commit_identity(repo: &Path) -> (String, String) {
+    (
+        config_value(repo, "user.name").unwrap_or_default(),
+        config_value(repo, "user.email").unwrap_or_default(),
+    )
 }
 
 pub fn fetch(repo: &Path) -> GitResult<String> {
@@ -582,6 +709,17 @@ pub fn diff_file_opts(
     staged: bool,
     ignore_whitespace: bool,
 ) -> GitResult<String> {
+    diff_file_amend_opts(repo, change, staged, false, ignore_whitespace)
+}
+
+/// Unified diff of one working tree file, comparing staged changes against `HEAD`'s parent when `amend` is true.
+pub fn diff_file_amend_opts(
+    repo: &Path,
+    change: &FileChange,
+    staged: bool,
+    amend: bool,
+    ignore_whitespace: bool,
+) -> GitResult<String> {
     if change.kind == ChangeKind::Untracked && !staged {
         if repo.join(&change.path).is_dir() {
             return Ok(format!("{} is a nested repository.\n", change.path));
@@ -597,12 +735,16 @@ pub fn diff_file_opts(
             _ => Err(out.message()),
         };
     }
+    let base = if staged && amend { amend_base(repo)? } else { None };
     let mut git = read(repo, &["--literal-pathspecs", "diff"]).args(&DIFF_FLAGS);
     if staged {
         git = git.args(&["--cached"]);
     }
     if ignore_whitespace {
         git = git.args(&["-w"]);
+    }
+    if let Some(base) = &base {
+        git = git.args(&[base]);
     }
     git = git.args(&["--"]);
     if let Some(old) = &change.old_path {

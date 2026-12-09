@@ -11,9 +11,9 @@ use crate::github::{
     },
 };
 use crate::git::{
-    self, BranchInfo, BulkOp, BulkResult, CheckoutOutcome, Comparison, GitResult, MergeOptions,
-    MergeOutcome, MergePreview, Remote, Stash, StashOptions, StashOutcome, Submodule, Worktree,
-    WorktreeTarget,
+    self, BranchInfo, BulkOp, BulkResult, CheckoutOutcome, CommitOptions, Comparison, GitResult,
+    MergeOptions, MergeOutcome, MergePreview, Remote, Stash, StashOptions, StashOutcome,
+    Submodule, Worktree, WorktreeTarget,
 };
 use crate::launcher::Tool;
 use crate::model::*;
@@ -29,9 +29,17 @@ pub enum Op {
     StageAll,
     Unstage(Vec<String>),
     UnstageAll,
+    UnstageAmend(Vec<String>),
+    UnstageAllAmend,
     Discard(Vec<FileChange>),
     AddToGitignore(Vec<String>),
-    Commit { message: String, amend: bool, stage_all: bool, then: Then },
+    Commit {
+        message: String,
+        amend: bool,
+        stage_all: bool,
+        then: Then,
+        options: Option<CommitOptions>,
+    },
     /// Pull (if there is an upstream), then push.
     Sync,
     UndoCommit,
@@ -143,6 +151,8 @@ impl Op {
                 | Op::StageAll
                 | Op::Unstage(_)
                 | Op::UnstageAll
+                | Op::UnstageAmend(_)
+                | Op::UnstageAllAmend
                 | Op::Discard(_)
                 | Op::AddToGitignore(_)
         )
@@ -179,7 +189,7 @@ impl Op {
     pub fn label(&self) -> &'static str {
         match self {
             Op::Stage(_) | Op::StageAll => "Stage",
-            Op::Unstage(_) | Op::UnstageAll => "Unstage",
+            Op::Unstage(_) | Op::UnstageAll | Op::UnstageAmend(_) | Op::UnstageAllAmend => "Unstage",
             Op::Discard(_) => "Discard",
             Op::AddToGitignore(_) => "Add to .gitignore",
             Op::Commit { .. } => "Commit",
@@ -240,7 +250,12 @@ impl Op {
     /// Title of the success toast; `None` for quiet operations.
     pub fn success(&self) -> Option<String> {
         Some(match self {
-            Op::Stage(_) | Op::StageAll | Op::Unstage(_) | Op::UnstageAll => return None,
+            Op::Stage(_)
+            | Op::StageAll
+            | Op::Unstage(_)
+            | Op::UnstageAll
+            | Op::UnstageAmend(_)
+            | Op::UnstageAllAmend => return None,
             Op::Discard(c) => format!("Discarded changes in {} file(s)", c.len()),
             Op::AddToGitignore(p) => {
                 if p.len() == 1 {
@@ -358,13 +373,18 @@ impl Op {
             Op::StageAll => quiet(git::stage_all(repo)),
             Op::Unstage(p) => quiet(git::unstage(repo, p)),
             Op::UnstageAll => quiet(git::unstage_all(repo)),
+            Op::UnstageAmend(p) => quiet(git::unstage_amend(repo, p)),
+            Op::UnstageAllAmend => quiet(git::unstage_all_amend(repo)),
             Op::Discard(c) => quiet(git::discard(repo, c)),
             Op::AddToGitignore(p) => quiet(git::add_to_gitignore(repo, p)),
-            Op::Commit { message, amend, stage_all, .. } => {
+            Op::Commit { message, amend, stage_all, options, .. } => {
                 if *stage_all {
                     git::stage_all(repo)?;
                 }
-                text(git::commit(repo, message, *amend))
+                match options {
+                    Some(opts) => text(git::commit_with_options(repo, opts)),
+                    None => text(git::commit(repo, message, *amend)),
+                }
             }
             Op::Sync => {
                 let mut text = String::new();
@@ -597,6 +617,8 @@ pub enum Msg {
         linked: Vec<PathBuf>,
         /// Message git prepared for the commit that finishes a merge or squash.
         pending: Option<String>,
+        /// Staged changes relative to `HEAD`'s parent when `amend` is active.
+        amend_staged: Option<Vec<FileChange>>,
     },
     Log { generation: u64, result: GitResult<Vec<Commit>> },
     Branches { repo: PathBuf, result: GitResult<Vec<Branch>> },
@@ -752,14 +774,19 @@ impl Jobs {
         std::thread::spawn(move || f(reply));
     }
 
-    pub fn status(&self, repo: PathBuf, urgent: bool) {
+    pub fn status(&self, repo: PathBuf, urgent: bool, amend: bool) {
         let pool = if urgent { &self.query } else { &self.status };
         self.on(pool, move || {
             let result = guard(|| git::status(&repo));
             let operation = guard(|| Ok(git::operation_in_progress(&repo))).unwrap_or(None);
             let linked = guard(|| Ok(linked_worktrees(&repo))).unwrap_or_default();
             let pending = guard(|| Ok(git::pending_commit_message(&repo))).unwrap_or(None);
-            Msg::Status { repo, result, operation, linked, pending }
+            let amend_staged = if amend {
+                guard(|| git::amend_staged_files(&repo)).ok()
+            } else {
+                None
+            };
+            Msg::Status { repo, result, operation, linked, pending, amend_staged }
         });
     }
 

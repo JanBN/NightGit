@@ -708,6 +708,7 @@ impl App {
             Action::AddWorktree(name) => self.new_worktree(Some(name)),
             Action::OpenWorktree(path) => self.open_path(path),
             Action::ShowInGraph(name) => {
+                self.view.log_options.current_branch = false;
                 self.view.log_options.branch = Some(name);
                 self.view.log_options.include_remotes = true;
                 self.go(Page::Graph);

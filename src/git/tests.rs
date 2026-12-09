@@ -221,6 +221,58 @@ fn status_stage_commit_diff() {
 }
 
 #[test]
+fn amend_loads_and_unstages_commit_files() {
+    let t = Temp::new("amend-unstage");
+    let r = t.0.as_path();
+    init(r);
+
+    // Root commit: two files; unstage one and amend.
+    put(r, "a.txt", "a1\n");
+    put(r, "b.txt", "b1\n");
+    stage_all(r).unwrap();
+    commit(r, "root", false).unwrap();
+
+    let staged = amend_staged_files(r).unwrap();
+    assert_eq!(staged.len(), 2);
+    unstage_amend(r, &s(&["b.txt"])).unwrap();
+    let staged = amend_staged_files(r).unwrap();
+    assert_eq!(staged.len(), 1);
+    assert_eq!(staged[0].path, "a.txt");
+    commit(r, "root amended", true).unwrap();
+    assert_eq!(commit_files(r, "HEAD").unwrap().len(), 1);
+    assert_eq!(entry(&status(r).unwrap().unstaged, "b.txt").kind, ChangeKind::Untracked);
+
+    // Second commit: modify a.txt, add b.txt and c.txt.
+    put(r, "a.txt", "a2\n");
+    put(r, "c.txt", "c1\n");
+    stage_all(r).unwrap();
+    commit(r, "second", false).unwrap();
+    assert!(status(r).unwrap().staged.is_empty());
+
+    let staged = amend_staged_files(r).unwrap();
+    assert_eq!(staged.len(), 3);
+    let mod_a = entry(&staged, "a.txt");
+    assert!(diff_file_amend_opts(r, mod_a, true, true, false).unwrap().contains("+a2"));
+
+    // Unstage modified a.txt and added c.txt, leaving only b.txt in the amended commit.
+    unstage_amend(r, &s(&["a.txt", "c.txt"])).unwrap();
+    let staged = amend_staged_files(r).unwrap();
+    assert_eq!(staged.len(), 1);
+    assert_eq!(staged[0].path, "b.txt");
+    let st = status(r).unwrap();
+    assert_eq!(entry(&st.unstaged, "a.txt").kind, ChangeKind::Modified);
+    assert_eq!(entry(&st.unstaged, "c.txt").kind, ChangeKind::Untracked);
+
+    commit(r, "second amended", true).unwrap();
+    let files = commit_files(r, "HEAD").unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "b.txt");
+    let st = status(r).unwrap();
+    assert!(st.staged.is_empty());
+    assert_eq!(st.unstaged.len(), 2);
+}
+
+#[test]
 fn discard_all_kinds() {
     let t = Temp::new("discard");
     let r = t.0.as_path();
@@ -348,6 +400,12 @@ fn branches_remote_push_pull_stash() {
     assert!(local.iter().all(|c| c.refs.iter().all(|r| r.kind != RefKind::RemoteBranch)));
     let only_main = LogOptions { branch: Some("main".into()), ..Default::default() };
     assert_eq!(log(&b, &only_main).unwrap().len(), 1);
+    let only_head = LogOptions {
+        current_branch: true,
+        branch: Some("nonexistent".into()),
+        ..Default::default()
+    };
+    assert_eq!(log(&b, &only_head).unwrap().len(), 2);
 
     // A new branch started from origin/main must push under its own name.
     create_branch(&b, "other", "origin/main").unwrap();
@@ -637,4 +695,50 @@ fn add_to_gitignore_creates_appends_and_dedups() {
     )
     .unwrap();
     assert_eq!(fs::read_to_string(r.join(".gitignore")).unwrap(), "target\nlogs/app.log\n");
+}
+
+#[test]
+fn commit_with_options_custom_author_dates_and_flags() {
+    let dir = Temp::new("adv-commit");
+    let r = dir.0.as_path();
+    init(r);
+
+    assert_eq!(commit_identity(r), ("Jožko Mrkvička".into(), "jozko@example.com".into()));
+    assert!(!current_local_datetime_iso().is_empty());
+
+    put(r, "a.txt", "hello\n");
+    stage_all(r).unwrap();
+    let opts = CommitOptions {
+        message: "custom commit".into(),
+        author_name: Some("Alice Dev".into()),
+        author_email: Some("alice@example.com".into()),
+        author_date: Some("2025-05-01 10:20:30 +0200".into()),
+        committer_name: Some("Bob Rel".into()),
+        committer_email: Some("bob@example.com".into()),
+        committer_date: Some("2025-05-02 12:00:00 +0000".into()),
+        signoff: true,
+        ..Default::default()
+    };
+    commit_with_options(r, &opts).unwrap();
+
+    let out = read(
+        r,
+        &["log", "-1", "--format=%an|%ae|%ai|%cn|%ce|%ci|%B"],
+    )
+    .output()
+    .unwrap()
+    .text();
+    assert!(out.contains("Alice Dev|alice@example.com|2025-05-01 10:20:30 +0200"));
+    assert!(out.contains("Bob Rel|bob@example.com|2025-05-02 12:00:00 +0000"));
+    assert!(out.contains("Signed-off-by: Bob Rel <bob@example.com>"));
+
+    // Allow empty commit without staged changes.
+    let empty_opts = CommitOptions {
+        message: "empty marker".into(),
+        allow_empty: true,
+        ..Default::default()
+    };
+    commit_with_options(r, &empty_opts).unwrap();
+    let msg = commit_message(r, "HEAD").unwrap();
+    assert_eq!(msg.trim(), "empty marker");
 }

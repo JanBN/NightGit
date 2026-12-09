@@ -23,7 +23,7 @@ const LARGE_FILE: u64 = 4_000_000;
 
 #[derive(Clone)]
 pub(super) enum Mode {
-    Working { staged: bool },
+    Working { staged: bool, amend: bool },
     Readonly(DiffSource),
 }
 
@@ -217,8 +217,9 @@ pub(super) fn load(
     let mut doc = Loaded::empty();
     doc.remote = resolve_remote(repo, change, mode, custom_hosts, github_custom_hosts);
     let source = match mode {
-        Mode::Working { staged: true } => DiffSource::Staged,
-        Mode::Working { staged: false } => DiffSource::WorkTree,
+        Mode::Working { staged: true, amend: true } => DiffSource::StagedAmend,
+        Mode::Working { staged: true, amend: false } => DiffSource::Staged,
+        Mode::Working { staged: false, .. } => DiffSource::WorkTree,
         Mode::Readonly(source) => source.clone(),
     };
     if matches!(mode, Mode::Working { .. }) && change.kind == ChangeKind::Conflicted {
@@ -226,7 +227,7 @@ pub(super) fn load(
         return Ok(doc);
     }
     let on_disk = repo.join(&change.path);
-    let working = matches!(source, DiffSource::WorkTree | DiffSource::Staged);
+    let working = matches!(source, DiffSource::WorkTree | DiffSource::Staged | DiffSource::StagedAmend);
     if !force
         && working
         && let Ok(meta) = std::fs::metadata(&on_disk)
@@ -256,17 +257,18 @@ pub(super) fn load(
     doc.new_lines = contents.new.as_deref().map(code::lines).unwrap_or_default();
 
     doc.patch = match mode {
-        Mode::Working { staged } => {
+        Mode::Working { staged, amend } => {
             if ignore_ws {
-                let text = git::diff_file_opts(repo, change, *staged, true)?;
+                let text = git::diff_file_amend_opts(repo, change, *staged, *amend, true)?;
                 doc.note = Some("Whitespace changes hidden (disable Ignore ws to stage lines).".into());
                 git::parse_diff(&text)
             } else {
-                match git::file_patch(repo, change, *staged) {
+                match git::file_patch_amend(repo, change, *staged, *amend) {
                     Ok(patch) => patch,
                     // Not UTF-8 and the like: still show it, only without line actions.
                     Err(reason) => {
-                        let text = git::diff_file(repo, change, *staged).map_err(|_| reason.clone())?;
+                        let text = git::diff_file_amend_opts(repo, change, *staged, *amend, false)
+                            .map_err(|_| reason.clone())?;
                         doc.note = Some(reason);
                         git::parse_diff(&text)
                     }
@@ -277,6 +279,9 @@ pub(super) fn load(
             let text = match source {
                 DiffSource::WorkTree => git::diff_file_opts(repo, change, false, ignore_ws)?,
                 DiffSource::Staged => git::diff_file_opts(repo, change, true, ignore_ws)?,
+                DiffSource::StagedAmend => {
+                    git::diff_file_amend_opts(repo, change, true, true, ignore_ws)?
+                }
                 DiffSource::Commit(hash) if change.kind == ChangeKind::Untracked => {
                     git::stash_diff(repo, hash, change)?
                 }
@@ -375,7 +380,18 @@ fn set_pref(ctx: &egui::Context, name: &str, value: bool) {
 impl DiffTool {
     /// Working tree or index diff with hunk / line stage, unstage and discard.
     pub fn working(repo: PathBuf, change: FileChange, staged: bool, ctx: &egui::Context) -> Self {
-        Self::create(repo, change, Mode::Working { staged }, ctx)
+        Self::working_amend(repo, change, staged, false, ctx)
+    }
+
+    /// Working tree or index diff; when `staged && amend`, compares index against `HEAD`'s parent.
+    pub fn working_amend(
+        repo: PathBuf,
+        change: FileChange,
+        staged: bool,
+        amend: bool,
+        ctx: &egui::Context,
+    ) -> Self {
+        Self::create(repo, change, Mode::Working { staged, amend }, ctx)
     }
 
     /// Read-only diff of a commit, range or stash.
@@ -531,6 +547,7 @@ impl DiffTool {
         let change = self.change.clone();
         let Some(Ok(doc)) = &self.doc else { return };
         let patch = doc.patch.clone();
+        let amend = matches!(self.mode, Mode::Working { amend: true, .. });
         self.action.start(&self.ctx, move || {
             let paths: Vec<String> =
                 change.old_path.iter().chain([&change.path]).cloned().collect();
@@ -539,7 +556,13 @@ impl DiffTool {
                     git::apply_selection(&repo, &patch, &selection, action)
                 }
                 Action::StageFile => git::stage(&repo, &paths),
-                Action::UnstageFile => git::unstage(&repo, std::slice::from_ref(&change.path)),
+                Action::UnstageFile => {
+                    if amend {
+                        git::unstage_amend(&repo, std::slice::from_ref(&change.path))
+                    } else {
+                        git::unstage(&repo, std::slice::from_ref(&change.path))
+                    }
+                }
                 Action::DiscardFile => git::discard(&repo, std::slice::from_ref(&change)),
             }
         });
@@ -676,8 +699,9 @@ impl DiffTool {
         let p = Palette::of(ui);
         let (dir, name) = widgets::split_path(&self.change.path);
         let source = match &self.mode {
-            Mode::Working { staged: true } => "Staged changes".to_string(),
-            Mode::Working { staged: false } => "Working tree".to_string(),
+            Mode::Working { staged: true, amend: true } => "Staged changes (Amend)".to_string(),
+            Mode::Working { staged: true, amend: false } => "Staged changes".to_string(),
+            Mode::Working { staged: false, .. } => "Working tree".to_string(),
             Mode::Readonly(DiffSource::Commit(hash)) => format!("Commit {}", common::short(hash)),
             Mode::Readonly(DiffSource::Range(a, b)) => {
                 format!("{} → {}", common::short(a), common::short(b))
@@ -709,7 +733,7 @@ impl DiffTool {
                     open = Some(true);
                 }
             }
-            if let Mode::Working { staged } = self.mode
+            if let Mode::Working { staged, .. } = self.mode
                 && self.change.kind != ChangeKind::Conflicted
             {
                 ui.separator();
@@ -830,7 +854,7 @@ impl DiffTool {
     }
 
     fn selection_bar(&mut self, ui: &mut egui::Ui) {
-        let Mode::Working { staged } = self.mode else { return };
+        let Mode::Working { staged, .. } = self.mode else { return };
         let Some(Ok(doc)) = &self.doc else { return };
         if doc.note.is_some() {
             return;
@@ -969,7 +993,7 @@ impl DiffTool {
         }
 
         let staged = match self.mode {
-            Mode::Working { staged } if doc.note.is_none() => Some(staged),
+            Mode::Working { staged, .. } if doc.note.is_none() => Some(staged),
             _ => None,
         };
         let busy = self.action.running() || self.load.running();
@@ -1800,7 +1824,8 @@ fn resolve_remote(
             };
             (pref, ver)
         }
-        Mode::Working { .. } | Mode::Readonly(DiffSource::WorkTree | DiffSource::Staged) => {
+        Mode::Working { .. }
+        | Mode::Readonly(DiffSource::WorkTree | DiffSource::Staged | DiffSource::StagedAmend) => {
             if let Some((r_name, b_name)) = upstream_parts {
                 (r_name.to_string(), RemoteVersion::Branch(b_name.to_string()))
             } else if let Some(s) = status.as_ref().filter(|s| !s.detached && !s.branch.is_empty()) {

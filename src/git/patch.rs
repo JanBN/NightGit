@@ -63,10 +63,21 @@ pub enum PatchAction {
 /// The diff of one file split into hunks. Binary files have no hunks. Fails for
 /// files that are not UTF-8, since their lines could not be written back.
 pub fn file_patch(repo: &Path, change: &FileChange, staged: bool) -> GitResult<FilePatch> {
+    file_patch_amend(repo, change, staged, false)
+}
+
+/// Like [`file_patch`], comparing staged changes against `HEAD`'s parent when `amend` is true.
+pub fn file_patch_amend(
+    repo: &Path,
+    change: &FileChange,
+    staged: bool,
+    amend: bool,
+) -> GitResult<FilePatch> {
     if change.kind == ChangeKind::Conflicted {
         return Err("Resolve the conflict first.".into());
     }
     let untracked = change.kind == ChangeKind::Untracked && !staged;
+    let base = if staged && amend { amend_base(repo)? } else { None };
     let mut git = if untracked {
         read(repo, &["diff", "--no-index"])
     } else {
@@ -75,6 +86,9 @@ pub fn file_patch(repo: &Path, change: &FileChange, staged: bool) -> GitResult<F
     git = git.args(&DIFF_FLAGS).args(&["--no-textconv", "--unified=3"]);
     if staged {
         git = git.args(&["--cached"]);
+    }
+    if let Some(base) = &base {
+        git = git.args(&[base]);
     }
     git = git.args(&["--"]);
     if untracked {

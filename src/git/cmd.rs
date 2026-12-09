@@ -57,6 +57,7 @@ fn format_hms_now() -> String {
     // Keeping it simple and dependency-free: use localtime via C or simple HH:MM:SS.
     unsafe extern "C" {
         fn _localtime64_s(tm: *mut libc_tm, time: *const i64) -> i32;
+        fn _gmtime64_s(tm: *mut libc_tm, time: *const i64) -> i32;
     }
     #[repr(C)]
     #[derive(Default)]
@@ -78,6 +79,57 @@ fn format_hms_now() -> String {
     } else {
         let s = secs % 86400;
         format!("{:02}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
+    }
+}
+
+pub fn current_local_datetime_iso() -> String {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    unsafe extern "C" {
+        fn _localtime64_s(tm: *mut libc_tm, time: *const i64) -> i32;
+        fn _gmtime64_s(tm: *mut libc_tm, time: *const i64) -> i32;
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct libc_tm {
+        tm_sec: i32,
+        tm_min: i32,
+        tm_hour: i32,
+        tm_mday: i32,
+        tm_mon: i32,
+        tm_year: i32,
+        tm_wday: i32,
+        tm_yday: i32,
+        tm_isdst: i32,
+    }
+    let mut local = libc_tm::default();
+    let mut utc = libc_tm::default();
+    if unsafe { _localtime64_s(&mut local, &secs) } == 0
+        && unsafe { _gmtime64_s(&mut utc, &secs) } == 0
+    {
+        let day_diff = if local.tm_year == utc.tm_year {
+            local.tm_yday - utc.tm_yday
+        } else if local.tm_year > utc.tm_year {
+            1
+        } else {
+            -1
+        };
+        let offset_min =
+            day_diff * 1440 + (local.tm_hour - utc.tm_hour) * 60 + (local.tm_min - utc.tm_min);
+        let sign = if offset_min >= 0 { '+' } else { '-' };
+        let abs = offset_min.abs();
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02} {sign}{:02}{:02}",
+            local.tm_year + 1900,
+            local.tm_mon + 1,
+            local.tm_mday,
+            local.tm_hour,
+            local.tm_min,
+            local.tm_sec,
+            abs / 60,
+            abs % 60
+        )
+    } else {
+        "1970-01-01 00:00:00 +0000".to_string()
     }
 }
 
@@ -155,7 +207,7 @@ pub(super) struct Git<'a> {
     input: Option<Vec<u8>>,
     read_only: bool,
     idle_timeout: Option<Duration>,
-    env: Vec<(&'static str, &'static str)>,
+    env: Vec<(&'static str, String)>,
 }
 
 /// A command that only reads: never takes optional locks (index.lock).
@@ -186,8 +238,8 @@ impl Git<'_> {
         self
     }
 
-    pub fn env(mut self, key: &'static str, value: &'static str) -> Self {
-        self.env.push((key, value));
+    pub fn env(mut self, key: &'static str, value: impl Into<String>) -> Self {
+        self.env.push((key, value.into()));
         self
     }
 
@@ -218,7 +270,9 @@ impl Git<'_> {
             .stderr(Stdio::piped())
             .stdin(if self.input.is_some() { Stdio::piped() } else { Stdio::null() })
             .creation_flags(CREATE_NO_WINDOW);
-        c.envs(self.env.iter().copied());
+        for (k, v) in &self.env {
+            c.env(k, v);
+        }
         if self.read_only {
             c.env("GIT_OPTIONAL_LOCKS", "0");
         }

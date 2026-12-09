@@ -99,13 +99,21 @@ pub struct LogOptions {
     pub max_count: usize,
     /// None = all branches.
     pub branch: Option<String>,
+    /// Show only commits reachable from HEAD (overrides `branch`).
+    pub current_branch: bool,
     pub include_remotes: bool,
     pub author: Option<String>,
 }
 
 impl Default for LogOptions {
     fn default() -> Self {
-        Self { max_count: 500, branch: None, include_remotes: true, author: None }
+        Self {
+            max_count: 500,
+            branch: None,
+            current_branch: false,
+            include_remotes: true,
+            author: None,
+        }
     }
 }
 

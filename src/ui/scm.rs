@@ -3,6 +3,7 @@ use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::git;
+use crate::settings_db::CommitButtonMode;
 use crate::theme::Palette;
 use crate::ui::dialogs::Dialog;
 use crate::ui::fonts::semibold;
@@ -244,8 +245,10 @@ impl App {
         // Commit box.
         let message_id = egui::Id::unique("commit-message");
         let committing = matches!(state.task, Some(Op::Commit { .. }));
-        let can_commit = state.allows(&Op::StageAll)
-            && (!status.staged.is_empty() || !status.unstaged.is_empty() || state.amend);
+        let allows_commit = state.allows(&Op::StageAll);
+        let effective_staged = state.effective_staged(status);
+        let can_commit = allows_commit
+            && (!effective_staged.is_empty() || !status.unstaged.is_empty() || state.amend);
         let can_push = state.net.is_none() && !status.detached;
         let hint = format!("Message (Ctrl+Enter to commit on {})", status.branch);
         let mut amend = state.amend;
@@ -258,7 +261,7 @@ impl App {
             && ui.memory(|m| m.has_focus(message_id))
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp));
 
-        let staged_count = status.staged.len();
+        let staged_count = effective_staged.len();
         let unstaged_count = status.unstaged.len();
         let subject_len = state.draft.lines().next().map_or(0, |l| l.chars().count());
 
@@ -539,19 +542,29 @@ impl App {
 
         // Commit button with its variants.
         let was_amend = amend;
-        let label = match (committing, amend) {
+        let adv_mode = self.settings.commit_button_mode == CommitButtonMode::Advanced;
+        let mut open_advanced = false;
+        let mut label = match (committing, amend) {
             (true, _) => "Committing…".to_owned(),
             (false, true) => "Amend commit".to_owned(),
             (false, false) if staged_count > 0 => format!("Commit ({staged_count} staged)"),
             (false, false) if unstaged_count > 0 => format!("Commit all ({unstaged_count})"),
             (false, false) => "Commit".to_owned(),
         };
+        if adv_mode && !committing {
+            label.push('…');
+        }
+        let main_enabled = !committing && if adv_mode { allows_commit } else { can_commit };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let width = ui.available_width() - 32.0;
-            ui.add_enabled_ui(can_commit && !committing, |ui| {
+            ui.add_enabled_ui(main_enabled, |ui| {
                 if widgets::primary_button(ui, &label, width).clicked() {
-                    commit = Some(Then::Nothing);
+                    if adv_mode {
+                        open_advanced = true;
+                    } else {
+                        commit = Some(Then::Nothing);
+                    }
                 }
             });
             let (rect, response) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
@@ -576,6 +589,16 @@ impl App {
                     }
                 }
                 ui.separator();
+                if ui
+                    .add_enabled(
+                        !committing && allows_commit,
+                        egui::Button::new("Advanced Commit…"),
+                    )
+                    .clicked()
+                {
+                    open_advanced = true;
+                    ui.close();
+                }
                 if ui.checkbox(&mut amend, "Amend last commit").pointer().changed() {
                     ui.close();
                 }
@@ -629,6 +652,9 @@ impl App {
             Some(Action::Switcher) => self.open_switcher(),
             Some(Action::Reflog) => self.open_reflog(),
             None => {}
+        }
+        if open_advanced {
+            self.open_advanced_commit(Then::Nothing);
         }
         if let Some(then) = commit
             && can_commit

@@ -138,14 +138,14 @@ impl Changes {
         &self.files[section as usize]
     }
 
-    fn sync(&mut self, status: &RepoStatus, revision: u64, flat: bool) {
+    fn sync(&mut self, status: &RepoStatus, staged: &[FileChange], revision: u64, flat: bool) {
         if self.built.as_ref().is_some_and(|(r, f, q)| *r == revision && *f == flat && *q == self.filter) {
             return;
         }
         let conflicted = |c: &&FileChange| c.kind == ChangeKind::Conflicted;
         self.files = [
             status.unstaged.iter().filter(conflicted).cloned().collect(),
-            status.staged.clone(),
+            staged.to_vec(),
             status.unstaged.iter().filter(|c| !conflicted(c)).cloned().collect(),
         ];
         // Selected files stay selected when they move between the sections.
@@ -338,8 +338,9 @@ impl App {
             );
             ui.add_space(Space::XS);
         }
+        let staged = state.effective_staged(status);
         let list = &mut self.view.changes;
-        list.sync(status, state.revision, flat);
+        list.sync(status, staged, state.revision, flat);
 
         let p = Palette::of(ui);
         let open = match self.active_overlay_kind() {
@@ -847,7 +848,15 @@ impl App {
             Action::OpenFile(path) => self.jobs.open_file(repo.join(path)),
             Action::Reveal(path) => self.jobs.reveal_in_explorer(repo.join(path)),
             Action::Stage(files) => self.stage(repo, files),
-            Action::Unstage(files) => self.run_op(repo, Op::Unstage(paths(&files))),
+            Action::Unstage(files) => {
+                let amend = self.repos.get(&repo).is_some_and(|s| s.amend);
+                let op = if amend {
+                    Op::UnstageAmend(paths(&files))
+                } else {
+                    Op::Unstage(paths(&files))
+                };
+                self.run_op(repo, op);
+            }
             Action::Discard(changes) => {
                 self.dialog = Some(Dialog::Discard { repo, changes });
             }
@@ -861,7 +870,11 @@ impl App {
                     self.stage(repo, files);
                 }
             }
-            Action::UnstageAll => self.run_op(repo, Op::UnstageAll),
+            Action::UnstageAll => {
+                let amend = self.repos.get(&repo).is_some_and(|s| s.amend);
+                let op = if amend { Op::UnstageAllAmend } else { Op::UnstageAll };
+                self.run_op(repo, op);
+            }
             Action::History(path) => self.open_history(path),
             Action::Blame(path) => self.open_blame(path, None),
             Action::Toggle(section, dir) => {
@@ -916,7 +929,7 @@ mod tests {
         let status =
             RepoStatus { staged: list(staged), unstaged: list(unstaged), ..Default::default() };
         let mut changes = Changes::default();
-        changes.sync(&status, 1, false);
+        changes.sync(&status, &status.staged, 1, false);
         changes
     }
 
@@ -979,7 +992,7 @@ mod tests {
             unstaged: vec![change("b", ChangeKind::Modified), change("c", ChangeKind::Conflicted)],
             ..Default::default()
         };
-        c.sync(&status, 2, false);
+        c.sync(&status, &status.staged, 2, false);
         assert!(c.is_selected(Section::Staged, "a"));
         assert!(c.is_selected(Section::Merge, "c"));
         assert_eq!(shown(&c)[..2], ["Merge Changes", "c"]);

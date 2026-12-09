@@ -11,6 +11,8 @@ pub enum DiffSource {
     WorkTree,
     /// HEAD against the index.
     Staged,
+    /// HEAD's first parent against the index (while amending).
+    StagedAmend,
     /// First parent against this commit (also a stash).
     Commit(String),
     /// Two revisions, e.g. from [`compare`].
@@ -49,6 +51,13 @@ pub fn file_contents(
             (old, std::fs::read(repo.join(path)).ok())
         }
         DiffSource::Staged => (show(repo, "HEAD", old_path)?, show(repo, ":0", path)?),
+        DiffSource::StagedAmend => {
+            let old = match amend_base(repo)? {
+                Some(base) if base != EMPTY_TREE => show(repo, &base, old_path)?,
+                _ => None,
+            };
+            (old, show(repo, ":0", path)?)
+        }
         DiffSource::Commit(hash) => {
             check_name(hash)?;
             (show(repo, &format!("{hash}^1"), old_path)?, show(repo, hash, path)?)

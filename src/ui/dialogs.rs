@@ -11,12 +11,13 @@ use crate::github::{
     api::{GhCreatePrRequest, GhRepoInfo},
 };
 use crate::git::{
-    self, GitResult, MergeMode, MergeOptions, MergePreview, Remote, StashOptions, WorktreeTarget,
+    self, CommitOptions, GitResult, MergeMode, MergeOptions, MergePreview, Remote, StashOptions,
+    WorktreeTarget,
 };
 use crate::model::{ChangeKind, FileChange, ResetMode};
 use crate::theme::Palette;
 use crate::ui::fonts::semibold;
-use crate::ui::jobs::{Data, Op, short};
+use crate::ui::jobs::{Data, Op, Then, short};
 use crate::ui::toasts::ToastKind;
 use crate::ui::worktrees::suggested_path;
 use egui::{Key, RichText, vec2};
@@ -51,6 +52,28 @@ pub enum DeleteGroupAction {
 }
 
 pub enum Dialog {
+    AdvancedCommit {
+        repo: PathBuf,
+        message: String,
+        author_name: String,
+        author_email: String,
+        author_date: String,
+        committer_same_as_author: bool,
+        committer_name: String,
+        committer_email: String,
+        committer_date: String,
+        amend: bool,
+        stage_all: bool,
+        staged_count: usize,
+        unstaged_count: usize,
+        signoff: bool,
+        allow_empty: bool,
+        no_verify: bool,
+        gpg_sign: bool,
+        signing_configured: bool,
+        can_push: bool,
+        then: Then,
+    },
     /// Yes/no question in front of one operation.
     Confirm {
         repo: PathBuf,
@@ -320,6 +343,16 @@ impl Dialog {
     /// (title, confirm button, destructive).
     fn heading(&self) -> (&'static str, &'static str, bool) {
         match self {
+            Dialog::AdvancedCommit { amend, then, .. } => (
+                if *amend { "Advanced Amend Commit" } else { "Advanced Commit" },
+                match then {
+                    Then::Nothing if *amend => "Amend",
+                    Then::Nothing => "Commit",
+                    Then::Push => "Commit & Push",
+                    Then::Sync => "Commit & Sync",
+                },
+                false,
+            ),
             Dialog::Confirm { title, action, warning, .. } => (title, action, warning.is_some()),
             Dialog::Discard { changes, .. } => (
                 "Discard changes?",
@@ -554,7 +587,7 @@ impl App {
         let modal = egui::Modal::new(egui::Id::unique("dialog"))
             .frame(crate::theme::modal_frame(ctx))
             .show(ctx, |ui| {
-            ui.set_width(450.0);
+            ui.set_width(if matches!(dialog, Dialog::AdvancedCommit { .. }) { 490.0 } else { 450.0 });
             let p = Palette::of(ui);
             let (title, action, danger) = dialog.heading();
             ui.label(RichText::new(title).font(semibold(TextSize::LG)));
@@ -564,6 +597,142 @@ impl App {
             // Dialogs with a text field confirm on Enter.
             let mut enter_confirms = false;
             match &mut dialog {
+                Dialog::AdvancedCommit {
+                    message,
+                    author_name,
+                    author_email,
+                    author_date,
+                    committer_same_as_author,
+                    committer_name,
+                    committer_email,
+                    committer_date,
+                    amend,
+                    stage_all,
+                    staged_count,
+                    unstaged_count,
+                    signoff,
+                    allow_empty,
+                    no_verify,
+                    gpg_sign,
+                    can_push,
+                    then,
+                    ..
+                } => {
+                    field(ui, "Commit message");
+                    let msg_hint = if *amend {
+                        "Commit message (empty keeps existing message)"
+                    } else {
+                        "Commit message"
+                    };
+                    let msg_edit = ui.add(
+                        egui::TextEdit::multiline(message)
+                            .hint_text(msg_hint)
+                            .desired_rows(4)
+                            .desired_width(f32::INFINITY)
+                            .margin(egui::Margin::symmetric(8, 6)),
+                    );
+                    if ui.memory(|m| m.focused().is_none()) {
+                        msg_edit.request_focus();
+                    }
+
+                    field(ui, "Author");
+                    ui.columns(2, |cols| {
+                        cols[0].add(
+                            egui::TextEdit::singleline(author_name)
+                                .hint_text("Author name")
+                                .desired_width(f32::INFINITY)
+                                .margin(egui::Margin::symmetric(8, 5)),
+                        );
+                        cols[1].add(
+                            egui::TextEdit::singleline(author_email)
+                                .hint_text("Author email")
+                                .desired_width(f32::INFINITY)
+                                .margin(egui::Margin::symmetric(8, 5)),
+                        );
+                    });
+
+                    field(ui, "Author date & time (YYYY-MM-DD HH:MM:SS +HHMM)");
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Now").on_hover_text("Reset to current local date & time").clicked() {
+                                *author_date = git::current_local_datetime_iso();
+                            }
+                            ui.add(
+                                egui::TextEdit::singleline(author_date)
+                                    .hint_text("YYYY-MM-DD HH:MM:SS +HHMM")
+                                    .desired_width(f32::INFINITY)
+                                    .margin(egui::Margin::symmetric(8, 5)),
+                            );
+                        });
+                    });
+
+                    ui.add_space(Space::XS);
+                    ui.checkbox(
+                        committer_same_as_author,
+                        "Same committer identity & date as author",
+                    )
+                    .pointer();
+                    if !*committer_same_as_author {
+                        field(ui, "Committer");
+                        ui.columns(2, |cols| {
+                            cols[0].add(
+                                egui::TextEdit::singleline(committer_name)
+                                    .hint_text("Committer name")
+                                    .desired_width(f32::INFINITY)
+                                    .margin(egui::Margin::symmetric(8, 5)),
+                            );
+                            cols[1].add(
+                                egui::TextEdit::singleline(committer_email)
+                                    .hint_text("Committer email")
+                                    .desired_width(f32::INFINITY)
+                                    .margin(egui::Margin::symmetric(8, 5)),
+                            );
+                        });
+                        field(ui, "Committer date & time");
+                        ui.horizontal(|ui| {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.button("Now").clicked() {
+                                    *committer_date = git::current_local_datetime_iso();
+                                }
+                                ui.add(
+                                    egui::TextEdit::singleline(committer_date)
+                                        .hint_text("YYYY-MM-DD HH:MM:SS +HHMM")
+                                        .desired_width(f32::INFINITY)
+                                        .margin(egui::Margin::symmetric(8, 5)),
+                                );
+                            });
+                        });
+                    }
+
+                    field(ui, "Options");
+                    ui.columns(2, |cols| {
+                        cols[0].add_enabled(
+                            *unstaged_count > 0,
+                            egui::Checkbox::new(
+                                stage_all,
+                                format!("Stage all unstaged ({unstaged_count})"),
+                            ),
+                        ).pointer();
+                        cols[0].checkbox(amend, "Amend last commit").pointer();
+                        cols[0].checkbox(signoff, "Sign-off (--signoff)").pointer();
+                        cols[1].checkbox(allow_empty, "Allow empty (--allow-empty)").pointer();
+                        cols[1].checkbox(no_verify, "Skip hooks (--no-verify)").pointer();
+                        cols[1].checkbox(gpg_sign, "Sign commit (-S)").pointer();
+                    });
+
+                    field(ui, "After commit");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(then, Then::Nothing, "Commit only");
+                        ui.add_enabled_ui(*can_push, |ui| {
+                            ui.selectable_value(then, Then::Push, "Commit & Push");
+                            ui.selectable_value(then, Then::Sync, "Commit & Sync");
+                        });
+                    });
+
+                    let has_changes =
+                        *staged_count > 0 || (*stage_all && *unstaged_count > 0) || *amend || *allow_empty;
+                    can_confirm = (!message.trim().is_empty() || *amend) && has_changes;
+                }
                 Dialog::Confirm { text, warning, .. } => {
                     ui.add(egui::Label::new(text.as_str()).wrap());
                     if let Some(warning) = warning {
@@ -1344,6 +1513,61 @@ impl App {
 
     fn apply_dialog(&mut self, ctx: &egui::Context, dialog: Dialog) {
         match dialog {
+            Dialog::AdvancedCommit {
+                repo,
+                message,
+                author_name,
+                author_email,
+                author_date,
+                committer_same_as_author,
+                committer_name,
+                committer_email,
+                committer_date,
+                amend,
+                stage_all,
+                signoff,
+                allow_empty,
+                no_verify,
+                gpg_sign,
+                signing_configured,
+                then,
+                ..
+            } => {
+                let opt = |s: &str| {
+                    let t = s.trim();
+                    (!t.is_empty()).then(|| t.to_owned())
+                };
+                let (c_name, c_email, c_date) = if committer_same_as_author {
+                    (opt(&author_name), opt(&author_email), opt(&author_date))
+                } else {
+                    (opt(&committer_name), opt(&committer_email), opt(&committer_date))
+                };
+                let trimmed_msg = message.trim().to_owned();
+                let opts = CommitOptions {
+                    message: trimmed_msg.clone(),
+                    amend,
+                    author_name: opt(&author_name),
+                    author_email: opt(&author_email),
+                    author_date: opt(&author_date),
+                    committer_name: c_name,
+                    committer_email: c_email,
+                    committer_date: c_date,
+                    signoff,
+                    allow_empty,
+                    no_verify,
+                    gpg_sign: (gpg_sign != signing_configured).then_some(gpg_sign),
+                };
+                self.run_op(
+                    repo,
+                    Op::Commit {
+                        message: trimmed_msg,
+                        amend,
+                        stage_all,
+                        then,
+                        options: Some(opts),
+                    },
+                )
+            }
             Dialog::Confirm { repo, op, .. } => self.run_op(repo, op),
             Dialog::Discard { repo, changes } => self.run_op(repo, Op::Discard(changes)),
             Dialog::DeleteBranch { repo, name, force } => {

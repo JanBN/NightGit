@@ -640,18 +640,20 @@ impl App {
             self.open_conflicts(Some(change.path));
             return;
         }
-        let list = self.selected_status().map(|s| {
+        let amend = self.repos.get(&repo).is_some_and(|s| s.amend);
+        let list = self.repos.get(&repo).and_then(|state| {
+            let s = state.status.as_ref()?;
             let files: Vec<FileChange> = if staged {
-                s.staged.clone()
+                state.effective_staged(s).to_vec()
             } else {
                 s.unstaged.iter().filter(|c| c.kind != ChangeKind::Conflicted).cloned().collect()
             };
             let index = files.iter().position(|f| f.path == change.path).unwrap_or(0);
-            OverlayFileList { files, index, source: OverlayFilesSource::Working { staged } }
+            Some(OverlayFileList { files, index, source: OverlayFilesSource::Working { staged } })
         });
         let kind =
             OverlayKind::Working { path: change.path.clone(), staged, change: change.kind };
-        let view = DiffTool::working(repo, change, staged, &self.ctx);
+        let view = DiffTool::working_amend(repo, change, staged, amend, &self.ctx);
         self.open_diff_tab(kind, Box::new(view), list, force_new_tab);
     }
 
@@ -788,14 +790,16 @@ impl App {
             };
             let (kind, view, new_source) = match list.source.clone() {
                 OverlayFilesSource::Working { staged } => {
+                    let amend = self.repos.get(&repo).is_some_and(|s| s.amend);
                     let file = list.files[next].clone();
                     let kind = OverlayKind::Working {
                         path: file.path.clone(),
                         staged,
                         change: file.kind,
                     };
-                    let view = Box::new(DiffTool::working(repo, file, staged, &self.ctx))
-                        as Box<dyn Feature>;
+                    let view =
+                        Box::new(DiffTool::working_amend(repo, file, staged, amend, &self.ctx))
+                            as Box<dyn Feature>;
                     (kind, view, OverlayFilesSource::Working { staged })
                 }
                 OverlayFilesSource::Commit(hash) => {

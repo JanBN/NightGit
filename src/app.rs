@@ -70,6 +70,8 @@ pub(crate) struct RepoState {
     /// Commit message draft.
     pub draft: String,
     pub amend: bool,
+    /// Staged changes relative to `HEAD`'s first parent when `amend` is active.
+    pub amend_staged: Option<Vec<FileChange>>,
     /// Pending request to pre-fill `draft` with HEAD's commit message.
     pub recall_head: bool,
 }
@@ -82,6 +84,15 @@ impl RepoState {
     /// Whether `op` may start now without racing a running one.
     pub fn allows(&self, op: &Op) -> bool {
         self.task.is_none() && (!op.needs_idle_network() || self.net.is_none())
+    }
+
+    /// Staged changes to show and count: `HEAD~1..index` while amending, otherwise `HEAD..index`.
+    pub fn effective_staged<'a>(&'a self, status: &'a RepoStatus) -> &'a [FileChange] {
+        if self.amend {
+            self.amend_staged.as_deref().unwrap_or(&status.staged)
+        } else {
+            &status.staged
+        }
     }
 }
 
@@ -340,6 +351,7 @@ impl App {
             typing: false,
             app_icon: load_welcome_icon(&cc.egui_ctx),
         };
+        app.view.log_options.current_branch = app.settings.history_current_branch;
         app.apply_theme(&cc.egui_ctx);
         app.jobs.tools();
 
@@ -413,6 +425,7 @@ impl App {
         self.view.azure_pr_search = self.config.azure_pr_search.clone();
         self.view.azure_pr_comment_counts_min_gen = self.next_id;
         self.view.log_options.max_count = LOG_PAGE;
+        self.view.log_options.current_branch = self.settings.history_current_branch;
         self.switcher = None;
         self.branch_selected.clear();
         self.worktree_selected.clear();
@@ -548,7 +561,7 @@ impl App {
                 state.again = true;
             } else {
                 state.in_flight = true;
-                self.jobs.status(path.to_path_buf(), urgent);
+                self.jobs.status(path.to_path_buf(), urgent, state.amend);
             }
         }
     }
@@ -560,7 +573,7 @@ impl App {
             if !state.in_flight {
                 state.in_flight = true;
                 let urgent = self.config.selected.as_ref() == Some(path);
-                self.jobs.status(path.clone(), urgent);
+                self.jobs.status(path.clone(), urgent, state.amend);
             }
         }
     }
@@ -658,7 +671,10 @@ impl App {
                 "Unresolved conflicts",
                 "Resolve the conflicted files and stage them before committing.",
             );
-        } else if !status.staged.is_empty() || state.amend || state.operation == Some("merge") {
+        } else if !state.effective_staged(status).is_empty()
+            || state.amend
+            || state.operation == Some("merge")
+        {
             self.commit(repo, false, then);
         } else if status.unstaged.is_empty() {
             self.toasts.push(ToastKind::Info, "Nothing to commit", "");
@@ -676,8 +692,63 @@ impl App {
             amend: state.amend,
             stage_all,
             then,
+            options: None,
         };
         self.run_op(repo, op);
+    }
+
+    pub(crate) fn open_advanced_commit(&mut self, then: Then) {
+        let Some(repo) = self.selected().cloned() else {
+            return;
+        };
+        let Some(state) = self.repos.get(&repo) else {
+            return;
+        };
+        let status = state.status.as_ref();
+        let staged_count = status.map_or(0, |s| state.effective_staged(s).len());
+        let unstaged_count = status.map_or(0, |s| s.unstaged.len());
+        let can_push = state.net.is_none() && status.is_some_and(|s| !s.detached);
+        let stage_all = staged_count == 0
+            && unstaged_count > 0
+            && !state.amend
+            && state.operation != Some("merge");
+        let mut message = state.draft.clone();
+        if state.amend
+            && message.trim().is_empty()
+            && status.is_some_and(|s| !s.head.is_empty())
+            && let Ok(head_msg) = crate::git::commit_message(&repo, "HEAD")
+        {
+            message = head_msg.trim_end().to_owned();
+        }
+        let (author_name, author_email) = crate::git::commit_identity(&repo);
+        let signing = self
+            .view
+            .signing_config
+            .clone()
+            .unwrap_or_else(|| crate::git::commit_signing_info(&repo));
+        let now = crate::git::current_local_datetime_iso();
+        self.dialog = Some(Dialog::AdvancedCommit {
+            repo,
+            message,
+            author_name: author_name.clone(),
+            author_email: author_email.clone(),
+            author_date: now.clone(),
+            committer_same_as_author: true,
+            committer_name: author_name,
+            committer_email: author_email,
+            committer_date: now,
+            amend: state.amend,
+            stage_all,
+            staged_count,
+            unstaged_count,
+            signoff: false,
+            allow_empty: false,
+            no_verify: false,
+            gpg_sign: signing.gpgsign,
+            signing_configured: signing.gpgsign,
+            can_push,
+            then,
+        });
     }
 
     /// Pre-fill an empty commit message box with the current HEAD commit message.
@@ -695,16 +766,20 @@ impl App {
         }
     }
 
-    /// Toggle amend; an empty message box is pre-filled with the last commit message.
+    /// Toggle amend; an empty message box is pre-filled with the last commit message
+    /// and the last commit's files are loaded into Staged Changes.
     pub(crate) fn set_amend(&mut self, repo: &Path, amend: bool) {
         let Some(state) = self.repos.get_mut(repo) else {
             return;
         };
         state.amend = amend;
+        state.revision += 1;
         if amend {
             self.fill_head_message(repo);
+            self.request_status(repo);
         } else {
             state.recall_head = false;
+            state.amend_staged = None;
         }
     }
 
@@ -831,6 +906,7 @@ impl App {
         operation: Option<&'static str>,
         linked: Vec<PathBuf>,
         pending: Option<String>,
+        amend_staged: Option<Vec<FileChange>>,
     ) {
         let Some(state) = self.repos.get_mut(&repo) else {
             return;
@@ -854,21 +930,27 @@ impl App {
 
         let mut history_changed = false;
         let mut files_changed = false;
+        let new_amend_staged = if state.amend { amend_staged } else { None };
+        let amend_changed = state.amend_staged != new_amend_staged;
         match result {
             Ok(new) => {
                 if let Some(old) = &state.status {
                     history_changed = (&old.head, &old.branch, &old.upstream, old.ahead, old.behind)
                         != (&new.head, &new.branch, &new.upstream, new.ahead, new.behind);
-                    files_changed = old.staged != new.staged || old.unstaged != new.unstaged;
+                    files_changed = old.staged != new.staged
+                        || old.unstaged != new.unstaged
+                        || amend_changed;
                 }
                 if files_changed || state.status.is_none() {
                     state.revision += 1;
                 }
                 state.status = Some(new);
+                state.amend_staged = new_amend_staged;
                 state.error = None;
             }
             Err(e) => {
                 state.status = None;
+                state.amend_staged = None;
                 state.error = Some(e);
             }
         }
@@ -912,9 +994,15 @@ impl App {
         let Some(repo) = self.selected().cloned() else {
             return;
         };
-        let Some(status) = self.selected_status().cloned() else {
+        let Some(state) = self.repos.get(&repo) else {
             return;
         };
+        let Some(status) = state.status.as_ref() else {
+            return;
+        };
+        let amend = state.amend;
+        let staged_list = state.effective_staged(status).to_vec();
+        let unstaged_list = status.unstaged.clone();
         let find = |list: &[FileChange], path: &str| list.iter().find(|c| c.path == path).cloned();
 
         let mut idx = 0;
@@ -925,9 +1013,9 @@ impl App {
                 continue;
             };
             let (same, other) = if staged {
-                (&status.staged, &status.unstaged)
+                (&staged_list, &unstaged_list)
             } else {
-                (&status.unstaged, &status.staged)
+                (&unstaged_list, &staged_list)
             };
             let target = find(same, &path)
                 .map(|c| (c, staged))
@@ -939,10 +1027,11 @@ impl App {
                         staged: side,
                         change: new.kind,
                     };
-                    let view = Box::new(crate::ui::features::DiffTool::working(
+                    let view = Box::new(crate::ui::features::DiffTool::working_amend(
                         repo.clone(),
                         new,
                         side,
+                        amend,
                         &self.ctx,
                     ));
                     self.view.diff_tabs[idx].kind = kind;
@@ -978,7 +1067,8 @@ impl App {
                 operation,
                 linked,
                 pending,
-            } => self.on_status(repo, result, operation, linked, pending),
+                amend_staged,
+            } => self.on_status(repo, result, operation, linked, pending, amend_staged),
             Msg::Log { generation, result } => {
                 if generation != self.view.log_generation {
                     return;
@@ -1246,11 +1336,12 @@ impl App {
         };
         match result {
             Ok(done) => {
-                if let Op::Commit { message, .. } = &op
-                    && state.draft.trim() == message
+                if let Op::Commit { message, options, .. } = &op
+                    && (state.draft.trim() == message || options.is_some())
                 {
                     state.draft.clear();
                     state.amend = false;
+                    state.amend_staged = None;
                 }
                 if let Some(draft) = done.draft {
                     state.draft = draft.trim_end().to_owned();
@@ -1739,6 +1830,12 @@ impl App {
             } else {
                 self.close_details();
             }
+        } else if free
+            && !self.filter.is_empty()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.filter.clear();
+            self.cursor = 0;
         }
     }
 

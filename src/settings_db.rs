@@ -11,6 +11,39 @@ use std::sync::OnceLock;
 const DB_FILE: &str = "settings.db";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CommitButtonMode {
+    #[default]
+    Fast,
+    Advanced,
+}
+
+impl CommitButtonMode {
+    pub const ALL: [CommitButtonMode; 2] = [CommitButtonMode::Fast, CommitButtonMode::Advanced];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CommitButtonMode::Fast => "fast",
+            CommitButtonMode::Advanced => "advanced",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "fast" => Some(CommitButtonMode::Fast),
+            "advanced" => Some(CommitButtonMode::Advanced),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CommitButtonMode::Fast => "Fast (Normal)",
+            CommitButtonMode::Advanced => "Advanced",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemeMode {
     #[default]
     System,
@@ -262,6 +295,10 @@ pub struct SettingsDb {
     pub details_tree: bool,
     /// Custom width of the left (files) pane in the commit details panel; `None` uses the default.
     pub details_split_width: Option<f32>,
+    /// What clicking the main Commit button does: fast immediate commit or advanced options dialog.
+    pub commit_button_mode: CommitButtonMode,
+    /// History graph filter: show only commits on the current branch (HEAD).
+    pub history_current_branch: bool,
     /// Only shortcuts that differ from their default are stored here and in SQLite.
     pub custom_shortcuts: HashMap<ShortcutAction, KeyBinding>,
     /// Favorite branches per repository (keyed by normalized `path_key`).
@@ -283,6 +320,8 @@ impl Default for SettingsDb {
             compact_mode: false,
             details_tree: false,
             details_split_width: None,
+            commit_button_mode: CommitButtonMode::Fast,
+            history_current_branch: false,
             custom_shortcuts: HashMap::new(),
             favorite_branches: HashMap::new(),
             azure_custom_hosts: Vec::new(),
@@ -338,6 +377,14 @@ impl SettingsDb {
                     {
                         store.details_split_width = Some(w);
                     }
+                }
+                "commit_button_mode" => {
+                    if let Some(m) = CommitButtonMode::parse(&v) {
+                        store.commit_button_mode = m;
+                    }
+                }
+                "history_current_branch" => {
+                    store.history_current_branch = v == "1" || v == "true";
                 }
                 "azure_custom_hosts" => {
                     store.azure_custom_hosts = v
@@ -416,6 +463,16 @@ impl SettingsDb {
             Some(w) => self.save_pref("details_split_width", &format!("{w:.1}")),
             None => self.delete_pref("details_split_width"),
         }
+    }
+
+    pub fn set_commit_button_mode(&mut self, mode: CommitButtonMode) {
+        self.commit_button_mode = mode;
+        self.save_pref("commit_button_mode", mode.as_str());
+    }
+
+    pub fn set_history_current_branch(&mut self, current_branch: bool) {
+        self.history_current_branch = current_branch;
+        self.save_pref("history_current_branch", if current_branch { "1" } else { "0" });
     }
 
     pub fn set_azure_custom_hosts(&mut self, hosts: Vec<String>) {
@@ -856,10 +913,12 @@ mod tests {
         let mut db = SettingsDb::load_from(&dir);
         assert_eq!(db.theme_mode, ThemeMode::System);
         assert!(!db.diff_side_by_side);
+        assert!(!db.history_current_branch);
         assert!(db.custom_shortcuts.is_empty());
 
         db.set_theme_mode(ThemeMode::Dark);
         db.set_diff_side_by_side(true);
+        db.set_history_current_branch(true);
         db.set_ui_scale(1.005);
         let custom = KeyBinding::new(Modifiers::COMMAND | Modifiers::ALT, Key::R);
         db.set_shortcut(ShortcutAction::Refresh, custom);
@@ -869,6 +928,7 @@ mod tests {
         let reloaded = SettingsDb::load_from(&dir);
         assert_eq!(reloaded.theme_mode, ThemeMode::Dark);
         assert!(reloaded.diff_side_by_side);
+        assert!(reloaded.history_current_branch);
         assert!((reloaded.ui_scale - 1.005).abs() < 0.0001);
         assert_eq!(reloaded.custom_shortcuts.len(), 1);
         assert_eq!(reloaded.binding(ShortcutAction::Refresh), custom);

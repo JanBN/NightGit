@@ -311,15 +311,20 @@ impl App {
                         label: label.into(),
                     });
                 }
-                reload |= widgets::searchable_picker(
-                    ui,
-                    "branch-filter",
-                    combo_width,
-                    &mut options.branch,
-                    "All branches",
-                    "Type to filter branches…",
-                    &branch_items,
-                );
+                let branch_changed = ui
+                    .add_enabled_ui(!options.current_branch, |ui| {
+                        widgets::searchable_picker(
+                            ui,
+                            "branch-filter",
+                            combo_width,
+                            &mut options.branch,
+                            "All branches",
+                            "Type to filter branches…",
+                            &branch_items,
+                        )
+                    })
+                    .inner;
+                reload |= branch_changed;
 
                 let authors = &self.view.authors;
                 egui::ComboBox::from_id_salt("author-filter")
@@ -345,6 +350,19 @@ impl App {
                     .checkbox(&mut options.include_remotes, "Remote").pointer()
                     .on_hover_text("Show remote branches")
                     .changed();
+
+                if ui
+                    .checkbox(&mut options.current_branch, "Current branch")
+                    .pointer()
+                    .on_hover_text("Show only commits on the current branch (HEAD)")
+                    .changed()
+                {
+                    if options.current_branch {
+                        options.branch = None;
+                    }
+                    self.settings.set_history_current_branch(options.current_branch);
+                    reload = true;
+                }
 
                 if widgets::icon_button(ui, Icon::Refresh, "Refresh (F5)").clicked() {
                     self.request_status(&repo);

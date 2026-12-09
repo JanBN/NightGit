@@ -5,7 +5,7 @@ use crate::theme::{Space, TextSize};
 use crate::app::App;
 use crate::azure;
 use crate::github;
-use crate::settings_db::{ShortcutAction, ThemeMode, capture_key_press};
+use crate::settings_db::{CommitButtonMode, ShortcutAction, ThemeMode, capture_key_press};
 use crate::ui::fonts::semibold;
 use crate::ui::widgets;
 use egui::{Align2, Color32, FontId, Id, Key, RichText, vec2};
@@ -261,6 +261,31 @@ impl App {
                         });
                     });
                 }
+
+                ui.add_space(Space::SM);
+                ui.separator();
+                ui.add_space(Space::SM);
+
+                // Commit section.
+                ui.label(RichText::new("COMMIT").font(semibold(TextSize::SM)).color(p.text_dim));
+                ui.add_space(Space::XS);
+                ui.horizontal(|ui| {
+                    ui.label("Commit button")
+                        .on_hover_text(
+                            "Fast (Normal) commits immediately when clicking the main Commit button. \
+                             Advanced opens the commit options dialog (author, date/time, sign-off, hooks, signing).",
+                        );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        for mode in CommitButtonMode::ALL.into_iter().rev() {
+                            let active = self.settings.commit_button_mode == mode;
+                            let btn = egui::Button::new(mode.label())
+                                .fill(if active { p.selected } else { p.panel_bg });
+                            if ui.add(btn).clicked() {
+                                self.settings.set_commit_button_mode(mode);
+                            }
+                        }
+                    });
+                });
 
                 ui.add_space(Space::SM);
                 ui.separator();
