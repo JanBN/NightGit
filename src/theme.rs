@@ -1,4 +1,5 @@
-//! Design tokens, palette and egui style. Read colors through `Palette::of(ui)`.
+//! Design tokens, palette, density metrics and egui style. Read colors through `Palette::of(ui)`.
+use crate::settings_db::Density;
 use egui::Color32;
 
 /// Type scale. Every font size in the UI is one of these.
@@ -64,14 +65,14 @@ const fn rgb(v: u32) -> Color32 {
 
 pub const LIGHT: Palette = Palette {
     bg: rgb(0xffffff),
-    panel_bg: rgb(0xf7f8fa),
+    panel_bg: rgb(0xf6f8fa),
     raised: rgb(0xffffff),
-    control: rgb(0xf0f2f5),
-    hover: rgb(0xe8ebf0),
-    selected: rgb(0xdfe8fb),
-    border: rgb(0xe4e6eb),
-    text: rgb(0x1f2328),
-    text_dim: rgb(0x6e7581),
+    control: rgb(0xeff2f6),
+    hover: rgb(0xe6eaf0),
+    selected: rgb(0xdce8fc),
+    border: rgb(0xe1e5ec),
+    text: rgb(0x1b1f24),
+    text_dim: rgb(0x656d78),
     accent: rgb(0x2563eb),
     accent_fill: rgb(0x2563eb),
     danger_fill: rgb(0xcf222e),
@@ -84,24 +85,24 @@ pub const LIGHT: Palette = Palette {
 };
 
 pub const DARK: Palette = Palette {
-    bg: rgb(0x16181d),
-    panel_bg: rgb(0x1c1f25),
-    raised: rgb(0x22262e),
-    control: rgb(0x262a33),
-    hover: rgb(0x2e333d),
-    selected: rgb(0x23375e),
-    border: rgb(0x2c303a),
-    text: rgb(0xe4e6eb),
-    text_dim: rgb(0x8b929e),
-    accent: rgb(0x4c8dff),
-    accent_fill: rgb(0x2f6fe0),
-    danger_fill: rgb(0xc93c37),
-    success_fill: rgb(0x238636),
+    bg: rgb(0x111317),
+    panel_bg: rgb(0x171a20),
+    raised: rgb(0x1e222a),
+    control: rgb(0x242933),
+    hover: rgb(0x2b313d),
+    selected: rgb(0x1f365c),
+    border: rgb(0x282d38),
+    text: rgb(0xe8ebf0),
+    text_dim: rgb(0x8c95a6),
+    accent: rgb(0x5899ff),
+    accent_fill: rgb(0x2f6feb),
+    danger_fill: rgb(0xd13834),
+    success_fill: rgb(0x269240),
     accent_text: rgb(0xffffff),
-    modified: rgb(0xe2b341),
-    added: rgb(0x4ac26b),
+    modified: rgb(0xe5b546),
+    added: rgb(0x4cc36f),
     deleted: rgb(0xf47067),
-    conflict: rgb(0xb083f0),
+    conflict: rgb(0xb388ff),
 };
 
 /// Lane colors for the commit graph.
@@ -143,10 +144,17 @@ pub fn setup(ctx: &egui::Context) {
             .into();
 
             s.spacing.item_spacing = vec2(Space::SM, Space::XS);
-            s.spacing.button_padding = vec2(Space::SM, Space::XS);
-            s.spacing.interact_size.y = 26.0;
+            s.spacing.button_padding = vec2(10.0, 5.0);
+            s.spacing.interact_size.y = 28.0;
             s.spacing.menu_margin = Margin::same(Space::SM as i8);
             s.spacing.window_margin = Margin::same(Space::LG as i8);
+            s.spacing.scroll = egui::style::ScrollStyle {
+                bar_width: 6.0,
+                floating_width: 4.0,
+                bar_inner_margin: 1.0,
+                bar_outer_margin: 2.0,
+                ..egui::style::ScrollStyle::floating()
+            };
             s.interaction.selectable_labels = false;
 
             let v = &mut s.visuals;
@@ -157,6 +165,19 @@ pub fn setup(ctx: &egui::Context) {
             v.window_stroke = Stroke::new(1.0, p.border);
             v.window_corner_radius = CornerRadius::same(Radius::LG as u8);
             v.menu_corner_radius = CornerRadius::same(Radius::LG as u8);
+            let shadow_alpha = if theme == Theme::Dark { 110 } else { 28 };
+            v.window_shadow = egui::Shadow {
+                offset: [0, 8],
+                blur: 24,
+                spread: 0,
+                color: Color32::from_black_alpha(shadow_alpha),
+            };
+            v.popup_shadow = egui::Shadow {
+                offset: [0, 4],
+                blur: 14,
+                spread: 0,
+                color: Color32::from_black_alpha(shadow_alpha),
+            };
             v.extreme_bg_color = p.bg;
             v.faint_bg_color = p.panel_bg;
             v.hyperlink_color = p.accent;
@@ -186,25 +207,128 @@ pub fn setup(ctx: &egui::Context) {
             }
             // Checkboxes and radio buttons sit on the content color, like text fields.
             w.inactive.bg_fill = p.bg;
-            w.hovered.bg_stroke = Stroke::new(1.0, p.text_dim.gamma_multiply(0.5));
+            w.hovered.bg_stroke = Stroke::new(1.0, p.accent.gamma_multiply(0.55));
+            w.active.bg_stroke = Stroke::new(1.0, p.accent);
         });
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct DensityMetrics {
+    pub item_spacing: egui::Vec2,
+    pub button_padding: egui::Vec2,
+    pub interact_y: f32,
+    pub panel_margin: egui::Margin,
+    pub toolbar_margin: egui::Margin,
+    pub statusbar_margin: egui::Margin,
+    pub tab_height: f32,
+    pub nav_tab_height: f32,
+    pub toolbar_height: f32,
+    pub icon_btn_size: f32,
+    pub activity_bar_w: f32,
+    pub activity_item_size: f32,
+    pub graph_row_h: f32,
+    pub graph_header_h: f32,
+    pub repo_row_h: f32,
+    pub repo_group_h: f32,
+    pub file_row_h: f32,
+    pub commit_row_h: f32,
+    pub list_row_h: f32,
+}
+
+impl DensityMetrics {
+    pub const fn for_density(density: Density) -> Self {
+        use egui::{Margin, vec2};
+        match density {
+            Density::Comfort => Self {
+                item_spacing: vec2(8.0, 4.0),
+                button_padding: vec2(10.0, 5.0),
+                interact_y: 28.0,
+                panel_margin: Margin::symmetric(10, 8),
+                toolbar_margin: Margin::symmetric(12, 8),
+                statusbar_margin: Margin::symmetric(10, 4),
+                tab_height: 34.0,
+                nav_tab_height: 32.0,
+                toolbar_height: 30.0,
+                icon_btn_size: 26.0,
+                activity_bar_w: 44.0,
+                activity_item_size: 34.0,
+                graph_row_h: 28.0,
+                graph_header_h: 28.0,
+                repo_row_h: 54.0,
+                repo_group_h: 30.0,
+                file_row_h: 26.0,
+                commit_row_h: 46.0,
+                list_row_h: 28.0,
+            },
+            Density::Compact => Self {
+                item_spacing: vec2(6.0, 3.0),
+                button_padding: vec2(8.0, 3.0),
+                interact_y: 23.0,
+                panel_margin: Margin::symmetric(7, 5),
+                toolbar_margin: Margin::symmetric(9, 5),
+                statusbar_margin: Margin::symmetric(8, 2),
+                tab_height: 28.0,
+                nav_tab_height: 26.0,
+                toolbar_height: 26.0,
+                icon_btn_size: 22.0,
+                activity_bar_w: 38.0,
+                activity_item_size: 30.0,
+                graph_row_h: 23.0,
+                graph_header_h: 24.0,
+                repo_row_h: 44.0,
+                repo_group_h: 25.0,
+                file_row_h: 22.0,
+                commit_row_h: 38.0,
+                list_row_h: 23.0,
+            },
+            Density::CompactCompact => Self {
+                item_spacing: vec2(5.0, 2.0),
+                button_padding: vec2(7.0, 2.0),
+                interact_y: 20.0,
+                panel_margin: Margin::symmetric(6, 4),
+                toolbar_margin: Margin::symmetric(7, 4),
+                statusbar_margin: Margin::symmetric(6, 2),
+                tab_height: 25.0,
+                nav_tab_height: 23.0,
+                toolbar_height: 23.0,
+                icon_btn_size: 20.0,
+                activity_bar_w: 36.0,
+                activity_item_size: 27.0,
+                graph_row_h: 21.0,
+                graph_header_h: 22.0,
+                repo_row_h: 26.0,
+                repo_group_h: 22.0,
+                file_row_h: 20.0,
+                commit_row_h: 36.0,
+                list_row_h: 20.0,
+            },
+        }
+    }
+}
+
+fn density_id() -> egui::Id {
+    egui::Id::unique("nightgit-density")
+}
+
+pub fn density_of(ctx: &egui::Context) -> Density {
+    ctx.data(|d| d.get_temp::<Density>(density_id()).unwrap_or_default())
+}
+
+pub fn metrics(ui: &egui::Ui) -> DensityMetrics {
+    DensityMetrics::for_density(density_of(ui.ctx()))
+}
+
 /// Adjust spacing and control density for both light and dark themes.
-pub fn apply_density(ctx: &egui::Context, compact: bool) {
-    use egui::{Theme, vec2};
+pub fn apply_density(ctx: &egui::Context, density: Density) {
+    use egui::Theme;
+    ctx.data_mut(|d| d.insert_temp(density_id(), density));
+    let m = DensityMetrics::for_density(density);
     for theme in [Theme::Light, Theme::Dark] {
         ctx.style_mut_of(theme, |s| {
-            if compact {
-                s.spacing.item_spacing = vec2(Space::XS, Space::XS);
-                s.spacing.button_padding = vec2(Space::SM, 2.0);
-                s.spacing.interact_size.y = 22.0;
-            } else {
-                s.spacing.item_spacing = vec2(Space::SM, Space::XS);
-                s.spacing.button_padding = vec2(Space::SM, Space::XS);
-                s.spacing.interact_size.y = 26.0;
-            }
+            s.spacing.item_spacing = m.item_spacing;
+            s.spacing.button_padding = m.button_padding;
+            s.spacing.interact_size.y = m.interact_y;
         });
     }
 }

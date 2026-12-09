@@ -71,8 +71,8 @@ struct Columns {
 }
 
 impl Columns {
-    fn cell(&self, col: usize, top: f32) -> Rect {
-        Rect::from_min_max(pos2(self.x[col], top), pos2(self.x[col + 1], top + ROW_H))
+    fn cell(&self, col: usize, top: f32, row_h: f32) -> Rect {
+        Rect::from_min_max(pos2(self.x[col], top), pos2(self.x[col + 1], top + row_h))
     }
 }
 
@@ -122,18 +122,28 @@ pub struct GraphView {
     load_more_key: Option<(usize, String)>,
     menu: Option<MenuTarget>,
     drag: Option<GraphDrag>,
+    row_h: f32,
+    header_h: f32,
 }
 
 impl GraphView {
+    fn row_h(&self) -> f32 {
+        if self.row_h > 0.0 { self.row_h } else { ROW_H }
+    }
+
+    fn header_h(&self) -> f32 {
+        if self.header_h > 0.0 { self.header_h } else { HEADER_H }
+    }
     /// Replace data. `head` = full HEAD hash, `uncommitted` = changed file count (0 hides the row).
     pub fn set_data(&mut self, commits: Vec<Commit>, head: &str, uncommitted: usize) {
+        let row_h = self.row_h();
         let current_match = self.found.get(self.current).map(|&i| self.commits[i].hash.clone());
         // Remember which commit is at the top, so new commits above do not shift the view.
         let anchor = (self.scroll_offset >= 1.0)
             .then(|| {
-                let row = (self.scroll_offset / ROW_H) as usize;
+                let row = (self.scroll_offset / row_h) as usize;
                 let c = self.commit_at(row)?;
-                Some((c.hash.clone(), self.scroll_offset - row as f32 * ROW_H))
+                Some((c.hash.clone(), self.scroll_offset - row as f32 * row_h))
             })
             .flatten();
 
@@ -147,7 +157,7 @@ impl GraphView {
         if let Some((hash, within)) = anchor
             && let Some(i) = self.commits.iter().position(|c| c.hash == hash)
         {
-            self.scroll_req = Some(ScrollReq::Offset((i + self.extra()) as f32 * ROW_H + within));
+            self.scroll_req = Some(ScrollReq::Offset((i + self.extra()) as f32 * row_h + within));
         }
         if self.selection == Selection::Uncommitted && uncommitted == 0 {
             self.selection = Selection::None;
@@ -216,6 +226,10 @@ impl GraphView {
         avatars: &mut AvatarCache,
         signatures: &HashMap<String, CommitSignature>,
     ) -> Option<GraphAction> {
+        let m = crate::theme::metrics(ui);
+        self.row_h = m.graph_row_h;
+        self.header_h = m.graph_header_h;
+        let header_h = self.header_h();
         let pal = Palette::of(ui);
         let id = ui.make_persistent_id("commit_graph_rows");
         let area = ui.available_rect_before_wrap();
@@ -224,14 +238,14 @@ impl GraphView {
         let mut action = None;
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let header = Rect::from_min_size(area.min, vec2(area.width(), HEADER_H));
+            let header = Rect::from_min_size(area.min, vec2(area.width(), header_h));
             ui.allocate_rect(header, Sense::hover());
             // Rows stop short of the scroll bar so the last column is never covered.
             let bar = ui.spacing().scroll.allocated_width().max(10.0);
             let cols = self.columns(area.left(), area.width() - bar);
             self.header(ui, header, &cols, &pal);
 
-            let view_h = (area.height() - HEADER_H).max(0.0);
+            let view_h = (area.height() - header_h).max(0.0);
             action = self.keyboard(ui, id, view_h);
 
             if self.rows() == 0 {
@@ -319,7 +333,8 @@ impl GraphView {
         if rows == 0 || modal || !mine || ui.ctx().any_popup_open() {
             return None;
         }
-        let page = ((view_h / ROW_H) as isize - 1).max(1);
+        let row_h = self.row_h();
+        let page = ((view_h / row_h) as isize - 1).max(1);
         let all = rows as isize;
         let step = ui.input_mut(|i| {
             let vim_g = i.consume_key(Modifiers::SHIFT, Key::G).then_some(all);
@@ -341,7 +356,7 @@ impl GraphView {
         })?;
         let row = match self.selected_row {
             Some(r) => r.saturating_add_signed(step),
-            None => (self.scroll_offset / ROW_H).ceil() as usize,
+            None => (self.scroll_offset / row_h).ceil() as usize,
         }
         .min(rows - 1);
         self.scroll_req = Some(ScrollReq::EnsureVisible(row));
@@ -349,23 +364,24 @@ impl GraphView {
     }
 
     fn take_scroll(&mut self, view_h: f32) -> Option<f32> {
+        let row_h = self.row_h();
         let current = self.scroll_offset;
-        let max = (self.rows() as f32 * ROW_H - view_h).max(0.0);
+        let max = (self.rows() as f32 * row_h - view_h).max(0.0);
         let target = match self.scroll_req.take()? {
             ScrollReq::Offset(y) => y,
             ScrollReq::Reveal(row) => {
-                let y = row as f32 * ROW_H;
-                if y >= current && y + ROW_H <= current + view_h {
+                let y = row as f32 * row_h;
+                if y >= current && y + row_h <= current + view_h {
                     return None;
                 }
                 y - view_h / 3.0
             }
             ScrollReq::EnsureVisible(row) => {
-                let y = row as f32 * ROW_H;
+                let y = row as f32 * row_h;
                 if y < current {
                     y
-                } else if y + ROW_H > current + view_h {
-                    y + ROW_H - view_h
+                } else if y + row_h > current + view_h {
+                    y + row_h - view_h
                 } else {
                     return None;
                 }
@@ -457,16 +473,17 @@ impl GraphView {
         avatars: &mut AvatarCache,
         signatures: &HashMap<String, CommitSignature>,
     ) -> Option<GraphAction> {
+        let row_h = self.row_h();
         let rows = self.rows();
-        ui.set_height(rows as f32 * ROW_H);
+        ui.set_height(rows as f32 * row_h);
         ui.set_width(ui.available_width());
         let top = ui.max_rect().top();
-        let first = ((viewport.min.y / ROW_H).max(0.0) as usize).min(rows - 1);
-        let end = ((viewport.max.y / ROW_H).ceil().max(0.0) as usize).min(rows);
+        let first = ((viewport.min.y / row_h).max(0.0) as usize).min(rows - 1);
+        let end = ((viewport.max.y / row_h).ceil().max(0.0) as usize).min(rows);
 
         let response = ui.interact(ui.clip_rect(), id, Sense::click_and_drag());
         let row_at = |p: Pos2| {
-            let r = ((p.y - top) / ROW_H).floor();
+            let r = ((p.y - top) / row_h).floor();
             (r >= 0.0 && (r as usize) < rows).then_some(r as usize)
         };
         let pointer = response.hover_pos();
@@ -479,7 +496,7 @@ impl GraphView {
         for row in first..end {
             let rect = Rect::from_x_y_ranges(
                 cols.x[0]..=cols.x[5],
-                top + row as f32 * ROW_H..=top + (row + 1) as f32 * ROW_H,
+                top + row as f32 * row_h..=top + (row + 1) as f32 * row_h,
             );
             let commit = self.commit_at(row);
             let matched =
@@ -497,7 +514,7 @@ impl GraphView {
                 painter.rect_filled(rect, 0.0, fill);
             }
             if matched {
-                let mark = Rect::from_min_size(rect.min, vec2(3.0, ROW_H));
+                let mark = Rect::from_min_size(rect.min, vec2(3.0, row_h));
                 painter.rect_filled(mark, 0.0, pal.accent);
             }
         }
@@ -506,7 +523,7 @@ impl GraphView {
 
         let mut hover = Hover::default();
         for row in first..end {
-            let y = top + row as f32 * ROW_H;
+            let y = top + row as f32 * row_h;
             let pointer = pointer.filter(|_| hovered_row == Some(row));
             self.paint_row(
                 ui.ctx(),
@@ -697,8 +714,9 @@ impl GraphView {
         let mut clip = painter.clip_rect();
         clip.max.x = clip.max.x.min(cols.x[1]);
         let painter = painter.with_clip_rect(clip);
+        let row_h = self.row_h();
         let x = |lane: u16| cols.x[0] + GRAPH_PAD + f32::from(lane) * LANE_W;
-        let center = |row: usize| top + row as f32 * ROW_H + ROW_H / 2.0;
+        let center = |row: usize| top + row as f32 * row_h + row_h / 2.0;
 
         // The gap above the first visible row reaches into it.
         for row in first.saturating_sub(1)..end {
@@ -715,7 +733,7 @@ impl GraphView {
                 } else if s.from == s.to {
                     painter.line_segment([pos2(x0, y0), pos2(x1, y1)], stroke);
                 } else {
-                    let bend = ROW_H * 0.8;
+                    let bend = row_h * 0.8;
                     painter.add(Shape::CubicBezier(CubicBezierShape::from_points_stroke(
                         [pos2(x0, y0), pos2(x0, y0 + bend), pos2(x1, y1 - bend), pos2(x1, y1)],
                         false,
@@ -752,7 +770,8 @@ impl GraphView {
         avatars: &mut AvatarCache,
         signatures: &HashMap<String, CommitSignature>,
     ) {
-        let cell = |col: usize| cols.cell(col, top);
+        let row_h = self.row_h();
+        let cell = |col: usize| cols.cell(col, top, row_h);
         let Some(commit) = self.commit_at(row) else {
             let text = format!("Uncommitted Changes ({})", self.uncommitted);
             let color = if self.matches.is_empty() { pal.text } else { faded(pal.text) };
@@ -774,7 +793,8 @@ impl GraphView {
         let lane = fade(lane_color(self.layout.nodes[row].color, pal));
         let mut x = desc.left() + CELL_PAD;
         let badge_limit = desc.left() + desc.width() * 0.65;
-        let badge_top = top + (ROW_H - BADGE_H) / 2.0;
+        let badge_h = BADGE_H.min((row_h - 3.0).max(14.0));
+        let badge_top = top + (row_h - badge_h) / 2.0;
         // The current branch comes first so it is never folded away.
         let refs = &commit.refs;
         let current = refs.iter().enumerate().filter(|(_, r)| r.kind == RefKind::Head);
@@ -853,11 +873,12 @@ impl GraphView {
 
         text_cell(painter, cell(2), &commit.date, meta, false, pointer, hover);
         let author_rect = cell(3);
+        let av_r = ((row_h - 8.0) * 0.5).clamp(5.5, 7.5);
         let author_text_rect = if author_rect.width() > 36.0 {
-            let av_center = pos2(author_rect.left() + CELL_PAD + 7.5, author_rect.center().y);
-            avatars.draw(painter, ctx, &commit.author, &commit.email, av_center, 7.5);
+            let av_center = pos2(author_rect.left() + CELL_PAD + av_r, author_rect.center().y);
+            avatars.draw(painter, ctx, &commit.author, &commit.email, av_center, av_r);
             Rect::from_min_max(
-                pos2(author_rect.left() + 20.0, author_rect.top()),
+                pos2(author_rect.left() + CELL_PAD + av_r * 2.0 + 5.0, author_rect.top()),
                 author_rect.max,
             )
         } else {
@@ -1233,7 +1254,8 @@ mod tests {
 
     /// Screen position of a row (unscrolled).
     fn row_pos(row: usize, x: f32) -> Pos2 {
-        pos2(x, HEADER_H + row as f32 * ROW_H + ROW_H / 2.0)
+        let m = crate::theme::DensityMetrics::for_density(crate::settings_db::Density::default());
+        pos2(x, m.graph_header_h + row as f32 * m.graph_row_h + m.graph_row_h / 2.0)
     }
 
     fn hash(i: usize) -> String {
@@ -1369,7 +1391,8 @@ mod tests {
         assert_eq!(view.matches.iter().filter(|&&m| m).count(), 1);
         frame(&ctx, &mut view, Vec::new());
         let before = view.scroll_offset;
-        assert!(before > 400.0 * ROW_H);
+        let r = crate::theme::DensityMetrics::for_density(crate::settings_db::Density::default()).graph_row_h;
+        assert!(before > 400.0 * r);
 
         view.select(501);
         // Two new commits appear on top.
@@ -1382,7 +1405,7 @@ mod tests {
         }
         view.set_data(newer, "", 0);
         frame(&ctx, &mut view, Vec::new());
-        assert!((view.scroll_offset - before - 2.0 * ROW_H).abs() < 1.0);
+        assert!((view.scroll_offset - before - 2.0 * r).abs() < 1.0);
         assert_eq!(view.selected_row, Some(503));
         view.clear_selection();
         assert_eq!(view.selected_row, None);

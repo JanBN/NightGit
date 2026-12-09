@@ -13,9 +13,6 @@ use crate::ui::widgets::{self, Icon, Pointer as _};
 use crate::git::DiffSource;
 use egui::{FontId, Key, Modifiers, Sense, Stroke, pos2, vec2};
 
-const ROW: f32 = 44.0;
-const FILE_ROW: f32 = 24.0;
-
 /// The diff shown in the right pane.
 pub struct CommitsDiff {
     pub hash: String,
@@ -132,26 +129,27 @@ impl App {
         let selected = self.view.details.as_ref().map(|d| d.hash.as_str());
         let more = self.view.commits.len() >= self.view.log_options.max_count;
         let rows = self.view.commits.len() + more as usize;
+        let row_h = crate::theme::metrics(ui).commit_row_h;
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if self.view.commits_scroll_to
             && let Some(i) = selected.and_then(|h| self.view.commits.iter().position(|c| c.hash == h))
         {
-            let top = i as f32 * ROW;
+            let top = i as f32 * row_h;
             let h = ui.available_height();
             let cur = self.view.commits_offset;
             if top < cur {
                 area = area.vertical_scroll_offset(top);
-            } else if top + ROW > cur + h {
-                area = area.vertical_scroll_offset(top + ROW - h);
+            } else if top + row_h > cur + h {
+                area = area.vertical_scroll_offset(top + row_h - h);
             }
         }
         self.view.commits_scroll_to = false;
         let mut pick = None;
         let mut load_more = false;
-        let out = area.show_rows(ui, ROW, rows, |ui, range| {
+        let out = area.show_rows(ui, row_h, rows, |ui, range| {
             for i in range {
                 let (rect, response) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+                    ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
                 let response = response.pointer();
                 let Some(c) = self.view.commits.get(i) else {
                     ui.painter().text(
@@ -169,16 +167,18 @@ impl App {
                 } else if response.hovered() {
                     ui.painter().rect_filled(rect, Radius::MD, p.hover);
                 }
+                let top_y = rect.top() + (rect.height() * 0.32).clamp(11.0, 15.0);
+                let bot_y = rect.bottom() - (rect.height() * 0.28).clamp(10.0, 14.0);
                 widgets::text_line(
                     ui.painter(),
-                    pos2(rect.left() + 10.0, rect.top() + 14.0),
+                    pos2(rect.left() + 10.0, top_y),
                     rect.width() - 20.0,
                     &[(&c.subject, FontId::proportional(TextSize::MD), p.text)],
                 );
                 let meta = format!("{}  ·  {}  ·  {}", &c.hash[..c.hash.len().min(8)], c.author, c.date);
                 widgets::text_line(
                     ui.painter(),
-                    pos2(rect.left() + 10.0, rect.top() + 31.0),
+                    pos2(rect.left() + 10.0, bot_y),
                     rect.width() - 20.0,
                     &[(&meta, FontId::proportional(TextSize::XS), p.text_dim)],
                 );
@@ -330,14 +330,15 @@ impl App {
         let mut toggle_folder: Option<String> = None;
         let mut history = None;
         let mut copy = None;
+        let file_row_h = crate::theme::metrics(ui).file_row_h;
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical()
             .id_salt(("commit-files", &hash))
             .auto_shrink([false, false])
-            .show_rows(ui, FILE_ROW, rows.len(), |ui, range| {
+            .show_rows(ui, file_row_h, rows.len(), |ui, range| {
                 for r in range {
                     let (rect, response) = ui
-                        .allocate_exact_size(vec2(ui.available_width(), FILE_ROW), Sense::click());
+                        .allocate_exact_size(vec2(ui.available_width(), file_row_h), Sense::click());
                     let response = response.pointer();
                     match &rows[r] {
                         DetailRow::Folder { dir, label, depth, open: folded_open } => {

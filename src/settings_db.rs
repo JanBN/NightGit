@@ -44,6 +44,55 @@ impl CommitButtonMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Density {
+    #[default]
+    Comfort,
+    Compact,
+    CompactCompact,
+}
+
+impl Density {
+    pub const ALL: [Density; 3] = [
+        Density::Comfort,
+        Density::Compact,
+        Density::CompactCompact,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Density::Comfort => "comfort",
+            Density::Compact => "compact",
+            Density::CompactCompact => "compact_compact",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "comfort" | "comfortable" | "0" | "false" => Some(Density::Comfort),
+            "compact" | "1" | "true" => Some(Density::Compact),
+            "compact_compact" | "compact-compact" | "ultra_compact" => Some(Density::CompactCompact),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Density::Comfort => "Comfort",
+            Density::Compact => "Compact",
+            Density::CompactCompact => "2xCompact",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Density::Comfort => Density::Compact,
+            Density::Compact => Density::CompactCompact,
+            Density::CompactCompact => Density::Comfort,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ThemeMode {
     #[default]
     System,
@@ -290,7 +339,7 @@ pub struct SettingsDb {
     /// Open clicked diff files in a permanent new tab instead of a preview tab.
     pub open_diffs_in_new_tab: bool,
     pub ui_scale: f32,
-    pub compact_mode: bool,
+    pub density: Density,
     /// Commit details panel shows changed files as a collapsible folder tree instead of flat.
     pub details_tree: bool,
     /// Custom width of the left (files) pane in the commit details panel; `None` uses the default.
@@ -317,7 +366,7 @@ impl Default for SettingsDb {
             diff_side_by_side: false,
             open_diffs_in_new_tab: false,
             ui_scale: 1.0,
-            compact_mode: false,
+            density: Density::Comfort,
             details_tree: false,
             details_split_width: None,
             commit_button_mode: CommitButtonMode::Fast,
@@ -344,6 +393,7 @@ impl SettingsDb {
         let Some(db) = SqliteDb::open(&path) else {
             return store;
         };
+        let mut has_density_pref = false;
         for (k, v) in db.query_pairs("SELECT key, value FROM preferences") {
             match k.as_str() {
                 "theme_mode" => {
@@ -364,8 +414,16 @@ impl SettingsDb {
                         store.ui_scale = s.clamp(0.80, 1.50);
                     }
                 }
+                "density" => {
+                    if let Some(d) = Density::parse(&v) {
+                        store.density = d;
+                        has_density_pref = true;
+                    }
+                }
                 "compact_mode" => {
-                    store.compact_mode = v == "1" || v == "true";
+                    if !has_density_pref && (v == "1" || v == "true") {
+                        store.density = Density::Compact;
+                    }
                 }
                 "details_tree" => {
                     store.details_tree = v == "1" || v == "true";
@@ -446,9 +504,9 @@ impl SettingsDb {
         self.save_pref("ui_scale", &format!("{clamped:.3}"));
     }
 
-    pub fn set_compact_mode(&mut self, compact: bool) {
-        self.compact_mode = compact;
-        self.save_pref("compact_mode", if compact { "1" } else { "0" });
+    pub fn set_density(&mut self, density: Density) {
+        self.density = density;
+        self.save_pref("density", density.as_str());
     }
 
     pub fn set_details_tree(&mut self, tree: bool) {

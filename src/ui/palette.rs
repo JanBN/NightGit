@@ -117,7 +117,7 @@ impl App {
             CmdItem { label: "UI: Zoom In".into(), shortcut: None, kind: CmdKind::ZoomIn },
             CmdItem { label: "UI: Zoom Out".into(), shortcut: None, kind: CmdKind::ZoomOut },
             CmdItem { label: "UI: Reset Zoom".into(), shortcut: None, kind: CmdKind::ZoomReset },
-            CmdItem { label: "UI: Toggle Compact Density".into(), shortcut: None, kind: CmdKind::ToggleCompact },
+            CmdItem { label: "UI: Cycle Density (Comfort / Compact / 2xCompact)".into(), shortcut: None, kind: CmdKind::ToggleCompact },
             CmdItem { label: "Open Settings…".into(), shortcut: Some(ShortcutAction::OpenSettings), kind: CmdKind::OpenSettings },
         ];
         if let Some(sel) = self.selected() {
@@ -437,8 +437,8 @@ impl App {
                     self.apply_theme(ctx);
                 }
                 CmdKind::ToggleCompact => {
-                    let next = !self.settings.compact_mode;
-                    self.settings.set_compact_mode(next);
+                    let next = self.settings.density.next();
+                    self.settings.set_density(next);
                     self.apply_theme(ctx);
                 }
             }

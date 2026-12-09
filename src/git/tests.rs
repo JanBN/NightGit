@@ -454,6 +454,41 @@ fn branches_remote_push_pull_stash() {
 }
 
 #[test]
+fn current_branch_log_shows_stash() {
+    let t = Temp::new("current-branch-stash");
+    let r = t.0.as_path();
+    init(r);
+    put(r, "a.txt", "base\n");
+    commit_all(r, "base");
+
+    create_branch(r, "side", "").unwrap();
+    put(r, "a.txt", "side\n");
+    commit_all(r, "side commit");
+    put(r, "side-wip.txt", "wip\n");
+    stage_all(r).unwrap();
+    stash_push(r).unwrap();
+
+    checkout(r, "main").unwrap();
+    put(r, "b.txt", "main\n");
+    commit_all(r, "main commit");
+
+    let cur_opts = LogOptions { current_branch: true, ..Default::default() };
+    // Stash on another branch must not pull that branch's commits into current_branch.
+    let l = log(r, &cur_opts).unwrap();
+    assert!(!l.iter().any(|c| c.subject == "side commit"));
+    assert!(!l.iter().any(|c| c.refs.iter().any(|rf| rf.kind == RefKind::Stash)));
+
+    // Stash on the current branch is shown in current_branch mode.
+    put(r, "main-wip.txt", "wip\n");
+    stage_all(r).unwrap();
+    stash_push(r).unwrap();
+    let l = log(r, &cur_opts).unwrap();
+    assert!(l.iter().any(|c| c.refs.iter().any(|rf| rf.kind == RefKind::Stash)));
+    assert!(l.iter().any(|c| c.subject == "main commit"));
+    assert!(!l.iter().any(|c| c.subject == "side commit"));
+}
+
+#[test]
 fn merge_conflict() {
     let t = Temp::new("conflict");
     let r = t.0.as_path();

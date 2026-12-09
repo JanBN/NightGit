@@ -135,6 +135,12 @@ pub fn log(repo: &Path, opts: &LogOptions) -> GitResult<Vec<Commit>> {
     }
     if opts.current_branch {
         args.push("HEAD");
+        if read(repo, &["merge-base", "--is-ancestor", "refs/stash^1", "HEAD"])
+            .output()
+            .is_ok_and(|o| o.code == 0)
+        {
+            args.push("refs/stash");
+        }
     } else {
         match &opts.branch {
             Some(b) => {

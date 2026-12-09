@@ -14,7 +14,6 @@ use egui::{Align2, FontId, Key, Modifiers, Rect, Sense, Stroke, pos2, vec2};
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
-const ROW: f32 = 24.0;
 const INDENT: f32 = 12.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -356,16 +355,17 @@ impl App {
         let area = ui.available_rect_before_wrap();
         let clean = list.files.iter().all(Vec::is_empty);
 
+        let row_h = crate::theme::metrics(ui).file_row_h;
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical()
             .id_salt("changes")
             .auto_shrink([false, false])
-            .show_rows(ui, ROW, list.rows.len(), |ui, range| {
+            .show_rows(ui, row_h, list.rows.len(), |ui, range| {
                 for index in range {
                     let row = &list.rows[index];
                     let section = row.section;
                     let (rect, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
+                        ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click_and_drag());
                     let response = response.pointer();
                     let hovered = ui.rect_contains_pointer(rect);
                     if let Some((src_sec, _)) = &active_drag {

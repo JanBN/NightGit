@@ -267,7 +267,7 @@ impl App {
         let settings = SettingsDb::load();
         cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
         cc.egui_ctx.set_zoom_factor(settings.ui_scale);
-        theme::apply_density(&cc.egui_ctx, settings.compact_mode);
+        theme::apply_density(&cc.egui_ctx, settings.density);
         cc.egui_ctx.data_mut(|d| {
             d.insert_temp(egui::Id::unique("diff-split"), settings.diff_side_by_side);
         });
@@ -374,7 +374,7 @@ impl App {
     pub(crate) fn apply_theme(&self, ctx: &egui::Context) {
         ctx.set_theme(self.settings.theme_mode.to_preference());
         ctx.set_zoom_factor(self.settings.ui_scale);
-        theme::apply_density(ctx, self.settings.compact_mode);
+        theme::apply_density(ctx, self.settings.density);
     }
 
     pub(crate) fn save_config(&mut self) {
@@ -1564,10 +1564,12 @@ impl App {
             .map_or(0, |s| s.change_count());
         let has_repo = self.selected().is_some();
 
+        let m = theme::metrics(ui);
+        let item_sz = m.activity_item_size;
         ui.vertical_centered(|ui| {
             ui.add_space(Space::XS);
             let item = |ui: &mut egui::Ui, icon: Icon, active: bool, badge: usize, tip: &str| {
-                let size = egui::vec2(32.0, 32.0);
+                let size = egui::vec2(item_sz, item_sz);
                 let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
                 if resp.hovered() {
                     ui.painter().rect_filled(rect, Radius::MD, p.hover);
@@ -1899,11 +1901,12 @@ impl App {
             self.welcome_ui(ui);
             return;
         }
+        let m = theme::metrics(ui);
         Panel::top("toolbar")
             .frame(
                 Frame::new()
                     .fill(p.panel_bg)
-                    .inner_margin(Margin::symmetric(12, 8)),
+                    .inner_margin(m.toolbar_margin),
             )
             .show(ui, |ui| self.toolbar_ui(ui));
         self.banner_ui(ui);
@@ -1919,7 +1922,7 @@ impl App {
                 .frame(
                     Frame::new()
                         .fill(p.panel_bg)
-                        .inner_margin(Margin::symmetric(12, 8)),
+                        .inner_margin(m.toolbar_margin),
                 )
                 .show(ui, |ui| self.details_ui(ui));
         }
@@ -2105,14 +2108,15 @@ impl eframe::App for App {
             self.leaving_repo(|app| app.ctx.send_viewport_cmd(egui::ViewportCommand::Close));
         }
 
+        let m = theme::metrics(ui);
         let sidebar = Frame::new()
             .fill(p.panel_bg)
-            .inner_margin(Margin::symmetric(8, 8));
+            .inner_margin(m.panel_margin);
         Panel::bottom("status_bar")
             .frame(
                 Frame::new()
                     .fill(p.panel_bg)
-                    .inner_margin(Margin::symmetric(10, 3)),
+                    .inner_margin(m.statusbar_margin),
             )
             .show(ui, |ui| self.status_bar_ui(ui));
         if self.console.open {
@@ -2123,13 +2127,13 @@ impl eframe::App for App {
                 .frame(
                     Frame::new()
                         .fill(p.panel_bg)
-                        .inner_margin(Margin::symmetric(12, 8)),
+                        .inner_margin(m.toolbar_margin),
                 )
                 .show(ui, |ui| self.console_ui(ui));
         }
         Panel::left("activity_bar")
             .resizable(false)
-            .exact_size(40.0)
+            .exact_size(m.activity_bar_w)
             .frame(
                 Frame::new()
                     .fill(p.panel_bg)
@@ -2150,7 +2154,7 @@ impl eframe::App for App {
                 .frame(
                     Frame::new()
                         .fill(p.bg)
-                        .inner_margin(Margin::symmetric(8, 5)),
+                        .inner_margin(Margin::symmetric(m.panel_margin.left, (m.panel_margin.top / 2).max(2))),
                 )
                 .show(ui, |ui| self.repo_tabs_ui(ui));
         }

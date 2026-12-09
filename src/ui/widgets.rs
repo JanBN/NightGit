@@ -335,7 +335,8 @@ impl Pointer for Response {
 
 /// Square frameless button showing an icon.
 pub fn icon_button(ui: &mut Ui, icon: Icon, tooltip: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    let sz = crate::theme::metrics(ui).icon_btn_size;
+    let (rect, response) = ui.allocate_exact_size(vec2(sz, sz), Sense::click());
     paint_icon_button(ui, rect, response, icon, tooltip)
 }
 
@@ -349,7 +350,8 @@ fn paint_icon_button(ui: &Ui, rect: Rect, response: Response, icon: Icon, toolti
     let p = Palette::of(ui);
     let enabled = ui.is_enabled();
     if enabled && response.hovered() {
-        ui.painter().rect_filled(rect, Radius::MD, p.border);
+        ui.painter().rect_filled(rect, Radius::MD, p.hover);
+        ui.painter().rect_stroke(rect, Radius::MD, Stroke::new(1.0, p.border), StrokeKind::Inside);
     }
     let color = if enabled { p.text } else { p.text_dim.gamma_multiply(0.5) };
     paint_icon(ui.painter(), rect, icon, color);
@@ -366,7 +368,8 @@ pub fn tool_button(
     count: u32,
     busy: bool,
 ) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    let h = crate::theme::metrics(ui).toolbar_height;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, h), Sense::click());
     let p = Palette::of(ui);
     let enabled = ui.is_enabled();
     let visuals = if enabled {
@@ -409,6 +412,7 @@ pub fn tool_button(
 /// Filled accent button.
 pub fn primary_button(ui: &mut Ui, text: &str, width: f32) -> Response {
     let p = Palette::of(ui);
+    let h = (crate::theme::metrics(ui).interact_y + 2.0).max(24.0);
     ui.add(
         egui::Button::new(
             egui::RichText::new(text)
@@ -416,8 +420,9 @@ pub fn primary_button(ui: &mut Ui, text: &str, width: f32) -> Response {
                 .font(crate::ui::fonts::semibold(TextSize::MD)),
         )
         .fill(p.accent_fill)
-        .stroke(Stroke::NONE)
-        .min_size(vec2(width, 30.0)),
+        .stroke(Stroke::new(1.0, p.accent.gamma_multiply(0.5)))
+        .corner_radius(Radius::MD)
+        .min_size(vec2(width, h)),
     )
 }
 
@@ -532,8 +537,6 @@ pub fn empty_state(ui: &mut Ui, title: &str, text: &str) {
     });
 }
 
-pub const TAB_HEIGHT: f32 = 32.0;
-
 /// Thin scrollbar of the tab rows, visible only while the mouse is over them.
 pub fn tab_scroll_style() -> egui::style::ScrollStyle {
     egui::style::ScrollStyle {
@@ -548,12 +551,13 @@ pub fn tab_scroll_style() -> egui::style::ScrollStyle {
 /// Rounded repository tab strip with `<` `>` buttons and a thin scrollbar. Returns the visible area of the tabs.
 pub fn tab_strip(ui: &mut Ui, id_salt: &str, width: f32, add_tabs: impl FnOnce(&mut Ui)) -> Rect {
     let p = Palette::of(ui);
+    let tab_h = crate::theme::metrics(ui).tab_height;
     let ctx = ui.ctx().clone();
     let bar_radius = egui::CornerRadius::same(Radius::LG as u8);
     let button_w = 26.0;
     let scroll_step = 160.0;
 
-    let (bar, _) = ui.allocate_exact_size(vec2(width, TAB_HEIGHT), Sense::hover());
+    let (bar, _) = ui.allocate_exact_size(vec2(width, tab_h), Sense::hover());
     ui.painter().rect_filled(bar, bar_radius, p.panel_bg);
 
     // Last frame's scroll state tells which of the buttons have somewhere to go.
@@ -566,10 +570,10 @@ pub fn tab_strip(ui: &mut Ui, id_salt: &str, width: f32, add_tabs: impl FnOnce(&
     let content_w: f32 = ctx.data_mut(|d| d.get_temp(content_key).unwrap_or(0.0));
     let viewport_w = (width - button_w * 2.0 - 2.0).max(40.0);
 
-    let left = Rect::from_min_size(bar.min, vec2(button_w, TAB_HEIGHT));
+    let left = Rect::from_min_size(bar.min, vec2(button_w, tab_h));
     let right = Rect::from_min_size(
         pos2(bar.right() - button_w, bar.top()),
-        vec2(button_w, TAB_HEIGHT),
+        vec2(button_w, tab_h),
     );
     let mut delta = 0.0;
     for (rect, direction, enabled) in [
@@ -606,7 +610,7 @@ pub fn tab_strip(ui: &mut Ui, id_salt: &str, width: f32, add_tabs: impl FnOnce(&
 
     let middle = Rect::from_min_size(
         pos2(left.right() + 1.0, bar.top()),
-        vec2(viewport_w, TAB_HEIGHT),
+        vec2(viewport_w, tab_h),
     );
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -655,12 +659,13 @@ fn paint_chevron(painter: &Painter, c: Pos2, direction: f32, color: Color32) {
 /// Navigation tab with an accent underline; `count` > 0 adds a counter.
 pub fn tab(ui: &mut Ui, label: &str, count: usize, selected: bool) -> Response {
     let p = Palette::of(ui);
+    let nav_h = crate::theme::metrics(ui).nav_tab_height;
     let color = if selected { p.text } else { p.text_dim };
     let font = crate::ui::fonts::semibold(TextSize::MD);
     let text = if count > 0 { format!("{label}  {count}") } else { label.to_owned() };
     let galley = ui.painter().layout_no_wrap(text, font, color);
     let (rect, response) =
-        ui.allocate_exact_size(vec2(galley.size().x + 22.0, 30.0), Sense::click());
+        ui.allocate_exact_size(vec2(galley.size().x + 22.0, nav_h), Sense::click());
     if response.hovered() && !selected {
         ui.painter().rect_filled(rect.shrink2(vec2(1.0, 3.0)), Radius::MD, p.hover);
     }
@@ -703,7 +708,8 @@ pub fn diff_tab(ui: &mut Ui, label: &str, selected: bool, preview: bool) -> (Res
     let pad_left = 10.0;
     let pad_right = 6.0;
     let total_w = pad_left + galley.size().x + 6.0 + close_w + pad_right;
-    let (rect, response) = ui.allocate_exact_size(vec2(total_w, 30.0), Sense::click());
+    let nav_h = crate::theme::metrics(ui).nav_tab_height;
+    let (rect, response) = ui.allocate_exact_size(vec2(total_w, nav_h), Sense::click());
     let card = Rect::from_min_max(
         pos2(rect.left() + 1.0, rect.top() + 3.0),
         pos2(rect.right() - 1.0, rect.bottom()),

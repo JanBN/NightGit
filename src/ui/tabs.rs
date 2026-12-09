@@ -7,7 +7,7 @@ use crate::config::{TabColor, TabEntry};
 use crate::settings_db::ThemeMode;
 use crate::theme::Palette;
 use crate::ui::fonts::semibold;
-use crate::ui::widgets::{Icon, TAB_HEIGHT, paint_icon, tab_strip};
+use crate::ui::widgets::{Icon, paint_icon, tab_strip};
 use egui::{
     Align, Color32, CornerRadius, CursorIcon, FontId, Key, Modifiers, Order, Rect, Sense, Stroke,
     pos2, vec2,
@@ -370,7 +370,7 @@ impl App {
         let scroll_to_active = self.scroll_to_active_tab;
         self.scroll_to_active_tab = false;
 
-        let tab_h = TAB_HEIGHT;
+        let tab_h = crate::theme::metrics(ui).tab_height;
         let bar_radius = CornerRadius::same(Radius::LG as u8);
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 

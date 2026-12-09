@@ -1,14 +1,14 @@
 //! Settings modal: Theme (System/Dark/Light), Diff layout (Inline/Side-by-Side),
 //! and customizable keyboard shortcuts persisted in SQLite (`settings.db`).
 use crate::ui::widgets::Pointer as _;
-use crate::theme::{Space, TextSize};
+use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::azure;
 use crate::github;
-use crate::settings_db::{CommitButtonMode, ShortcutAction, ThemeMode, capture_key_press};
+use crate::settings_db::{CommitButtonMode, Density, ShortcutAction, ThemeMode, capture_key_press};
 use crate::ui::fonts::semibold;
 use crate::ui::widgets;
-use egui::{Align2, Color32, FontId, Id, Key, RichText, vec2};
+use egui::{Align2, Color32, FontId, Frame, Id, Key, Margin, RichText, Stroke, vec2};
 
 #[derive(Default)]
 pub struct KeybindingsModal {
@@ -103,223 +103,200 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
-            .fixed_size(vec2(520.0, 500.0))
+            .fixed_size(vec2(560.0, 540.0))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(460.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                 // Appearance section.
-                ui.label(RichText::new("APPEARANCE").font(semibold(TextSize::SM)).color(p.text_dim));
-                ui.add_space(Space::XS);
-                ui.horizontal(|ui| {
-                    ui.label("Theme");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for mode in ThemeMode::ALL.into_iter().rev() {
-                            let active = self.settings.theme_mode == mode;
-                            let btn = egui::Button::new(mode.label())
-                                .fill(if active { p.selected } else { p.panel_bg });
-                            if ui.add(btn).clicked() {
-                                self.settings.set_theme_mode(mode);
+                section_card(ui, &p, "APPEARANCE", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Theme");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            for mode in ThemeMode::ALL.into_iter().rev() {
+                                let active = self.settings.theme_mode == mode;
+                                if segmented_button(ui, &p, mode.label(), active).clicked() {
+                                    self.settings.set_theme_mode(mode);
+                                    self.apply_theme(ctx);
+                                }
+                            }
+                        });
+                    });
+                    ui.add_space(Space::XS);
+                    ui.horizontal(|ui| {
+                        ui.label("UI Scale");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let mut scale = self.settings.ui_scale;
+                            if (scale - 1.0).abs() > 0.001 && ui.small_button("Reset").clicked() {
+                                scale = 1.0;
+                            }
+                            if ui.small_button("+").on_hover_text("Zoom in (Ctrl+=)").clicked() {
+                                scale = (scale + 0.05).min(1.50);
+                            }
+                            let pct = (scale * 200.0).round() / 2.0;
+                            let label = if pct.fract().abs() < 0.01 {
+                                format!("{pct:.0}%")
+                            } else {
+                                format!("{pct:.1}%")
+                            };
+                            ui.label(
+                                RichText::new(label)
+                                    .monospace()
+                                    .color(p.text),
+                            );
+                            if ui.small_button("−").on_hover_text("Zoom out (Ctrl+-)").clicked() {
+                                scale = (scale - 0.05).max(0.80);
+                            }
+                            let slider = egui::Slider::new(&mut scale, 0.80..=1.50)
+                                .step_by(0.005)
+                                .show_value(false);
+                            ui.add_sized(vec2(120.0, 18.0), slider);
+                            if (scale - self.settings.ui_scale).abs() > 0.001 {
+                                self.settings.set_ui_scale(scale);
                                 self.apply_theme(ctx);
                             }
-                        }
+                        });
                     });
-                });
-                ui.add_space(Space::XS);
-                ui.horizontal(|ui| {
-                    ui.label("UI Scale");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let mut scale = self.settings.ui_scale;
-                        if (scale - 1.0).abs() > 0.001 && ui.small_button("Reset").clicked() {
-                            scale = 1.0;
-                        }
-                        if ui.small_button("+").on_hover_text("Zoom in (Ctrl+=)").clicked() {
-                            scale = (scale + 0.05).min(1.50);
-                        }
-                        let pct = (scale * 200.0).round() / 2.0;
-                        let label = if pct.fract().abs() < 0.01 {
-                            format!("{pct:.0}%")
-                        } else {
-                            format!("{pct:.1}%")
-                        };
-                        ui.label(
-                            RichText::new(label)
-                                .monospace()
-                                .color(p.text),
-                        );
-                        if ui.small_button("−").on_hover_text("Zoom out (Ctrl+-)").clicked() {
-                            scale = (scale - 0.05).max(0.80);
-                        }
-                        let slider = egui::Slider::new(&mut scale, 0.80..=1.50)
-                            .step_by(0.005)
-                            .show_value(false);
-                        ui.add_sized(vec2(120.0, 18.0), slider);
-                        if (scale - self.settings.ui_scale).abs() > 0.001 {
-                            self.settings.set_ui_scale(scale);
-                            self.apply_theme(ctx);
-                        }
-                    });
-                });
-                ui.add_space(Space::XS);
-                ui.horizontal(|ui| {
-                    ui.label("Density");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for (label, compact) in [("Compact", true), ("Comfortable", false)] {
-                            let active = self.settings.compact_mode == compact;
-                            let btn = egui::Button::new(label)
-                                .fill(if active { p.selected } else { p.panel_bg });
-                            if ui.add(btn).clicked() {
-                                self.settings.set_compact_mode(compact);
-                                self.apply_theme(ctx);
+                    ui.add_space(Space::XS);
+                    ui.horizontal(|ui| {
+                        ui.label("Density");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            for density in Density::ALL.into_iter().rev() {
+                                let active = self.settings.density == density;
+                                if segmented_button(ui, &p, density.label(), active).clicked() {
+                                    self.settings.set_density(density);
+                                    self.apply_theme(ctx);
+                                }
                             }
-                        }
+                        });
                     });
                 });
 
-                ui.add_space(Space::SM);
-                ui.separator();
                 ui.add_space(Space::SM);
 
                 // Diff view section.
-                ui.label(RichText::new("DIFF VIEW").font(semibold(TextSize::SM)).color(p.text_dim));
-                ui.add_space(Space::XS);
-                ui.horizontal(|ui| {
-                    ui.label("Default diff layout");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for (label, split) in [("Side-by-Side", true), ("Inline (Unified)", false)] {
-                            let active = self.settings.diff_side_by_side == split;
-                            let btn = egui::Button::new(label)
-                                .fill(if active { p.selected } else { p.panel_bg });
-                            if ui.add(btn).clicked() {
-                                self.settings.set_diff_side_by_side(split);
-                                ctx.data_mut(|d| {
-                                    d.insert_temp(Id::unique("diff-split"), split);
-                                });
+                section_card(ui, &p, "DIFF VIEW", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Default diff layout");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            for (label, split) in [("Side-by-Side", true), ("Inline (Unified)", false)] {
+                                let active = self.settings.diff_side_by_side == split;
+                                if segmented_button(ui, &p, label, active).clicked() {
+                                    self.settings.set_diff_side_by_side(split);
+                                    ctx.data_mut(|d| {
+                                        d.insert_temp(Id::unique("diff-split"), split);
+                                    });
+                                }
                             }
-                        }
+                        });
                     });
+                    ui.add_space(Space::XS);
+                    let mut open_new_tab = self.settings.open_diffs_in_new_tab;
+                    if ui
+                        .checkbox(&mut open_new_tab, "Open diffs in new tab").pointer()
+                        .on_hover_text(
+                            "When off, clicking a file opens it in a single preview tab (italic). \
+                             Ctrl+Click or Middle-click always opens a permanent tab.",
+                        )
+                        .changed()
+                    {
+                        self.settings.set_open_diffs_in_new_tab(open_new_tab);
+                    }
                 });
-                ui.add_space(Space::XS);
-                let mut open_new_tab = self.settings.open_diffs_in_new_tab;
-                if ui
-                    .checkbox(&mut open_new_tab, "Open diffs in new tab").pointer()
-                    .on_hover_text(
-                        "When off, clicking a file opens it in a single preview tab (italic). \
-                         Ctrl+Click or Middle-click always opens a permanent tab.",
-                    )
-                    .changed()
-                {
-                    self.settings.set_open_diffs_in_new_tab(open_new_tab);
-                }
 
-                ui.add_space(Space::SM);
-                ui.separator();
                 ui.add_space(Space::SM);
 
                 // File lists section.
-                ui.label(RichText::new("FILE LISTS").font(semibold(TextSize::SM)).color(p.text_dim));
-                ui.add_space(Space::XS);
-                ui.horizontal(|ui| {
-                    ui.label("Source Control files");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for (label, flat) in [("Flat list", true), ("Folder tree", false)] {
-                            let active = self.config.flat_changes == flat;
-                            let btn = egui::Button::new(label)
-                                .fill(if active { p.selected } else { p.panel_bg });
-                            if ui.add(btn).clicked() {
-                                self.config.flat_changes = flat;
-                                self.save_config();
-                            }
-                        }
-                    });
-                });
-                ui.add_space(Space::XS);
-                ui.horizontal(|ui| {
-                    ui.label("Commit details files");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for (label, tree) in [("Flat list", false), ("Folder tree", true)] {
-                            let active = self.settings.details_tree == tree;
-                            let btn = egui::Button::new(label)
-                                .fill(if active { p.selected } else { p.panel_bg });
-                            if ui.add(btn).clicked() {
-                                self.settings.set_details_tree(tree);
-                            }
-                        }
-                    });
-                });
-                if let Some(w) = self.settings.details_split_width {
-                    ui.add_space(Space::XS);
+                section_card(ui, &p, "FILE LISTS", |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Commit files pane width");
+                        ui.label("Source Control files");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Reset").clicked() {
-                                self.settings.set_details_split_width(None);
+                            for (label, flat) in [("Flat list", true), ("Folder tree", false)] {
+                                let active = self.config.flat_changes == flat;
+                                if segmented_button(ui, &p, label, active).clicked() {
+                                    self.config.flat_changes = flat;
+                                    self.save_config();
+                                }
                             }
-                            ui.label(
-                                RichText::new(format!("{w:.0} px"))
-                                    .monospace()
-                                    .color(p.text_dim),
-                            );
                         });
                     });
-                }
+                    ui.add_space(Space::XS);
+                    ui.horizontal(|ui| {
+                        ui.label("Commit details files");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            for (label, tree) in [("Flat list", false), ("Folder tree", true)] {
+                                let active = self.settings.details_tree == tree;
+                                if segmented_button(ui, &p, label, active).clicked() {
+                                    self.settings.set_details_tree(tree);
+                                }
+                            }
+                        });
+                    });
+                    if let Some(w) = self.settings.details_split_width {
+                        ui.add_space(Space::XS);
+                        ui.horizontal(|ui| {
+                            ui.label("Commit files pane width");
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("Reset").clicked() {
+                                    self.settings.set_details_split_width(None);
+                                }
+                                ui.label(
+                                    RichText::new(format!("{w:.0} px"))
+                                        .monospace()
+                                        .color(p.text_dim),
+                                );
+                            });
+                        });
+                    }
+                });
 
-                ui.add_space(Space::SM);
-                ui.separator();
                 ui.add_space(Space::SM);
 
                 // Commit section.
-                ui.label(RichText::new("COMMIT").font(semibold(TextSize::SM)).color(p.text_dim));
-                ui.add_space(Space::XS);
-                ui.horizontal(|ui| {
-                    ui.label("Commit button")
-                        .on_hover_text(
-                            "Fast (Normal) commits immediately when clicking the main Commit button. \
-                             Advanced opens the commit options dialog (author, date/time, sign-off, hooks, signing).",
-                        );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        for mode in CommitButtonMode::ALL.into_iter().rev() {
-                            let active = self.settings.commit_button_mode == mode;
-                            let btn = egui::Button::new(mode.label())
-                                .fill(if active { p.selected } else { p.panel_bg });
-                            if ui.add(btn).clicked() {
-                                self.settings.set_commit_button_mode(mode);
+                section_card(ui, &p, "COMMIT", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Commit button")
+                            .on_hover_text(
+                                "Fast (Normal) commits immediately when clicking the main Commit button. \
+                                 Advanced opens the commit options dialog (author, date/time, sign-off, hooks, signing).",
+                            );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            for mode in CommitButtonMode::ALL.into_iter().rev() {
+                                let active = self.settings.commit_button_mode == mode;
+                                if segmented_button(ui, &p, mode.label(), active).clicked() {
+                                    self.settings.set_commit_button_mode(mode);
+                                }
                             }
-                        }
+                        });
                     });
                 });
 
-                ui.add_space(Space::SM);
-                ui.separator();
                 ui.add_space(Space::SM);
 
                 // Keyboard shortcuts section.
-                ui.label(
-                    RichText::new("KEYBOARD SHORTCUTS")
-                        .font(semibold(TextSize::SM))
-                        .color(p.text_dim),
-                );
-                ui.add_space(Space::XS);
-                ui.horizontal(|ui| {
-                    ui.label("Keybindings");
-                    let custom_count = self.settings.custom_shortcuts.len();
-                    if custom_count > 0 {
-                        ui.label(
-                            RichText::new(format!("{custom_count} customized"))
-                                .font(FontId::proportional(TextSize::XS))
-                                .color(p.accent),
-                        );
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(egui::Button::new("Keybindings…").min_size(vec2(120.0, 24.0)))
-                            .clicked()
-                        {
-                            modal.keybindings = Some(KeybindingsModal::default());
+                section_card(ui, &p, "KEYBOARD SHORTCUTS", |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Keybindings");
+                        let custom_count = self.settings.custom_shortcuts.len();
+                        if custom_count > 0 {
+                            ui.label(
+                                RichText::new(format!("{custom_count} customized"))
+                                    .font(FontId::proportional(TextSize::XS))
+                                    .color(p.accent),
+                            );
                         }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new("Keybindings…").min_size(vec2(120.0, 24.0)))
+                                .clicked()
+                            {
+                                modal.keybindings = Some(KeybindingsModal::default());
+                            }
+                        });
                     });
                 });
 
-                ui.add_space(Space::SM);
-                ui.separator();
                 ui.add_space(Space::SM);
 
                 // Azure DevOps section.
@@ -510,7 +487,10 @@ impl App {
                     }
                 });
 
-                ui.add_space(Space::MD);
+                });
+                ui.add_space(Space::SM);
+                ui.separator();
+                ui.add_space(Space::XS);
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(concat!("NightGit v", env!("CARGO_PKG_VERSION"), " · Saved to SQLite (settings.db)"))
@@ -518,11 +498,10 @@ impl App {
                             .color(p.text_dim),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::primary_button(ui, "Done", 76.0).clicked() {
+                        if widgets::primary_button(ui, "Done", 84.0).clicked() {
                             close = true;
                         }
                     });
-                });
                 });
             });
 
@@ -691,4 +670,57 @@ impl App {
 
         open && !close
     }
+}
+
+fn section_card(
+    ui: &mut egui::Ui,
+    p: &crate::theme::Palette,
+    title: &str,
+    add: impl FnOnce(&mut egui::Ui),
+) {
+    ui.label(
+        RichText::new(title)
+            .font(semibold(TextSize::XS))
+            .color(p.text_dim),
+    );
+    ui.add_space(Space::XS);
+    Frame::new()
+        .fill(p.panel_bg)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(Radius::LG)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+}
+
+fn segmented_button(
+    ui: &mut egui::Ui,
+    p: &crate::theme::Palette,
+    label: &str,
+    active: bool,
+) -> egui::Response {
+    let text = if active {
+        RichText::new(label)
+            .font(semibold(TextSize::SM))
+            .color(p.text)
+    } else {
+        RichText::new(label)
+            .font(FontId::proportional(TextSize::SM))
+            .color(p.text_dim)
+    };
+    let mut btn = egui::Button::new(text)
+        .corner_radius(Radius::MD)
+        .min_size(vec2(0.0, 24.0));
+    if active {
+        btn = btn
+            .fill(p.selected)
+            .stroke(Stroke::new(1.0, p.accent.gamma_multiply(0.75)));
+    } else {
+        btn = btn
+            .fill(p.bg)
+            .stroke(Stroke::new(1.0, p.border));
+    }
+    ui.add(btn).pointer()
 }

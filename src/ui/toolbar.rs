@@ -50,8 +50,9 @@ impl App {
         let p = Palette::of(ui);
 
         // Row 1: repository and external tools.
+        let row_h = crate::theme::metrics(ui).toolbar_height;
         ui.allocate_ui_with_layout(
-            vec2(ui.available_width(), 28.0),
+            vec2(ui.available_width(), row_h),
             egui::Layout::right_to_left(egui::Align::Center),
             |ui| {
                 widgets::ghost(ui);

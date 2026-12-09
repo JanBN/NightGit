@@ -15,7 +15,6 @@ use egui::{FontId, Key, Modifiers, Rect, RichText, pos2, vec2};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-const ROW: f32 = 46.0;
 const SWITCH_ROW: f32 = 28.0;
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -476,15 +475,20 @@ impl App {
         let upstreams: Vec<&str> =
             list.iter().filter(|b| b.is_remote).map(|b| b.name.as_str()).collect();
 
+        let row_h = match crate::theme::density_of(ui.ctx()) {
+            crate::settings_db::Density::Comfort => 46.0,
+            crate::settings_db::Density::Compact => 38.0,
+            crate::settings_db::Density::CompactCompact => 32.0,
+        };
         ui.spacing_mut().item_spacing.y = 0.0;
         egui::ScrollArea::vertical()
             .id_salt("branch-list")
             .auto_shrink([false, false])
-            .show_rows(ui, ROW, rows.len(), |ui, range| {
+            .show_rows(ui, row_h, rows.len(), |ui, range| {
                 for &b in &rows[range] {
                     let key = (b.name.clone(), b.is_remote);
                     let is_checked = self.branch_selected.contains(&key);
-                    let (rect, response) = widgets::list_row(ui, ROW, is_checked);
+                    let (rect, response) = widgets::list_row(ui, row_h, is_checked);
                     let response = if !b.is_current { response.pointer() } else { response };
                     let has_azure = self.view.azure_repo.is_some();
                     let has_github = self.view.github_repo.is_some();
