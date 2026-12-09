@@ -108,4 +108,4 @@ Aplikácia postavená priamo na tom istom Macu cez `run.sh` túto blokádu nemá
 | `release.sh`: „test push failed“ | prihlás sa: `gh auth login`, alebo `gh auth setup-git` |
 | `release.sh`: tag už existuje | zvoľ inú úroveň: `release.sh patch` alebo `major` |
 
-Všetky skripty sú v `scripts/macos/`, GitHub workflow v `.github/workflows/macos.yml`.
+Všetky skripty sú v `scripts/macos/`, GitHub workflow (CI na macOS) je v `scripts/macos/github-workflow-macos.yml` – na zapnutie ho skopíruj do `.github/workflows/macos.yml` (push cez token bez scope `workflow` ho odmietne).
