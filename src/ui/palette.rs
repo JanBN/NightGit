@@ -87,6 +87,7 @@ impl App {
 
         let mut items = vec![
             CmdItem { label: "Go to History".into(), shortcut: Some(ShortcutAction::TabHistory), kind: CmdKind::Go(Page::Graph) },
+            CmdItem { label: "Go to Commits".into(), shortcut: None, kind: CmdKind::Go(Page::Commits) },
             CmdItem { label: "Go to Branches".into(), shortcut: Some(ShortcutAction::TabBranches), kind: CmdKind::Go(Page::Branches) },
             CmdItem { label: "Go to Compare".into(), shortcut: Some(ShortcutAction::TabCompare), kind: CmdKind::Go(Page::Compare) },
             CmdItem { label: "Go to Stashes".into(), shortcut: Some(ShortcutAction::TabStashes), kind: CmdKind::Go(Page::Stashes) },

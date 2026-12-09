@@ -327,6 +327,10 @@ impl App {
             return;
         }
         if !self.typing && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::W)) {
+            // An open file view closes first, back to where it was opened from.
+            if self.close_file_view() {
+                return;
+            }
             if let Some(sel) = self.selected().cloned() {
                 if !self.is_tab_pinned(&sel) && self.open_tabs.len() > 1 {
                     self.close_tab(ctx, &sel);

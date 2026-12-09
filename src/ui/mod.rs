@@ -7,6 +7,7 @@ pub mod azure_page;
 pub mod branches;
 pub mod bulk;
 pub mod changes;
+pub mod commits;
 pub mod compare;
 pub mod console;
 pub mod details;

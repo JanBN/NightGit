@@ -102,6 +102,9 @@ pub(crate) struct View {
     pub log_loaded: bool,
     pub log_error: Option<String>,
     pub details: Option<Details>,
+    pub commits_diff: Option<crate::ui::commits::CommitsDiff>,
+    pub commits_scroll_to: bool,
+    pub commits_offset: f32,
     pub changes: Changes,
     /// Feature view covering the current page.
     pub overlay: Option<Overlay>,
@@ -1772,6 +1775,7 @@ impl App {
         }
         let page = !self.has_active_view()
             && self.page != Page::Graph
+            && self.page != Page::Commits
             && self.page != Page::Files;
         let margin = if page { Margin::symmetric(14, 10) } else { Margin::ZERO };
         egui::CentralPanel::default_margins()
@@ -1786,6 +1790,7 @@ impl App {
                     return;
                 }
                 match self.page {
+                    Page::Commits => self.commits_ui(ui),
                     Page::Branches => self.branches_ui(ui),
                     Page::Compare => self.compare_ui(ui),
                     Page::Stashes => self.stashes_ui(ui),

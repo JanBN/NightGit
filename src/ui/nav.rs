@@ -18,6 +18,7 @@ use egui::Stroke;
 pub enum Page {
     #[default]
     Graph,
+    Commits,
     Branches,
     Compare,
     Stashes,
@@ -289,7 +290,7 @@ impl App {
             return;
         };
         match self.page {
-            Page::Graph => {}
+            Page::Graph | Page::Commits => {}
             Page::Branches => {
                 let id = self.id();
                 self.view.branch_list.start(id);
@@ -531,7 +532,32 @@ impl App {
         });
     }
 
+    /// Ctrl+W: closes the open diff / feature view or the file of the Files page and
+    /// returns to the page it was opened from. False when there is nothing like that.
+    pub(crate) fn close_file_view(&mut self) -> bool {
+        if self.view.overlay.is_some() {
+            self.close_overlay();
+        } else if let Some(idx) = self.view.active_diff_tab {
+            self.close_diff_tab_inner(idx, true);
+        } else if self.page == Page::Files && self.view.files.selected_file.is_some() {
+            self.view.files.selected_file = None;
+            if self.view.nav_back.is_empty() {
+                self.go(Page::Graph);
+            } else {
+                self.nav_back();
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
     pub(crate) fn close_diff_tab(&mut self, idx: usize) {
+        self.close_diff_tab_inner(idx, false);
+    }
+
+    /// `back`: when the active tab goes, show the page again and not the next diff tab.
+    fn close_diff_tab_inner(&mut self, idx: usize, back: bool) {
         let Some(tab) = self.view.diff_tabs.get(idx) else {
             return;
         };
@@ -540,7 +566,7 @@ impl App {
                 app.view.diff_tabs.remove(idx);
                 app.view.active_diff_tab = match app.view.active_diff_tab {
                     Some(active) if active == idx => {
-                        if app.view.diff_tabs.is_empty() {
+                        if back || app.view.diff_tabs.is_empty() {
                             None
                         } else {
                             Some(idx.min(app.view.diff_tabs.len() - 1))
@@ -1070,6 +1096,7 @@ impl App {
                         ui.spacing_mut().item_spacing.x = 2.0;
                     for (page, label, count) in [
                         (Page::Graph, "History", 0),
+                        (Page::Commits, "Commits", 0),
                         (Page::Branches, "Branches", 0),
                         (Page::Compare, "Compare", 0),
                         (Page::Stashes, "Stashes", stashes),

@@ -579,13 +579,13 @@ impl App {
     }
 }
 
-enum DetailRow<'a> {
+pub(crate) enum DetailRow<'a> {
     Folder { dir: String, label: String, depth: usize, open: bool },
     File(usize, &'a FileChange, usize),
 }
 
 /// Folders first, then files, both by name. Chains of single folders become one node.
-fn build_detail_tree<'a>(
+pub(crate) fn build_detail_tree<'a>(
     rows: &mut Vec<DetailRow<'a>>,
     folded: &HashSet<String>,
     files: &[(usize, &'a FileChange)],
@@ -635,7 +635,7 @@ fn build_detail_tree<'a>(
     }
 }
 
-fn paint_tree_file(
+pub(crate) fn paint_tree_file(
     ui: &egui::Ui,
     rect: egui::Rect,
     file: &FileChange,
