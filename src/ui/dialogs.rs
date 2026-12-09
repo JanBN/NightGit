@@ -93,6 +93,7 @@ pub enum Dialog {
         files: Vec<(FileChange, bool)>,
     },
     StashBranch { repo: PathBuf, index: usize, hash: String, name: String },
+    StashRename { repo: PathBuf, index: usize, hash: String, old: String, message: String },
     WorktreeAdd {
         repo: PathBuf,
         /// Main working tree, for the suggested folder.
@@ -342,6 +343,7 @@ impl Dialog {
             },
             Dialog::StashSave { .. } => ("Stash changes", "Stash", false),
             Dialog::StashBranch { .. } => ("Branch from stash", "Create branch", false),
+            Dialog::StashRename { .. } => ("Rename stash", "Rename", false),
             Dialog::WorktreeAdd { .. } => ("Add worktree", "Add worktree", false),
             Dialog::WorktreeRemove { .. } => ("Remove worktree", "Remove", true),
             Dialog::BulkRemoveWorktrees { .. } => ("Remove selected worktrees", "Remove all", true),
@@ -784,6 +786,13 @@ impl App {
                     can_confirm = files
                         .iter()
                         .any(|(c, on)| *on && (*untracked || c.kind != ChangeKind::Untracked));
+                    enter_confirms = true;
+                }
+                Dialog::StashRename { index, old, message, .. } => {
+                    ui.colored_label(p.text_dim, format!("Renaming stash@{{{index}}}"));
+                    text_input(ui, message, "Stash message");
+                    let new = message.trim();
+                    can_confirm = !new.is_empty() && new != old.as_str();
                     enter_confirms = true;
                 }
                 Dialog::StashBranch { name, .. } => {
@@ -1397,6 +1406,9 @@ impl App {
                     paths,
                 };
                 self.run_op(repo, Op::StashSave(options))
+            }
+            Dialog::StashRename { repo, index, hash, message, .. } => {
+                self.run_op(repo, Op::StashRename { index, hash, message })
             }
             Dialog::StashBranch { repo, index, hash, name } => {
                 self.run_op(repo, Op::StashBranch { name, index, hash })

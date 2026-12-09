@@ -9,8 +9,10 @@ mod irebase;
 mod merging;
 mod patch;
 mod remote;
+mod search;
 mod stash;
 mod submodule;
+mod work;
 mod worktree;
 #[cfg(test)]
 mod tests;
@@ -42,9 +44,13 @@ pub use patch::*;
 #[allow(unused_imports)]
 pub use remote::*;
 #[allow(unused_imports)]
+pub use search::*;
+#[allow(unused_imports)]
 pub use stash::*;
 #[allow(unused_imports)]
 pub use submodule::*;
+#[allow(unused_imports)]
+pub use work::*;
 #[allow(unused_imports)]
 pub use worktree::*;
 

@@ -153,6 +153,7 @@ fn reorder_selected<T>(
 enum SidebarAction {
     Select(PathBuf),
     OpenInBackgroundTab(PathBuf),
+    SwitchBranch(PathBuf),
     Open(PathBuf, Tool),
     ToggleFavorite(PathBuf),
     MoveRepoToGroup(PathBuf, Option<String>),
@@ -1401,7 +1402,7 @@ impl App {
         });
         let running = self.bulk.as_ref().is_some_and(|b| b.running());
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+            let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
             for (op, label, tip) in [
                 (BulkOp::Fetch, "Fetch all", "Fetch every repository and worktree"),
                 (BulkOp::PullFfOnly, "Pull all", "Fast-forward every branch that can be"),
@@ -1416,6 +1417,16 @@ impl App {
                 {
                     self.start_bulk(op);
                 }
+            }
+            let button = egui::Button::new("Work")
+                .frame_when_inactive(false)
+                .min_size(vec2(width, 26.0));
+            if ui
+                .add_enabled(!self.repos.is_empty(), button)
+                .on_hover_text("Unfinished work in all repositories: uncommitted, unpushed, stashes")
+                .clicked()
+            {
+                self.open_work();
             }
         });
         if running && self.bulk.as_ref().is_some_and(|b| !b.open) {
@@ -1686,7 +1697,7 @@ impl App {
                             if (up || down) && active_row_index == Some(index) {
                                 ui.scroll_to_rect(rect, None);
                             }
-                            let wt_pill_rect = self.paint_repo_row(
+                            let (wt_pill_rect, branch_rect) = self.paint_repo_row(
                                 ui,
                                 rect,
                                 path,
@@ -1731,6 +1742,29 @@ impl App {
                                         Some(SidebarAction::ToggleWorktreesCollapse(path.clone()));
                                 }
                             }
+                            let mut branch_clicked = false;
+                            if let Some(branch_rect) = branch_rect {
+                                let branch_resp = ui
+                                    .interact(
+                                        branch_rect,
+                                        ui.scope_id().with(("branch-switch", path)),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_text("Switch branch");
+                                if branch_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    ui.painter().hline(
+                                        branch_rect.x_range().shrink(3.0),
+                                        branch_rect.bottom() - 2.0,
+                                        Stroke::new(1.0, Palette::of(ui).text_dim),
+                                    );
+                                }
+                                if branch_resp.clicked() {
+                                    branch_clicked = true;
+                                    action = Some(SidebarAction::SwitchBranch(path.clone()));
+                                }
+                            }
+                            let wt_clicked = wt_clicked || branch_clicked;
                             if !wt_clicked && response.middle_clicked() {
                                 action = Some(SidebarAction::OpenInBackgroundTab(path.clone()));
                             } else if !wt_clicked && response.clicked() {
@@ -2209,6 +2243,15 @@ impl App {
                 SidebarAction::OpenInBackgroundTab(path) => {
                     self.open_in_background_tab(path);
                 }
+                SidebarAction::SwitchBranch(path) => {
+                    if self.config.selected.as_ref() != Some(&path) {
+                        let ctx = ui.ctx().clone();
+                        self.select(&ctx, path.clone());
+                    }
+                    if self.config.selected.as_ref() == Some(&path) {
+                        self.open_switcher();
+                    }
+                }
                 SidebarAction::Open(path, tool) => self.jobs.open_tool(tool, path),
                 SidebarAction::ToggleFavorite(path) => {
                     if let Some(entry) = self.config.repos.iter_mut().find(|r| r.path == path) {
@@ -2394,7 +2437,7 @@ impl App {
         selected: bool,
         multi_selected: bool,
         hover: bool,
-    ) -> Option<Rect> {
+    ) -> (Option<Rect>, Option<Rect>) {
         let p = Palette::of(ui);
         let painter = ui.painter();
         let mut rect = rect;
@@ -2435,7 +2478,7 @@ impl App {
             painter.rect_filled(card, Radius::MD, p.hover);
         }
         let Some(state) = self.repos.get(path) else {
-            return None;
+            return (None, None);
         };
 
         let top = rect.top() + 16.0;
@@ -2548,7 +2591,21 @@ impl App {
             right_bottom - left,
             &[(&line, FontId::proportional(TextSize::SM), color)],
         );
-        wt_pill_rect
+        // Clickable only while there is a branch to switch from.
+        let switchable = state.operation.is_none()
+            && state.error.is_none()
+            && state.status.as_ref().is_some_and(|s| !s.detached);
+        let branch_rect = switchable.then(|| {
+            let text_w = painter
+                .layout_no_wrap(line, FontId::proportional(TextSize::SM), color)
+                .size()
+                .x;
+            Rect::from_min_size(
+                pos2(left - 3.0, bottom - 9.0),
+                vec2((text_w + 6.0).min((right_bottom - left).max(0.0) + 3.0), 18.0),
+            )
+        });
+        (wt_pill_rect, branch_rect)
     }
 
     /// Clone dialog, defaulting to the folder the current repository lives in.

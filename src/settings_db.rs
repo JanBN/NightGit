@@ -119,6 +119,7 @@ pub enum ShortcutAction {
     ToggleScm,
     CycleSidebars,
     SwitchBranch,
+    SearchInFiles,
     Refresh,
     Fetch,
     Pull,
@@ -135,7 +136,7 @@ pub enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 21] = [
+    pub const ALL: [ShortcutAction; 22] = [
         ShortcutAction::CommandPalette,
         ShortcutAction::QuickOpenFile,
         ShortcutAction::OpenSettings,
@@ -144,6 +145,7 @@ impl ShortcutAction {
         ShortcutAction::ToggleScm,
         ShortcutAction::CycleSidebars,
         ShortcutAction::SwitchBranch,
+        ShortcutAction::SearchInFiles,
         ShortcutAction::Refresh,
         ShortcutAction::Fetch,
         ShortcutAction::Pull,
@@ -169,6 +171,7 @@ impl ShortcutAction {
             Self::ToggleScm => "toggle_scm",
             Self::CycleSidebars => "cycle_sidebars",
             Self::SwitchBranch => "switch_branch",
+            Self::SearchInFiles => "search_in_files",
             Self::Refresh => "refresh",
             Self::Fetch => "fetch",
             Self::Pull => "pull",
@@ -199,6 +202,7 @@ impl ShortcutAction {
             Self::ToggleScm => "Toggle Source Control Sidebar",
             Self::CycleSidebars => "Toggle Sidebars",
             Self::SwitchBranch => "Switch Branch",
+            Self::SearchInFiles => "Search in Files",
             Self::Refresh => "Refresh Repository",
             Self::Fetch => "Fetch from Remote",
             Self::Pull => "Pull",
@@ -228,6 +232,7 @@ impl ShortcutAction {
             Self::ToggleScm => KeyBinding::new(CMD, Key::Num2),
             Self::CycleSidebars => KeyBinding::new(CMD, Key::B),
             Self::SwitchBranch => KeyBinding::new(CMD_SHIFT, Key::B),
+            Self::SearchInFiles => KeyBinding::new(CMD, Key::F),
             Self::Refresh => KeyBinding::new(Modifiers::NONE, Key::F5),
             Self::Fetch => KeyBinding::new(CMD_SHIFT, Key::F),
             Self::Pull => KeyBinding::new(CMD_SHIFT, Key::L),

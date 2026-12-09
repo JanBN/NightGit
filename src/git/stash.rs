@@ -146,6 +146,29 @@ pub fn stash_drop(repo: &Path, index: usize, hash: &str) -> GitResult<String> {
     Ok(write(repo, &["stash", "drop", &name]).run()?.message())
 }
 
+/// Give a stash a new message. git cannot edit one, so the same commit is
+/// stored again under the new message and the old entry is dropped. The stash
+/// ends up on top of the list.
+pub fn stash_rename(repo: &Path, index: usize, hash: &str, message: &str) -> GitResult<String> {
+    let message = message.trim();
+    if message.is_empty() || message.contains(['\n', '\r']) {
+        return Err("The stash message must be a single non-empty line.".into());
+    }
+    verified(repo, index, hash)?;
+    let branch = stashes(repo)?
+        .into_iter()
+        .find(|s| s.hash == hash)
+        .and_then(|s| s.branch)
+        .unwrap_or_else(|| "(no branch)".to_string());
+    // Same shape as git's own "On <branch>: <message>", so the list keeps the branch.
+    let full = format!("On {branch}: {message}");
+    write(repo, &["stash", "store", "-m", &full, hash]).run()?;
+    // The new entry is on top, which moved the old one down by one.
+    let old = verified(repo, index + 1, hash)?;
+    write(repo, &["stash", "drop", &old]).run()?;
+    Ok(String::new())
+}
+
 /// Create a branch where the stash was made and pop the stash there.
 pub fn stash_branch(repo: &Path, name: &str, index: usize, hash: &str) -> GitResult<String> {
     check_name(name)?;

@@ -378,7 +378,7 @@ impl App {
     fn find_ui(&mut self, ui: &mut egui::Ui) {
         let p = Palette::of(ui);
         let id = egui::Id::unique("find-commit");
-        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::F)) {
             ui.memory_mut(|m| m.request_focus(id));
         }
         let searching = !self.view.search.is_empty();
@@ -407,7 +407,7 @@ impl App {
         let edit = ui.add(
             egui::TextEdit::singleline(&mut self.view.search)
                 .id(id)
-                .hint_text("Find commits  (Ctrl+F)")
+                .hint_text("Find commits  (Ctrl+Alt+F)")
                 .desired_width(width - 18.0)
                 .margin(Margin::symmetric(8, 4)),
         );

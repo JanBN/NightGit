@@ -1,6 +1,8 @@
 //! Integration tests against throwaway repositories in the temp folder.
 //! Set NIGHTGIT_TEST_DIR to choose where they are created.
 mod pro;
+mod search;
+mod work;
 
 use super::*;
 use std::fs;

@@ -10,6 +10,8 @@ use crate::theme::Palette;
 use crate::ui::fonts::semibold;
 use crate::ui::widgets;
 use egui::{FontId, RichText, Sense, pos2, vec2};
+use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 const INFO: f32 = 300.0;
@@ -81,6 +83,13 @@ fn change_in(repo: &Path, path: &str, hash: &str) -> GitResult<FileChange> {
 
 type Colors = (bool, Option<Vec<Spans>>);
 
+/// Show a line of the file (1-based) and mark text in it, e.g. search hits.
+pub struct Goto {
+    pub line: usize,
+    /// Per line number: byte ranges to mark.
+    pub marks: HashMap<usize, Vec<Range<usize>>>,
+}
+
 pub struct BlameView {
     repo: PathBuf,
     ctx: egui::Context,
@@ -97,6 +106,10 @@ pub struct BlameView {
     embedded: bool,
     show_blame: bool,
     history_request: Option<Option<String>>,
+    marks: HashMap<usize, Vec<Range<usize>>>,
+    /// Scroll here (0-based) as soon as the lines are loaded.
+    scroll_to: Option<usize>,
+    focus_line: Option<usize>,
 }
 
 impl BlameView {
@@ -112,6 +125,9 @@ impl BlameView {
             coloring: Task::default(),
             follow: Task::default(),
             selected: None,
+            marks: HashMap::new(),
+            scroll_to: None,
+            focus_line: None,
             offset_x: 0.0,
             events: Events::default(),
             embedded: false,
@@ -125,6 +141,13 @@ impl BlameView {
     pub fn embedded(mut self) -> Self {
         self.embedded = true;
         self
+    }
+
+    pub fn show_match(&mut self, goto: Goto) {
+        let index = goto.line.saturating_sub(1);
+        self.marks = goto.marks;
+        self.scroll_to = Some(index);
+        self.focus_line = Some(index);
     }
 
     pub fn set_show_blame(&mut self, show: bool) {
@@ -333,10 +356,15 @@ impl BlameView {
         let offset = self.offset_x;
         let mut pick = None;
         let mut open = None;
-        egui::ScrollArea::vertical()
+        let mut area = egui::ScrollArea::vertical()
             .id_salt(("blame", &self.target.path, &self.target.rev))
             .max_height(height)
-            .auto_shrink([false, false])
+            .auto_shrink([false, false]);
+        if let Some(line) = self.scroll_to.take() {
+            let row = code::ROW + ui.spacing().item_spacing.y;
+            area = area.vertical_scroll_offset((line as f32 * row - height * 0.35).max(0.0));
+        }
+        area
             .show_rows(ui, code::ROW, data.lines.len(), |ui, range| {
                 for i in range {
                     let line = &data.lines[i];
@@ -349,7 +377,9 @@ impl BlameView {
                         let info = egui::Rect::from_min_size(rect.min, vec2(INFO, rect.height()));
                         ui.painter().rect_filled(info, 0.0, p.panel_bg);
                     }
-                    if selected_hash == Some(line.hash.as_str()) {
+                    if self.focus_line == Some(i) {
+                        ui.painter().rect_filled(rect, 0.0, p.modified.gamma_multiply(0.16));
+                    } else if selected_hash == Some(line.hash.as_str()) {
                         ui.painter().rect_filled(rect, 0.0, p.accent.gamma_multiply(0.14));
                     } else if response.hovered() {
                         ui.painter().rect_filled(rect, 0.0, p.hover.gamma_multiply(0.6));
@@ -403,7 +433,14 @@ impl BlameView {
                     let mut text = rect;
                     text.min.x += gutter;
                     let colors = spans.and_then(|s| s.get(i));
-                    let job = code::line_job(&line.text, colors, &[], p.text, p.text);
+                    let marks = self.marks.get(&(line.line as usize)).map_or(&[][..], Vec::as_slice);
+                    let job = code::line_job(
+                        &line.text,
+                        colors,
+                        marks,
+                        p.modified.gamma_multiply(0.45),
+                        p.text,
+                    );
                     code::paint(ui, text, offset, job);
                     let response = if new {
                         response

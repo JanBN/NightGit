@@ -361,6 +361,14 @@ impl App {
             Data::StashFiles(d) => {
                 view.stash_files.accept(generation, d);
             }
+            Data::Search(d) => {
+                view.search_results.accept(generation, d);
+            }
+            Data::Work(d) => {
+                if let Some(work) = &mut self.work {
+                    work.accept(generation, d);
+                }
+            }
             Data::Worktrees(d) => {
                 view.worktree_list.accept(generation, d);
             }

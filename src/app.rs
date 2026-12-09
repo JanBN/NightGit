@@ -115,6 +115,7 @@ pub(crate) struct View {
     pub stash_list: Slot<Vec<Stash>>,
     pub stash_selected: Option<String>,
     pub stash_files: Slot<Vec<FileChange>>,
+    pub search_results: Slot<crate::git::SearchResults>,
     pub stashes_collapsed: bool,
     pub worktree_list: Slot<Vec<Worktree>>,
     pub remote_list: Slot<Vec<Remote>>,
@@ -205,6 +206,7 @@ pub struct App {
     pub(crate) ctx: egui::Context,
     pub(crate) page: Page,
     pub(crate) stash_split_width: Option<f32>,
+    pub(crate) search: crate::ui::search::SearchPanel,
     pub(crate) switcher: Option<Switcher>,
     pub(crate) branch_filter: String,
     pub(crate) branch_scope: Scope,
@@ -212,6 +214,7 @@ pub struct App {
     pub(crate) branch_selected: HashSet<(String, bool)>,
     pub(crate) worktree_selected: HashSet<PathBuf>,
     pub(crate) bulk: Option<Bulk>,
+    pub(crate) work: Option<crate::ui::work::Work>,
     /// Running clones.
     pub(crate) cloning: usize,
     /// A text field had the focus at the end of the last frame.
@@ -321,6 +324,7 @@ impl App {
             ctx: cc.egui_ctx.clone(),
             page: Page::Graph,
             stash_split_width: None,
+            search: Default::default(),
             switcher: None,
             branch_filter: String::new(),
             branch_scope: Scope::default(),
@@ -328,6 +332,7 @@ impl App {
             branch_selected: HashSet::new(),
             worktree_selected: HashSet::new(),
             bulk: None,
+            work: None,
             cloning: 0,
             typing: false,
             app_icon: load_welcome_icon(&cc.egui_ctx),
@@ -1601,6 +1606,9 @@ impl App {
         if hit(&self.settings, ShortcutAction::ToggleScm) {
             self.toggle_scm_sidebar();
         }
+        if hit(&self.settings, ShortcutAction::SearchInFiles) {
+            self.open_search();
+        }
         if hit(&self.settings, ShortcutAction::SwitchBranch) {
             self.open_switcher();
         }
@@ -1999,6 +2007,14 @@ impl eframe::App for App {
                 .frame(sidebar.fill(p.panel_bg))
                 .show(ui, |ui| self.scm_ui(ui));
         }
+        if self.selected().is_some() && self.search.open {
+            Panel::left("search")
+                .resizable(true)
+                .default_size(340.0)
+                .size_range(260.0..=800.0)
+                .frame(sidebar.fill(p.panel_bg))
+                .show(ui, |ui| self.search_ui(ui));
+        }
         egui::CentralPanel::no_frame().show(ui, |ui| self.main_ui(ui));
 
         self.escape(&ctx);
@@ -2007,6 +2023,7 @@ impl eframe::App for App {
         self.settings_ui(&ctx);
         self.switcher_ui(&ctx);
         self.bulk_ui(&ctx);
+        self.work_ui(&ctx);
         self.dialog_ui(&ctx);
         if let Some(toast_act) = self.toasts.show(&ctx) {
             match toast_act {

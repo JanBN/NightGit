@@ -22,6 +22,8 @@ enum CmdKind {
     Op(Op),
     StashDialog,
     SwitchBranch,
+    SearchInFiles,
+    WorkOverview,
     SwitchRepo,
     QuickOpenFile,
     ToggleRepos,
@@ -98,6 +100,8 @@ impl App {
             CmdItem { label: "Push".into(), shortcut: Some(ShortcutAction::Push), kind: CmdKind::Op(Op::Push) },
             CmdItem { label: "Stash Changes…".into(), shortcut: Some(ShortcutAction::StashChanges), kind: CmdKind::StashDialog },
             CmdItem { label: "Pop Latest Stash".into(), shortcut: None, kind: CmdKind::Op(Op::StashPop) },
+            CmdItem { label: "Work in Progress (all repositories)".into(), shortcut: None, kind: CmdKind::WorkOverview },
+            CmdItem { label: "Search in Files…".into(), shortcut: Some(ShortcutAction::SearchInFiles), kind: CmdKind::SearchInFiles },
             CmdItem { label: "Switch Branch…".into(), shortcut: Some(ShortcutAction::SwitchBranch), kind: CmdKind::SwitchBranch },
             CmdItem { label: "Switch Repository…".into(), shortcut: Some(ShortcutAction::QuickSwitchRepo), kind: CmdKind::SwitchRepo },
             CmdItem { label: "Refresh Repository".into(), shortcut: Some(ShortcutAction::Refresh), kind: CmdKind::Refresh },
@@ -332,6 +336,8 @@ impl App {
                 }
                 CmdKind::StashDialog => self.new_stash(),
                 CmdKind::SwitchBranch => self.open_switcher(),
+                CmdKind::SearchInFiles => self.open_search(),
+                CmdKind::WorkOverview => self.open_work(),
                 CmdKind::SwitchRepo => {
                     if !self.config.show_repos {
                         self.config.show_repos = true;

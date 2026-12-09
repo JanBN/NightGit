@@ -15,6 +15,8 @@ use egui::{
 use std::path::{Path, PathBuf};
 
 const MAX_CLOSED_TABS: usize = 20;
+/// Text line boxes reserve more room above the glyphs than below; lift text so it looks centered.
+const TEXT_NUDGE_Y: f32 = 1.0;
 
 enum TabAction {
     Select(PathBuf),
@@ -530,13 +532,13 @@ impl App {
                             p.text,
                         );
                         ui.painter().galley(
-                            pos2(x, cy - hover_g.size().y * 0.5),
+                            pos2(x, cy - hover_g.size().y * 0.5 - TEXT_NUDGE_Y),
                             hover_g,
                             Color32::TRANSPARENT,
                         );
                     } else {
                         ui.painter().galley(
-                            pos2(x, cy - title_g.size().y * 0.5),
+                            pos2(x, cy - title_g.size().y * 0.5 - TEXT_NUDGE_Y),
                             title_g.clone(),
                             Color32::TRANSPARENT,
                         );
@@ -1079,7 +1081,7 @@ fn paint_tab_pill(
     painter.galley(
         pos2(
             pill_rect.center().x - galley.size().x * 0.5,
-            pill_rect.center().y - galley.size().y * 0.5,
+            pill_rect.center().y - galley.size().y * 0.5 - TEXT_NUDGE_Y,
         ),
         galley,
         Color32::TRANSPARENT,

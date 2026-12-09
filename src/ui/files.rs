@@ -7,8 +7,9 @@ use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::model::ChangeKind;
+use crate::settings_db::ShortcutAction;
 use crate::theme::Palette;
-use crate::ui::features::{BlameView, Feature, FeatureEvent, HistoryView};
+use crate::ui::features::{BlameView, Feature, FeatureEvent, Goto, HistoryView};
 use crate::ui::fonts::semibold;
 use crate::ui::nav::{OverlayKind, Page, slot_content};
 use crate::ui::toasts::ToastKind;
@@ -32,6 +33,16 @@ pub enum FileViewMode {
     Blame,
     Code,
     History,
+    /// Formatted Markdown.
+    Preview,
+}
+
+/// A Markdown file parsed for the preview.
+struct Preview {
+    path: String,
+    modified: Option<std::time::SystemTime>,
+    blocks: Vec<crate::ui::markdown::Block>,
+    error: Option<String>,
 }
 
 /// State for the Repository Files page (`Page::Files`).
@@ -41,6 +52,9 @@ pub struct FilesState {
     pub expanded_dirs: HashSet<String>,
     pub mode: FileViewMode,
     scroll_to_selected: bool,
+    /// Line to show once the code of the selected file is on screen.
+    pub goto: Option<Goto>,
+    preview: Option<Preview>,
     tree: Option<DirNode>,
     repo_path: Option<PathBuf>,
     blame: Option<BlameView>,
@@ -56,6 +70,8 @@ impl Default for FilesState {
             expanded_dirs: HashSet::new(),
             mode: FileViewMode::Blame,
             scroll_to_selected: false,
+            goto: None,
+            preview: None,
             tree: None,
             repo_path: None,
             blame: None,
@@ -793,6 +809,34 @@ impl App {
         }
     }
 
+    /// The file as formatted Markdown; follows changes of the file on disk.
+    fn markdown_preview(&mut self, ui: &mut egui::Ui, repo: &std::path::Path, path: &str) {
+        let full = repo.join(path);
+        let modified = std::fs::metadata(&full).and_then(|m| m.modified()).ok();
+        let stale = self
+            .view
+            .files
+            .preview
+            .as_ref()
+            .is_none_or(|p| p.path != path || p.modified != modified);
+        if stale {
+            let read = std::fs::read(&full).map(|b| String::from_utf8_lossy(&b).into_owned());
+            self.view.files.preview = Some(Preview {
+                path: path.to_string(),
+                modified,
+                blocks: read.as_ref().map(|t| crate::ui::markdown::parse(t)).unwrap_or_default(),
+                error: read.err().map(|e| e.to_string()),
+            });
+        }
+        let Some(preview) = &self.view.files.preview else {
+            return;
+        };
+        match &preview.error {
+            Some(e) => widgets::empty_state(ui, "Could not read the file", e),
+            None => crate::ui::markdown::show(ui, &preview.blocks),
+        }
+    }
+
     pub(crate) fn files_ui(&mut self, ui: &mut egui::Ui) {
         let Some(repo) = self.selected().cloned() else {
             widgets::empty_state(ui, "No repository selected", "Open a repository to browse files.");
@@ -815,6 +859,12 @@ impl App {
                 self.view.files.blame = None;
                 self.view.files.history = None;
             }
+        }
+
+        if let Some(blame) = &mut self.view.files.blame
+            && let Some(goto) = self.view.files.goto.take()
+        {
+            blame.show_match(goto);
         }
 
         let p = Palette::of(ui);
@@ -841,6 +891,13 @@ impl App {
                             .clicked()
                         {
                             reload_files = true;
+                        }
+                        let tip = format!(
+                            "Search text in files ({})",
+                            self.settings.binding(ShortcutAction::SearchInFiles).format()
+                        );
+                        if widgets::icon_button(ui, widgets::Icon::Search, &tip).clicked() {
+                            self.toggle_search();
                         }
                         if !self.view.files.expanded_dirs.is_empty()
                             && ui
@@ -956,6 +1013,10 @@ impl App {
                 };
 
                 let (dir, name) = widgets::split_path(&path);
+                let markdown = crate::ui::markdown::is_markdown(&path);
+                if self.view.files.mode == FileViewMode::Preview && !markdown {
+                    self.view.files.mode = FileViewMode::Code;
+                }
                 let mode = self.view.files.mode;
                 let rev_label = match self.view.files.blame.as_ref().and_then(|b| b.rev()) {
                     None => "Working tree".to_string(),
@@ -978,7 +1039,7 @@ impl App {
                         (true, None) => String::new(),
                         (false, None) => dir.to_string(),
                     },
-                    FileViewMode::Blame | FileViewMode::Code => {
+                    FileViewMode::Blame | FileViewMode::Code | FileViewMode::Preview => {
                         if dir.is_empty() {
                             rev_label
                         } else {
@@ -1015,11 +1076,15 @@ impl App {
 
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 // Segmented mode switcher: Blame | Code | History
-                                for (m, label) in [
+                                let mut modes = vec![
                                     (FileViewMode::History, "History"),
                                     (FileViewMode::Code, "Code"),
                                     (FileViewMode::Blame, "Blame"),
-                                ] {
+                                ];
+                                if markdown {
+                                    modes.push((FileViewMode::Preview, "Preview"));
+                                }
+                                for (m, label) in modes {
                                     let active = mode == m;
                                     let text = egui::RichText::new(label)
                                         .font(if active { semibold(TextSize::SM) } else { FontId::proportional(TextSize::SM) })
@@ -1038,6 +1103,7 @@ impl App {
                                 ui.add_space(Space::SM);
 
                                 match mode {
+                                    FileViewMode::Preview => {}
                                     FileViewMode::Blame | FileViewMode::Code => {
                                         if let Some(blame) = &self.view.files.blame {
                                             if blame.is_busy() {
@@ -1111,6 +1177,7 @@ impl App {
                 egui::CentralPanel::no_frame()
                     .frame(Frame::new().fill(p.bg))
                     .show(ui, |ui| match self.view.files.mode {
+                        FileViewMode::Preview => self.markdown_preview(ui, &repo, &path),
                         FileViewMode::Blame | FileViewMode::Code => {
                             let show_blame = self.view.files.mode == FileViewMode::Blame;
                             if let Some(blame) = &mut self.view.files.blame {

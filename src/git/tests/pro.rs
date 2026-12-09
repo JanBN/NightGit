@@ -405,6 +405,20 @@ fn stash_list_operations() {
     assert!(stash_diff(r, &second, entry(&files, "new.txt")).unwrap().contains("+n"));
     assert!(stash_diff(r, &second, entry(&files, "b.txt")).unwrap().contains("+b2"));
 
+    // Renaming keeps the commit and the branch; the entry moves to the top.
+    stash_rename(r, 1, &first, "  nové meno  ").unwrap();
+    let list = stashes(r).unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!((list[0].hash.as_str(), list[0].message.as_str()), (first.as_str(), "nové meno"));
+    assert_eq!(list[0].branch.as_deref(), Some("main"));
+    assert_eq!(list[1].hash, second);
+    assert!(stash_rename(r, 0, &first, "  ").is_err());
+    assert!(stash_rename(r, 1, &first, "stale").is_err());
+    // Put the original order back for the checks below.
+    stash_rename(r, 1, &second, "druhý").unwrap();
+    let list = stashes(r).unwrap();
+    assert_eq!((list[0].hash.as_str(), list[1].hash.as_str()), (second.as_str(), first.as_str()));
+
     // A stale index is refused.
     assert!(stash_drop(r, 0, &first).is_err());
     assert!(stash_apply(r, 1, &second).is_err());

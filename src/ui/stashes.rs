@@ -24,6 +24,7 @@ enum Action {
     Apply,
     Pop,
     Branch,
+    Rename,
     Drop,
 }
 
@@ -113,6 +114,7 @@ impl App {
             _ => None,
         };
 
+        let rename_key = idle && rename_key_pressed(ui, self.dialog.is_some());
         let mut pick = None;
         let mut action: Option<(Action, Stash)> = None;
         let mut open: Option<(Vec<crate::model::FileChange>, usize, String, bool)> = None;
@@ -162,6 +164,9 @@ impl App {
                                 );
                                 if response.clicked() || response.secondary_clicked() {
                                     pick = Some(s.hash.clone());
+                                }
+                                if rename_key && response.hovered() {
+                                    action = Some((Action::Rename, s.clone()));
                                 }
                                 response.context_menu(|ui| {
                                     stash_context_menu(ui, idle, s, &mut action);
@@ -278,6 +283,12 @@ impl App {
             });
         });
         self.stash_split_width = next_split;
+        if rename_key
+            && action.is_none()
+            && let Some(s) = list.iter().find(|s| selected.as_ref() == Some(&s.hash))
+        {
+            action = Some((Action::Rename, s.clone()));
+        }
 
         if let Some(hash) = pick
             && selected.as_ref() != Some(&hash)
@@ -300,6 +311,15 @@ impl App {
         match what {
             Action::Apply => self.run_op(repo, Op::StashApply { index, hash }),
             Action::Pop => self.run_op(repo, Op::StashPopAt { index, hash }),
+            Action::Rename => {
+                self.dialog = Some(Dialog::StashRename {
+                    repo,
+                    index,
+                    hash,
+                    message: s.message.clone(),
+                    old: s.message,
+                })
+            }
             Action::Branch => {
                 self.dialog = Some(Dialog::StashBranch { repo, index, hash, name: String::new() })
             }
@@ -383,6 +403,7 @@ impl App {
             return;
         }
 
+        let rename_key = idle && rename_key_pressed(ui, self.dialog.is_some());
         let mut pick = None;
         let mut action: Option<(Action, Stash)> = None;
         egui::ScrollArea::vertical()
@@ -435,6 +456,9 @@ impl App {
                     if response.clicked() {
                         pick = Some(s.hash.clone());
                     }
+                    if rename_key && response.hovered() {
+                        action = Some((Action::Rename, s.clone()));
+                    }
                     response.context_menu(|ui| {
                         stash_context_menu(ui, idle, s, &mut action);
                     });
@@ -453,6 +477,13 @@ impl App {
     }
 }
 
+/// F2 pressed while no dialog or text field wants the key.
+fn rename_key_pressed(ui: &egui::Ui, dialog_open: bool) -> bool {
+    !dialog_open
+        && !ui.ctx().egui_wants_keyboard_input()
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F2))
+}
+
 fn stash_context_menu(
     ui: &mut egui::Ui,
     idle: bool,
@@ -463,6 +494,7 @@ fn stash_context_menu(
         (Action::Apply, "Apply"),
         (Action::Pop, "Pop"),
         (Action::Branch, "Create branch from stash…"),
+        (Action::Rename, "Rename…  (F2)"),
         (Action::Drop, "Drop…"),
     ] {
         if ui.add_enabled(idle, egui::Button::new(label)).clicked() {

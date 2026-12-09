@@ -13,7 +13,7 @@ mod reflog;
 #[cfg(test)]
 mod tests;
 
-pub use blame::BlameView;
+pub use blame::{BlameView, Goto};
 pub use conflicts::ConflictEditor;
 pub use diff::DiffTool;
 pub use history::HistoryView;

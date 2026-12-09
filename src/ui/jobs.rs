@@ -55,6 +55,7 @@ pub enum Op {
     StashPopAt { index: usize, hash: String },
     StashDrop { index: usize, hash: String },
     StashBranch { name: String, index: usize, hash: String },
+    StashRename { index: usize, hash: String, message: String },
     Merge { rev: String, options: MergeOptions },
     Rebase(String),
     CherryPick(String),
@@ -199,6 +200,7 @@ impl Op {
             Op::StashApply { .. } => "Stash apply",
             Op::StashDrop { .. } => "Stash drop",
             Op::StashBranch { .. } => "Stash branch",
+            Op::StashRename { .. } => "Rename stash",
             Op::Merge { .. } => "Merge",
             Op::Rebase(_) => "Rebase",
             Op::CherryPick(_) => "Cherry-pick",
@@ -266,6 +268,7 @@ impl Op {
             Op::StashPop | Op::StashPopAt { .. } => "Stash popped".into(),
             Op::StashApply { .. } => "Stash applied".into(),
             Op::StashDrop { .. } => "Stash dropped".into(),
+            Op::StashRename { .. } => "Stash renamed".into(),
             Op::StashBranch { name, .. } => format!("Stash restored on {name}"),
             Op::Merge { rev, .. } => format!("Merged {}", short(rev)),
             Op::Rebase(r) => format!("Rebased onto {}", short(r)),
@@ -413,6 +416,9 @@ impl Op {
             Op::StashApply { index, hash } => stash(git::stash_apply(repo, *index, hash)),
             Op::StashPopAt { index, hash } => stash(git::stash_pop_at(repo, *index, hash)),
             Op::StashDrop { index, hash } => text(git::stash_drop(repo, *index, hash)),
+            Op::StashRename { index, hash, message } => {
+                text(git::stash_rename(repo, *index, hash, message))
+            }
             Op::StashBranch { name, index, hash } => {
                 text(git::stash_branch(repo, name, *index, hash))
             }
@@ -559,6 +565,8 @@ pub enum Data {
     Branches(GitResult<(Vec<BranchInfo>, Vec<Remote>)>),
     Stashes(GitResult<Vec<Stash>>),
     StashFiles(GitResult<Vec<FileChange>>),
+    Search(GitResult<git::SearchResults>),
+    Work(Vec<(PathBuf, GitResult<git::WorkSummary>)>),
     Worktrees(GitResult<Vec<Worktree>>),
     Remotes(GitResult<Vec<Remote>>),
     Submodules(GitResult<Vec<Submodule>>),

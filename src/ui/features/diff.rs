@@ -340,6 +340,9 @@ pub struct DiffTool {
     split: bool,
     full: bool,
     ignore_ws: bool,
+    /// Markdown shown formatted, and that rendering of the loaded diff.
+    rendered: bool,
+    md_diff: Option<Vec<crate::ui::markdown::DiffBlock>>,
     expanded: HashSet<usize>,
     selection: BTreeSet<LineId>,
     /// Selection kept while extending by dragging.
@@ -401,6 +404,8 @@ impl DiffTool {
             split: pref(ctx, "diff-split"),
             full: pref(ctx, "diff-full"),
             ignore_ws: pref(ctx, "diff-ignore-ws"),
+            rendered: pref(ctx, "diff-md-rendered"),
+            md_diff: None,
             expanded: HashSet::new(),
             selection: BTreeSet::new(),
             base: BTreeSet::new(),
@@ -492,6 +497,7 @@ impl DiffTool {
                 (Some(Ok(a)), Ok(b)) if a.old_lines == b.old_lines && a.new_lines == b.new_lines
             );
             self.doc = Some(result);
+            self.md_diff = None;
             self.rebuild();
             // Keep the colors when only the repository state changed.
             if !same_text || self.colors.is_none() {
@@ -689,6 +695,7 @@ impl DiffTool {
         let mut view_changed = false;
         let mut ws_changed = false;
         let (mut split, mut full, mut ignore_ws) = (self.split, self.full, self.ignore_ws);
+        let mut rendered = self.rendered;
         let close = common::header(ui, name, &context, !self.embedded, |ui| {
             if !self.embedded {
                 if ui.add(egui::Button::new("Blame").frame_when_inactive(false)).clicked() {
@@ -735,6 +742,10 @@ impl DiffTool {
                         .toggle_value(&mut ignore_ws, "Ignore ws")
                         .on_hover_text("Ignore whitespace changes (-w)")
                         .changed();
+                    if crate::ui::markdown::is_markdown(&self.change.path) {
+                        ui.toggle_value(&mut rendered, "Rendered")
+                            .on_hover_text("Show the Markdown formatted, with changed parts marked");
+                    }
                     ui.separator();
                     let some = !self.changes.is_empty();
                     let prev = ui.add_enabled(some, egui::Button::new("Prev").frame_when_inactive(false));
@@ -756,6 +767,10 @@ impl DiffTool {
                 });
             });
         common::separator(ui);
+        if rendered != self.rendered {
+            self.rendered = rendered;
+            set_pref(ui.ctx(), "diff-md-rendered", rendered);
+        }
         if view_changed {
             (self.split, self.full) = (split, full);
             set_pref(ui.ctx(), "diff-split", split);
@@ -892,6 +907,15 @@ impl DiffTool {
         }
         if let Some(sub) = &doc.submodule {
             render_submodule_diff(ui, sub, &p);
+            return;
+        }
+        if self.rendered && crate::ui::markdown::is_markdown(&self.change.path) {
+            let diff = self.md_diff.get_or_insert_with(|| {
+                let old = crate::ui::markdown::parse(&doc.old_lines.join("\n"));
+                let new = crate::ui::markdown::parse(&doc.new_lines.join("\n"));
+                crate::ui::markdown::diff(&old, &new)
+            });
+            crate::ui::markdown::show_diff(ui, diff);
             return;
         }
         if doc.patch.hunks.is_empty() {
