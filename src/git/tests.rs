@@ -324,6 +324,67 @@ fn discard_all_kinds() {
 }
 
 #[test]
+fn discard_submodule_changes() {
+    let t = Temp::new("discard_sub");
+    let sub_src = t.0.join("sub_src");
+    let r = t.0.join("main");
+    init(&sub_src);
+    put(&sub_src, "a.txt", "v1\n");
+    commit_all(&sub_src, "sub init");
+
+    init(&r);
+    put(&r, "root.txt", "root\n");
+    commit_all(&r, "root");
+    git(
+        &r,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            sub_src.to_str().unwrap(),
+            "Submodules/common",
+        ],
+    );
+    commit_all(&r, "add submodule");
+
+    let sub = r.join("Submodules/common");
+
+    // 1. Dirty tracked + untracked file inside submodule.
+    put(&sub, "a.txt", "dirty\n");
+    put(&sub, "extra.txt", "untracked\n");
+    let st = status(&r).unwrap();
+    assert!(st.submodules.contains("Submodules/common"));
+    assert_eq!(st.unstaged.len(), 1);
+    discard(&r, &st.unstaged).unwrap();
+    let st = status(&r).unwrap();
+    assert_eq!(st.change_count(), 0);
+    assert!(!sub.join("extra.txt").exists());
+    assert_eq!(fs::read_to_string(sub.join("a.txt")).unwrap().trim(), "v1");
+
+    // 2. New commit checked out inside submodule (unstaged).
+    put(&sub, "a.txt", "v2\n");
+    commit_all(&sub, "sub v2");
+    let st = status(&r).unwrap();
+    assert_eq!(st.unstaged.len(), 1);
+    discard(&r, &st.unstaged).unwrap();
+    let st = status(&r).unwrap();
+    assert_eq!(st.change_count(), 0);
+    assert_eq!(fs::read_to_string(sub.join("a.txt")).unwrap().trim(), "v1");
+
+    // 3. Staged submodule commit.
+    put(&sub, "a.txt", "v3\n");
+    commit_all(&sub, "sub v3");
+    stage(&r, &[String::from("Submodules/common")]).unwrap();
+    let st = status(&r).unwrap();
+    assert_eq!(st.staged.len(), 1);
+    discard(&r, &st.staged).unwrap();
+    let st = status(&r).unwrap();
+    assert_eq!(st.change_count(), 0);
+    assert_eq!(fs::read_to_string(sub.join("a.txt")).unwrap().trim(), "v1");
+}
+
+#[test]
 fn many_paths() {
     let t = Temp::new("many");
     let r = t.0.as_path();

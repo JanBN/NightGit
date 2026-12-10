@@ -13,7 +13,11 @@ pub(super) fn status(data: &str) -> RepoStatus {
             "1" => {
                 let mut f = rest.splitn(8, ' ');
                 let xy = f.next().unwrap_or_default();
-                if let Some(path) = f.nth(6) {
+                let sub = f.next().unwrap_or_default();
+                if let Some(path) = f.nth(5) {
+                    if sub.starts_with('S') {
+                        st.submodules.insert(path.to_string());
+                    }
                     push_xy(&mut st, xy, path, None);
                 }
             }
@@ -21,14 +25,24 @@ pub(super) fn status(data: &str) -> RepoStatus {
             "2" => {
                 let mut f = rest.splitn(9, ' ');
                 let xy = f.next().unwrap_or_default();
+                let sub = f.next().unwrap_or_default();
                 let old = tokens.next();
-                if let Some(path) = f.nth(7) {
+                if let Some(path) = f.nth(6) {
+                    if sub.starts_with('S') {
+                        st.submodules.insert(path.to_string());
+                    }
                     push_xy(&mut st, xy, path, old);
                 }
             }
             // XY sub m1 m2 m3 mW h1 h2 h3 path
             "u" => {
-                if let Some(path) = rest.splitn(10, ' ').nth(9) {
+                let mut f = rest.splitn(10, ' ');
+                let _xy = f.next().unwrap_or_default();
+                let sub = f.next().unwrap_or_default();
+                if let Some(path) = f.nth(7) {
+                    if sub.starts_with('S') {
+                        st.submodules.insert(path.to_string());
+                    }
                     st.unstaged.push(change(path, None, ChangeKind::Conflicted));
                 }
             }

@@ -49,6 +49,8 @@ pub struct RepoStatus {
     pub staged: Vec<FileChange>,
     /// Includes untracked and conflicted files.
     pub unstaged: Vec<FileChange>,
+    /// Paths that git status reported as submodules (`S...`).
+    pub submodules: std::collections::HashSet<String>,
 }
 
 impl RepoStatus {

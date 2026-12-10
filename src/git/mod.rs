@@ -395,7 +395,12 @@ pub fn discard(repo: &Path, changes: &[FileChange]) -> GitResult<()> {
     for path in &delete {
         delete_file(repo, path)?;
     }
-    with_paths(repo, &["checkout", "-q"], &from_index)?;
+    let (sub_index, file_index): (Vec<String>, Vec<String>) =
+        from_index.into_iter().partition(|p| now.submodules.contains(p));
+    with_paths(repo, &["checkout", "-q"], &file_index)?;
+    for path in &sub_index {
+        discard_submodule(repo, path)?;
+    }
 
     if !from_head.is_empty() {
         with_paths(repo, &["reset", "-q"], &from_head)?;
@@ -411,8 +416,24 @@ pub fn discard(repo: &Path, changes: &[FileChange]) -> GitResult<()> {
         for path in &remove {
             delete_file(repo, path)?;
         }
-        with_paths(repo, &["checkout", "-q"], &restore)?;
+        let (sub_restore, file_restore): (Vec<String>, Vec<String>) =
+            restore.into_iter().partition(|p| now.submodules.contains(p));
+        with_paths(repo, &["checkout", "-q"], &file_restore)?;
+        for path in &sub_restore {
+            discard_submodule(repo, path)?;
+        }
     }
+    Ok(())
+}
+
+/// Discard working tree and HEAD changes in an initialized submodule.
+fn discard_submodule(repo: &Path, path: &str) -> GitResult<()> {
+    let sub_dir = repo.join(path);
+    if sub_dir.join(".git").exists() {
+        write(&sub_dir, &["reset", "--hard", "-q"]).run()?;
+        write(&sub_dir, &["clean", "-fd", "-q"]).run()?;
+    }
+    write(repo, &["submodule", "update", "--force", "--", path]).network().run()?;
     Ok(())
 }
 
