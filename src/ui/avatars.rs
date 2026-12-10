@@ -1,7 +1,7 @@
 //! Author avatars with Gravatar / GitHub noreply lookup, disk cache, and initials fallback.
 use crate::config::config_dir;
 use egui::{Color32, ColorImage, Context, FontId, Painter, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -9,6 +9,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const MAX_AVATARS: usize = 96;
 
 enum Entry {
     Pending,
@@ -30,6 +31,7 @@ struct FetchResp {
 
 pub struct AvatarCache {
     entries: HashMap<String, Entry>,
+    order: VecDeque<String>,
     in_flight: HashSet<String>,
     tx: Option<Sender<FetchReq>>,
     rx: Receiver<FetchResp>,
@@ -55,6 +57,7 @@ impl Default for AvatarCache {
 
         Self {
             entries: HashMap::new(),
+            order: VecDeque::new(),
             in_flight: HashSet::new(),
             tx: Some(req_tx),
             rx: resp_rx,
@@ -64,6 +67,21 @@ impl Default for AvatarCache {
 }
 
 impl AvatarCache {
+    fn insert_capped(&mut self, key: String, entry: Entry) {
+        if !self.entries.contains_key(&key) {
+            while self.entries.len() >= MAX_AVATARS {
+                let Some(oldest) = self.order.pop_front() else {
+                    break;
+                };
+                if !self.in_flight.contains(&oldest) {
+                    self.entries.remove(&oldest);
+                }
+            }
+            self.order.push_back(key.clone());
+        }
+        self.entries.insert(key, entry);
+    }
+
     pub fn poll(&mut self, ctx: &Context) {
         while let Ok(resp) = self.rx.try_recv() {
             self.in_flight.remove(&resp.key);
@@ -73,9 +91,9 @@ impl AvatarCache {
                     color_img,
                     TextureOptions::LINEAR,
                 );
-                self.entries.insert(resp.key, Entry::Image(handle));
+                self.insert_capped(resp.key, Entry::Image(handle));
             } else {
-                self.entries.insert(resp.key, Entry::Initials);
+                self.insert_capped(resp.key, Entry::Initials);
             }
         }
     }
@@ -92,7 +110,7 @@ impl AvatarCache {
         self.poll(ctx);
         let key = email.trim().to_ascii_lowercase();
         if !key.is_empty() && !self.entries.contains_key(&key) && self.in_flight.len() < 40 {
-            self.entries.insert(key.clone(), Entry::Pending);
+            self.insert_capped(key.clone(), Entry::Pending);
             self.in_flight.insert(key.clone());
             let hash = md5_hex(key.as_bytes());
             let cache_path = self.cache_dir.as_ref().map(|d| d.join(format!("{hash}.png")));

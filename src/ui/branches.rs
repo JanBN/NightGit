@@ -35,10 +35,18 @@ pub enum StatusFilter {
     Unpublished,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum SwitcherMode {
+    #[default]
+    Checkout,
+    Merge,
+}
+
 #[derive(Default)]
 pub struct Switcher {
     query: String,
     cursor: usize,
+    mode: SwitcherMode,
 }
 
 enum Action {
@@ -822,6 +830,15 @@ impl App {
         }
     }
 
+    pub(crate) fn open_merge_switcher(&mut self) {
+        if self.selected().is_some() && self.dialog.is_none() {
+            self.switcher = Some(Switcher {
+                mode: SwitcherMode::Merge,
+                ..Default::default()
+            });
+        }
+    }
+
     /// Type to filter, arrows to move, Enter to switch.
     pub(crate) fn switcher_ui(&mut self, ctx: &egui::Context) {
         let Some(mut switcher) = self.switcher.take() else {
@@ -847,9 +864,13 @@ impl App {
             .show(ctx, |ui| {
             ui.set_width(460.0);
             let p = Palette::of(ui);
+            let hint = match switcher.mode {
+                SwitcherMode::Checkout => "Switch to branch…",
+                SwitcherMode::Merge => "Merge branch into current…",
+            };
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut switcher.query)
-                    .hint_text("Switch to branch…")
+                    .hint_text(hint)
                     .desired_width(f32::INFINITY)
                     .margin(egui::Margin::symmetric(8, 6)),
             );
@@ -862,12 +883,16 @@ impl App {
                 .view
                 .branches
                 .iter()
-                .filter(|b| b.name.to_lowercase().contains(&needle))
+                .filter(|b| {
+                    (switcher.mode != SwitcherMode::Merge || !b.is_current)
+                        && b.name.to_lowercase().contains(&needle)
+                })
                 .collect();
             rows.sort_by_key(|b| (!self.settings.is_favorite_branch(&repo, &b.name), b.is_remote));
             // A last row creates a branch with the typed name.
             let typed = switcher.query.trim().to_owned();
-            let offer_new = crate::ui::dialogs::valid_ref_name(&typed)
+            let offer_new = switcher.mode == SwitcherMode::Checkout
+                && crate::ui::dialogs::valid_ref_name(&typed)
                 && !self.view.branches.iter().any(|b| b.name == typed);
             let total = rows.len() + usize::from(offer_new);
             if up {
@@ -936,12 +961,25 @@ impl App {
                 }
             });
             ui.add_space(Space::XS);
-            ui.label(RichText::new("Enter to switch  ·  Esc to cancel").small().color(p.text_dim));
+            let footer = match switcher.mode {
+                SwitcherMode::Checkout => "Enter to switch  ·  Esc to cancel",
+                SwitcherMode::Merge => "Enter to merge  ·  Esc to cancel",
+            };
+            ui.label(RichText::new(footer).small().color(p.text_dim));
         });
 
         if let Some((name, current)) = picked {
-            if !current {
-                self.request_checkout(name);
+            match switcher.mode {
+                SwitcherMode::Checkout => {
+                    if !current {
+                        self.request_checkout(name);
+                    }
+                }
+                SwitcherMode::Merge => {
+                    if !current {
+                        self.request_merge(name);
+                    }
+                }
             }
         } else if let Some(name) = create {
             self.run_op(repo, Op::CreateBranch { name, start: "HEAD".into() });

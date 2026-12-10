@@ -42,6 +42,15 @@ impl Bulk {
     pub fn running(&self) -> bool {
         self.pending() > 0
     }
+
+    pub fn progress(&self) -> (usize, usize) {
+        let total = self.lines.len();
+        (total.saturating_sub(self.pending()), total)
+    }
+
+    pub fn op(&self) -> BulkOp {
+        self.op
+    }
 }
 
 fn describe(outcome: &Result<Option<PullOutcome>, String>) -> (Tone, String) {
@@ -63,8 +72,16 @@ fn describe(outcome: &Result<Option<PullOutcome>, String>) -> (Tone, String) {
 
 impl App {
     pub(crate) fn start_bulk(&mut self, op: BulkOp) {
+        self.start_bulk_inner(op, true);
+    }
+
+    pub(crate) fn start_bulk_background(&mut self, op: BulkOp) {
+        self.start_bulk_inner(op, false);
+    }
+
+    fn start_bulk_inner(&mut self, op: BulkOp, open: bool) {
         if self.bulk.as_ref().is_some_and(Bulk::running) {
-            if let Some(bulk) = &mut self.bulk {
+            if open && let Some(bulk) = &mut self.bulk {
                 bulk.open = true;
             }
             return;
@@ -98,7 +115,7 @@ impl App {
             lines.push(Line { repo, tone, text: text.into() });
         }
         let run = self.id();
-        self.bulk = Some(Bulk { run, op, lines, open: true });
+        self.bulk = Some(Bulk { run, op, lines, open });
         self.jobs.bulk(run, run_on, op);
     }
 

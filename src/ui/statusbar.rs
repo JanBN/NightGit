@@ -20,6 +20,7 @@ impl App {
         let mut open_conflicts = false;
         let mut go_graph = false;
         let mut bulk_fetch = false;
+        let mut open_bulk = false;
         let mut toggle_console = false;
 
         ui.horizontal(|ui| {
@@ -195,7 +196,33 @@ impl App {
                         .color(p.text_dim),
                 );
 
-                if self.repos.len() > 1
+                if let Some(bulk) = &self.bulk
+                    && bulk.running()
+                {
+                    let (done, total) = bulk.progress();
+                    let label = match bulk.op() {
+                        BulkOp::Fetch => format!("Fetch all {done}/{total}"),
+                        BulkOp::PullFfOnly => format!("Pull all {done}/{total}"),
+                    };
+                    let res = ui
+                        .horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            ui.add(egui::Spinner::new().size(11.0));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(label)
+                                        .font(FontId::proportional(TextSize::SM))
+                                        .color(p.text_dim),
+                                )
+                                .sense(egui::Sense::click()),
+                            )
+                        })
+                        .inner
+                        .on_hover_text("Click to show progress details");
+                    if res.clicked() {
+                        open_bulk = true;
+                    }
+                } else if self.repos.len() > 1
                     && bar_button(ui, Icon::Fetch, "Fetch all", p.text_dim, "Fetch all repositories")
                         .clicked()
                 {
@@ -236,6 +263,9 @@ impl App {
             self.open_conflicts(None);
         } else if go_graph {
             self.go(Page::Graph);
+        }
+        if open_bulk && let Some(bulk) = &mut self.bulk {
+            bulk.open = true;
         }
         if bulk_fetch {
             self.start_bulk(BulkOp::Fetch);

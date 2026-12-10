@@ -3,9 +3,8 @@
 use egui::Color32;
 use std::sync::OnceLock;
 use syntect::easy::HighlightLines;
-use syntect::highlighting::Theme;
+use syntect::highlighting::{Theme, ThemeSet};
 use syntect::parsing::{SyntaxReference, SyntaxSet};
-use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
 
 /// (end byte offset, color) runs covering one line.
 pub type Spans = Vec<(usize, Color32)>;
@@ -17,29 +16,38 @@ const MAX_LINE: usize = 1_500;
 
 fn syntaxes() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
-    SET.get_or_init(two_face::syntax::extra_newlines)
+    SET.get_or_init(SyntaxSet::load_defaults_newlines)
 }
 
 fn theme(dark: bool) -> &'static Theme {
-    static SET: OnceLock<EmbeddedLazyThemeSet> = OnceLock::new();
-    SET.get_or_init(two_face::theme::extra).get(if dark {
-        EmbeddedThemeName::OneHalfDark
-    } else {
-        EmbeddedThemeName::InspiredGithub
-    })
+    static SET: OnceLock<ThemeSet> = OnceLock::new();
+    let set = SET.get_or_init(ThemeSet::load_defaults);
+    let name = if dark { "base16-ocean.dark" } else { "InspiredGitHub" };
+    set.themes
+        .get(name)
+        .or_else(|| set.themes.values().next())
+        .expect("syntect default themes are non-empty")
 }
 
 fn syntax_for(path: &str, first_line: &str) -> Option<&'static SyntaxReference> {
     let set = syntaxes();
     let name = path.rsplit('/').next().unwrap_or(path);
     let extension = name.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
-    // Project files of .NET and friends are XML.
+    // Map common extensions not in syntect's default set to close equivalents.
     let extension = match extension.as_str() {
         "csproj" | "vbproj" | "fsproj" | "props" | "targets" | "config" | "xaml" | "resx" => "xml",
+        "ts" | "tsx" | "jsx" | "mjs" | "cjs" => "js",
+        "toml" => "yaml",
         other => other,
+    };
+    let name_fallback = if name.eq_ignore_ascii_case("Dockerfile") {
+        "sh"
+    } else {
+        extension
     };
     set.find_syntax_by_extension(name)
         .or_else(|| set.find_syntax_by_extension(extension))
+        .or_else(|| set.find_syntax_by_extension(name_fallback))
         .or_else(|| set.find_syntax_by_first_line(first_line))
         .filter(|s| s.name != "Plain Text")
 }

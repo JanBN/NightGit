@@ -2517,7 +2517,8 @@ impl App {
             painter.line_segment([pos2(x, rect.center().y), pos2(x + 9.0, rect.center().y)], line);
             rect.min.x += 20.0;
         }
-        let card = rect.shrink2(vec2(2.0, 1.5));
+        let single_line = rect.height() < 34.0;
+        let card = rect.shrink2(vec2(2.0, if single_line { 1.5 } else { 2.0 }));
         if selected {
             painter.rect_filled(card, Radius::MD, p.selected);
             painter.rect_stroke(
@@ -2525,7 +2526,7 @@ impl App {
                 Radius::MD,
                 Stroke::new(
                     1.0,
-                    p.accent.gamma_multiply(if multi_selected { 0.65 } else { 0.35 }),
+                    p.accent.gamma_multiply(if multi_selected { 0.65 } else { 0.40 }),
                 ),
                 StrokeKind::Inside,
             );
@@ -2544,7 +2545,23 @@ impl App {
                 StrokeKind::Inside,
             );
         } else if hover {
-            painter.rect_filled(card, Radius::MD, p.hover.gamma_multiply(0.75));
+            painter.rect_filled(card, Radius::MD, p.hover.gamma_multiply(0.80));
+            if !child {
+                painter.rect_stroke(
+                    card,
+                    Radius::MD,
+                    Stroke::new(1.0, p.border.gamma_multiply(0.65)),
+                    StrokeKind::Inside,
+                );
+            }
+        } else if !child {
+            painter.rect_filled(card, Radius::MD, p.raised.gamma_multiply(0.55));
+            painter.rect_stroke(
+                card,
+                Radius::MD,
+                Stroke::new(1.0, p.border.gamma_multiply(0.45)),
+                StrokeKind::Inside,
+            );
         }
         let Some(state) = self.repos.get(path) else {
             return (None, None);
@@ -2564,7 +2581,6 @@ impl App {
             p.text_dim.gamma_multiply(0.35)
         };
 
-        let single_line = rect.height() < 34.0;
         if single_line {
             let cy = card.center().y;
             let mut right = card.right() - 8.0;

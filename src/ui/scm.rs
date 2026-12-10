@@ -18,6 +18,7 @@ enum Action {
     StashDialog,
     Go(Page),
     Switcher,
+    MergeSwitcher,
     Reflog,
 }
 
@@ -129,6 +130,7 @@ impl App {
                     item(ui, "Stash with options…", can_write, Action::StashDialog);
                     ui.separator();
                     item(ui, "Switch branch…  (Ctrl+Shift+B)", true, Action::Switcher);
+                    item(ui, "Merge branch into current…", state.operation.is_none(), Action::MergeSwitcher);
                     item(ui, "Manage branches", true, Action::Go(Page::Branches));
                     item(ui, "Remotes and tags", true, Action::Go(Page::Remotes));
                     item(ui, "Reflog", true, Action::Reflog);
@@ -176,14 +178,14 @@ impl App {
         });
         ui.add_space(2.0);
 
-        // Fetch / Pull / Push / Stash.
+        // Fetch / Pull / Push / Stash / Merge.
         let running = |op: fn(&Op) -> bool| {
             state.net.as_ref().is_some_and(op) || state.task.as_ref().is_some_and(op)
         };
         let publish = status.upstream.is_none() && !status.detached;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let width = (ui.available_width() - 12.0) / 4.0;
+            let width = (ui.available_width() - 16.0) / 5.0;
 
             let enabled = state.allows(&Op::Fetch);
             ui.add_enabled_ui(enabled || running(|o| matches!(o, Op::Fetch)), |ui| {
@@ -237,6 +239,15 @@ impl App {
                             action = Some(Action::Go(Page::Stashes));
                         }
                     });
+                }
+            });
+
+            let busy = running(|o| matches!(o, Op::Merge { .. }));
+            let enabled = state.task.is_none() && state.operation.is_none() && !status.head.is_empty();
+            ui.add_enabled_ui(enabled || busy, |ui| {
+                let r = widgets::tool_button(ui, width, Icon::Branch, "Merge", 0, busy);
+                if r.on_hover_text("Merge branch into current").clicked() && enabled {
+                    action = Some(Action::MergeSwitcher);
                 }
             });
         });
@@ -650,6 +661,7 @@ impl App {
             Some(Action::StashDialog) => self.new_stash(),
             Some(Action::Go(page)) => self.go(page),
             Some(Action::Switcher) => self.open_switcher(),
+            Some(Action::MergeSwitcher) => self.open_merge_switcher(),
             Some(Action::Reflog) => self.open_reflog(),
             None => {}
         }

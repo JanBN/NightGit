@@ -109,6 +109,7 @@ pub(crate) struct View {
     pub search: String,
     log_generation: u64,
     pub log_loading: bool,
+    pub log_loading_since: Option<Instant>,
     log_again: bool,
     pub log_loaded: bool,
     pub log_error: Option<String>,
@@ -365,6 +366,9 @@ impl App {
             app.select(&cc.egui_ctx, path);
         }
         app.refresh_all();
+        if !app.repos.is_empty() {
+            app.start_bulk_background(crate::git::BulkOp::Fetch);
+        }
         if let Some(arg) = std::env::args_os().nth(1) {
             app.jobs.add_repo(PathBuf::from(arg), true);
         }
@@ -586,6 +590,7 @@ impl App {
         let generation = self.id();
         self.view.log_generation = generation;
         self.view.log_loading = true;
+        self.view.log_loading_since.get_or_insert_with(Instant::now);
         self.view.log_again = false;
         self.jobs
             .log(repo, self.view.log_options.clone(), generation);
@@ -1074,6 +1079,7 @@ impl App {
                     return;
                 }
                 self.view.log_loading = false;
+                self.view.log_loading_since = None;
                 self.view.log_loaded = true;
                 match result {
                     Ok(commits) => {
@@ -1680,7 +1686,9 @@ impl App {
             let b = settings.binding(action);
             ctx.input_mut(|i| i.consume_key(b.modifiers, b.key))
         };
-        if hit(&self.settings, ShortcutAction::CommandPalette) {
+        if hit(&self.settings, ShortcutAction::CommandPalette)
+            || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F1))
+        {
             self.open_command_palette();
         }
         if hit(&self.settings, ShortcutAction::QuickOpenFile) {

@@ -380,7 +380,13 @@ impl App {
                     self.graph_action(&ctx, crate::graph::GraphAction::SelectCommit(hash));
                 }
                 if self.view.log_loading {
-                    ui.add(egui::Spinner::new().size(14.0));
+                    const SPINNER_DELAY: std::time::Duration = std::time::Duration::from_millis(1500);
+                    let elapsed = self.view.log_loading_since.map_or(SPINNER_DELAY, |t| t.elapsed());
+                    if elapsed >= SPINNER_DELAY {
+                        ui.add(egui::Spinner::new().size(14.0));
+                    } else {
+                        ui.ctx().request_repaint_after(SPINNER_DELAY - elapsed);
+                    }
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -136,6 +136,10 @@ impl GraphView {
     }
     /// Replace data. `head` = full HEAD hash, `uncommitted` = changed file count (0 hides the row).
     pub fn set_data(&mut self, commits: Vec<Commit>, head: &str, uncommitted: usize) {
+        if self.commits == commits && self.head == head && self.uncommitted == uncommitted {
+            self.load_more_sent = false;
+            return;
+        }
         let row_h = self.row_h();
         let current_match = self.found.get(self.current).map(|&i| self.commits[i].hash.clone());
         // Remember which commit is at the top, so new commits above do not shift the view.

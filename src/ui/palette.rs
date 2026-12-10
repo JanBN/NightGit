@@ -22,6 +22,7 @@ enum CmdKind {
     Op(Op),
     StashDialog,
     SwitchBranch,
+    MergeBranch,
     SearchInFiles,
     WorkOverview,
     SwitchRepo,
@@ -104,6 +105,7 @@ impl App {
             CmdItem { label: "Work in Progress (all repositories)".into(), shortcut: None, kind: CmdKind::WorkOverview },
             CmdItem { label: "Search in Files…".into(), shortcut: Some(ShortcutAction::SearchInFiles), kind: CmdKind::SearchInFiles },
             CmdItem { label: "Switch Branch…".into(), shortcut: Some(ShortcutAction::SwitchBranch), kind: CmdKind::SwitchBranch },
+            CmdItem { label: "Git: Merge Branch into Current…".into(), shortcut: None, kind: CmdKind::MergeBranch },
             CmdItem { label: "Switch Repository…".into(), shortcut: Some(ShortcutAction::QuickSwitchRepo), kind: CmdKind::SwitchRepo },
             CmdItem { label: "Refresh Repository".into(), shortcut: Some(ShortcutAction::Refresh), kind: CmdKind::Refresh },
             CmdItem { label: "Toggle Repositories Sidebar".into(), shortcut: Some(ShortcutAction::ToggleRepos), kind: CmdKind::ToggleRepos },
@@ -337,6 +339,7 @@ impl App {
                 }
                 CmdKind::StashDialog => self.new_stash(),
                 CmdKind::SwitchBranch => self.open_switcher(),
+                CmdKind::MergeBranch => self.open_merge_switcher(),
                 CmdKind::SearchInFiles => self.open_search(),
                 CmdKind::WorkOverview => self.open_work(),
                 CmdKind::SwitchRepo => {

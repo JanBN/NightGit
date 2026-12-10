@@ -73,7 +73,7 @@ pub struct GitRef {
     pub kind: RefKind,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Commit {
     pub hash: String,
     pub parents: Vec<String>,
