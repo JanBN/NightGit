@@ -461,6 +461,34 @@ pub fn text_line(
     painter.galley(pos, galley, Color32::PLACEHOLDER);
 }
 
+/// Paint a crisp, thick vertical arrow centered at `center`.
+pub fn paint_arrow(
+    painter: &Painter,
+    center: Pos2,
+    up: bool,
+    size: f32,
+    stroke_w: f32,
+    color: Color32,
+) {
+    let s = Stroke::new(stroke_w, color);
+    let h = size * 0.5;
+    let w = size * 0.38;
+    let (tip_y, tail_y, head_y) = if up {
+        (center.y - h, center.y + h, center.y - h + w)
+    } else {
+        (center.y + h, center.y - h, center.y + h - w)
+    };
+    painter.line_segment([pos2(center.x, tail_y), pos2(center.x, tip_y)], s);
+    painter.add(Shape::line(
+        vec![
+            pos2(center.x - w, head_y),
+            pos2(center.x, tip_y),
+            pos2(center.x + w, head_y),
+        ],
+        s,
+    ));
+}
+
 /// Rounded counter pill whose right edge is at `right`; returns its width.
 pub fn badge(
     painter: &Painter,
@@ -475,6 +503,51 @@ pub fn badge(
     let rect = Rect::from_min_size(pos2(right - width, center_y - 8.5), vec2(width, 17.0));
     painter.rect_filled(rect, 8.5, fill);
     painter.galley(rect.center() - galley.size() / 2.0, galley, fg);
+    width
+}
+
+/// Rounded sync pill (`ahead` / `behind`) with bigger, thicker vector arrows; right edge at `right`.
+pub fn sync_badge(
+    painter: &Painter,
+    right: f32,
+    center_y: f32,
+    ahead: usize,
+    behind: usize,
+    fill: Color32,
+    fg: Color32,
+) -> f32 {
+    let font = crate::ui::fonts::semibold(TextSize::XS);
+    let ahead_g = (ahead > 0).then(|| painter.layout_no_wrap(ahead.to_string(), font.clone(), fg));
+    let behind_g = (behind > 0).then(|| painter.layout_no_wrap(behind.to_string(), font, fg));
+    let arrow_w = 8.0;
+    let arrow_gap = 2.5;
+    let pair_gap = 5.0;
+    let mut content_w = 0.0;
+    if let Some(g) = &ahead_g {
+        content_w += arrow_w + arrow_gap + g.size().x;
+    }
+    if let Some(g) = &behind_g {
+        if content_w > 0.0 {
+            content_w += pair_gap;
+        }
+        content_w += arrow_w + arrow_gap + g.size().x;
+    }
+    let width = (content_w + 12.0).max(19.0);
+    let rect = Rect::from_min_size(pos2(right - width, center_y - 8.5), vec2(width, 17.0));
+    painter.rect_filled(rect, 8.5, fill);
+    let mut x = rect.center().x - content_w * 0.5;
+    if let Some(g) = ahead_g {
+        paint_arrow(painter, pos2(x + arrow_w * 0.5, rect.center().y), true, 9.5, 1.8, fg);
+        x += arrow_w + arrow_gap;
+        let w = g.size().x;
+        painter.galley(pos2(x, rect.center().y - g.size().y * 0.5), g, fg);
+        x += w + pair_gap;
+    }
+    if let Some(g) = behind_g {
+        paint_arrow(painter, pos2(x + arrow_w * 0.5, rect.center().y), false, 9.5, 1.8, fg);
+        x += arrow_w + arrow_gap;
+        painter.galley(pos2(x, rect.center().y - g.size().y * 0.5), g, fg);
+    }
     width
 }
 

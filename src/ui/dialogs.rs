@@ -11,8 +11,8 @@ use crate::github::{
     api::{GhCreatePrRequest, GhRepoInfo},
 };
 use crate::git::{
-    self, CommitOptions, GitResult, MergeMode, MergeOptions, MergePreview, Remote, StashOptions,
-    WorktreeTarget,
+    self, CommitOptions, GitResult, MergeMode, MergeOptions, MergePreview, PurgeProgress, Remote,
+    StashOptions, WorktreeTarget,
 };
 use crate::model::{ChangeKind, FileChange, ResetMode};
 use crate::theme::Palette;
@@ -22,6 +22,8 @@ use crate::ui::toasts::ToastKind;
 use crate::ui::worktrees::suggested_path;
 use egui::{Key, RichText, vec2};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// A branch offered for deletion by "Clean up".
 pub struct Cleanup {
@@ -85,6 +87,12 @@ pub enum Dialog {
         op: Op,
     },
     Discard { repo: PathBuf, changes: Vec<FileChange> },
+    PurgeAndIgnore { repo: PathBuf, patterns: Vec<String> },
+    PurgeProgress {
+        patterns: Vec<String>,
+        progress: Arc<Mutex<PurgeProgress>>,
+        cancel: Arc<AtomicBool>,
+    },
     DeleteBranch { repo: PathBuf, name: String, force: bool },
     NewBranch { repo: PathBuf, start: String, name: String, switch: bool },
     RenameBranch { repo: PathBuf, old: String, name: String },
@@ -359,6 +367,12 @@ impl Dialog {
                 if changes.len() == 1 { "Discard" } else { "Discard all" },
                 true,
             ),
+            Dialog::PurgeAndIgnore { patterns, .. } => (
+                "Delete from Git, disk & history?",
+                if patterns.len() == 1 { "Delete & ignore" } else { "Delete all & ignore" },
+                true,
+            ),
+            Dialog::PurgeProgress { .. } => ("Purging from Git & history…", "Cancel", true),
             Dialog::DeleteBranch { force, .. } => ("Delete branch", "Delete", *force),
             Dialog::NewBranch { switch: true, .. } => {
                 ("Create branch", "Create and checkout", false)
@@ -454,6 +468,28 @@ fn folder_input(ui: &mut egui::Ui, value: &mut String, hint: &'static str) -> (b
 
 fn note(ui: &mut egui::Ui, text: impl Into<String>, color: egui::Color32) {
     ui.add(egui::Label::new(RichText::new(text.into()).color(color)).wrap());
+}
+
+/// What choosing `mode` does to the current branch, in plain words.
+fn merge_mode_help(mode: MergeMode) -> &'static str {
+    match mode {
+        MergeMode::Default => {
+            "If your branch has no commits of its own, it just moves forward to the merged \
+             one (no new commit). Otherwise a merge commit joins the two histories."
+        }
+        MergeMode::NoFastForward => {
+            "A merge commit is created even when moving forward would be enough, so the \
+             history keeps showing that a branch was merged here."
+        }
+        MergeMode::FastForwardOnly => {
+            "Your branch only moves forward. If both branches have their own commits, \
+             nothing is merged."
+        }
+        MergeMode::Squash => {
+            "All incoming changes are staged as one set and you commit them yourself. The \
+             original commits and the link to the merged branch are not kept in history."
+        }
+    }
 }
 
 fn field(ui: &mut egui::Ui, label: &str) {
@@ -764,6 +800,66 @@ impl App {
                         },
                     );
                 }
+                Dialog::PurgeAndIgnore { patterns, .. } => {
+                    ui.add(
+                        egui::Label::new(
+                            "This permanently deletes the selected item(s) from disk, removes them \
+                             from the Git index and all commits/tags in history, and adds them to \
+                             .gitignore.",
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(Space::XS);
+                    note(
+                        ui,
+                        "Rewrites Git history across all branches and tags. Cannot be undone, and \
+                         requires a force-push if already pushed.",
+                        p.deleted,
+                    );
+                    ui.add_space(Space::SM);
+                    egui::ScrollArea::vertical().max_height(180.0).show_rows(
+                        ui,
+                        18.0,
+                        patterns.len(),
+                        |ui, range| {
+                            for pat in &patterns[range] {
+                                ui.add(
+                                    egui::Label::new(RichText::new(pat).color(p.text_dim))
+                                        .truncate(),
+                                );
+                            }
+                        },
+                    );
+                }
+                Dialog::PurgeProgress { patterns, progress, .. } => {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+                    let snap = progress.lock().map(|g| g.clone()).unwrap_or_default();
+                    let label = if snap.cancelling {
+                        "Cancelling…".to_owned()
+                    } else if snap.stage.is_empty() {
+                        "Starting…".to_owned()
+                    } else {
+                        snap.stage
+                    };
+                    ui.add(egui::Label::new(label).wrap());
+                    ui.add_space(Space::SM);
+                    let bar = if snap.total > 0 {
+                        let frac = (snap.current as f32 / snap.total as f32).clamp(0.0, 1.0);
+                        egui::ProgressBar::new(frac).show_percentage().animate(true)
+                    } else {
+                        egui::ProgressBar::new(0.0).animate(true)
+                    };
+                    ui.add(bar);
+                    if !patterns.is_empty() {
+                        ui.add_space(Space::SM);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(patterns.join(", ")).color(p.text_dim),
+                            )
+                            .truncate(),
+                        );
+                    }
+                }
                 Dialog::DeleteBranch { name, force, .. } => {
                     ui.add(egui::Label::new(format!("Delete the local branch {name}?")).wrap());
                     ui.checkbox(force, "Force delete, even if it is not fully merged").pointer();
@@ -817,10 +913,18 @@ impl App {
                     ] {
                         ui.radio_value(&mut options.mode, mode, label).pointer();
                     }
+                    note(ui, merge_mode_help(options.mode), p.text_dim);
+                    ui.add_space(Space::SM);
                     let commits =
                         !matches!(options.mode, MergeMode::Squash | MergeMode::FastForwardOnly);
                     ui.add_enabled_ui(commits, |ui| {
                         ui.checkbox(&mut options.no_commit, "Stop before committing").pointer();
+                        if commits && options.no_commit {
+                            let text = "The merge is prepared and staged, but you create the commit \
+                                        yourself after checking the result. A fast-forward has no \
+                                        commit to stop at, so it still happens right away.";
+                            note(ui, text, p.text_dim);
+                        }
                         ui.add(
                             egui::TextEdit::singleline(message)
                                 .hint_text("Merge commit message (optional)")
@@ -1468,23 +1572,39 @@ impl App {
             }
 
             ui.add_space(Space::LG);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                ui.spacing_mut().button_padding = vec2(14.0, 6.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let fill = if danger { p.danger_fill } else { p.accent_fill };
-                    let button = egui::Button::new(
-                        RichText::new(action).color(p.accent_text).font(semibold(TextSize::MD)),
-                    )
-                    .fill(fill)
-                    .stroke(egui::Stroke::NONE)
-                    .min_size(vec2(96.0, 32.0));
-                    confirmed |= ui.add_enabled(can_confirm, button).clicked();
-                    cancelled = ui
-                        .add(egui::Button::new("Cancel").min_size(vec2(84.0, 32.0)))
-                        .clicked();
+            if let Dialog::PurgeProgress { progress, cancel, .. } = &mut dialog {
+                let cancelling = progress.lock().is_ok_and(|g| g.cancelling);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let text = if cancelling { "Cancelling…" } else { "Cancel" };
+                        let btn = egui::Button::new(text).min_size(vec2(96.0, 32.0));
+                        if ui.add_enabled(!cancelling, btn).clicked() {
+                            cancel.store(true, Ordering::Relaxed);
+                            if let Ok(mut g) = progress.lock() {
+                                g.cancelling = true;
+                            }
+                        }
+                    });
                 });
-            });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.spacing_mut().button_padding = vec2(14.0, 6.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let fill = if danger { p.danger_fill } else { p.accent_fill };
+                        let button = egui::Button::new(
+                            RichText::new(action).color(p.accent_text).font(semibold(TextSize::MD)),
+                        )
+                        .fill(fill)
+                        .stroke(egui::Stroke::NONE)
+                        .min_size(vec2(96.0, 32.0));
+                        confirmed |= ui.add_enabled(can_confirm, button).clicked();
+                        cancelled = ui
+                            .add(egui::Button::new("Cancel").min_size(vec2(84.0, 32.0)))
+                            .clicked();
+                    });
+                });
+            }
         });
 
         if browse {
@@ -1506,7 +1626,9 @@ impl App {
         }
         if confirmed {
             self.apply_dialog(ctx, dialog);
-        } else if !cancelled && !modal.should_close() {
+        } else if matches!(dialog, Dialog::PurgeProgress { .. })
+            || (!cancelled && !modal.should_close())
+        {
             self.dialog = Some(dialog);
         }
     }
@@ -1570,6 +1692,20 @@ impl App {
             }
             Dialog::Confirm { repo, op, .. } => self.run_op(repo, op),
             Dialog::Discard { repo, changes } => self.run_op(repo, Op::Discard(changes)),
+            Dialog::PurgeAndIgnore { repo, patterns } => {
+                let progress = Arc::new(Mutex::new(PurgeProgress::default()));
+                let cancel = Arc::new(AtomicBool::new(false));
+                self.run_op(
+                    repo,
+                    Op::PurgeAndIgnore {
+                        patterns: patterns.clone(),
+                        progress: Arc::clone(&progress),
+                        cancel: Arc::clone(&cancel),
+                    },
+                );
+                self.dialog = Some(Dialog::PurgeProgress { patterns, progress, cancel });
+            }
+            Dialog::PurgeProgress { .. } => {}
             Dialog::DeleteBranch { repo, name, force } => {
                 self.run_op(repo, Op::DeleteBranch { name, force })
             }

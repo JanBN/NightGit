@@ -356,6 +356,283 @@ pub fn add_to_gitignore(repo: &Path, patterns: &[String]) -> GitResult<()> {
     std::fs::write(&path, content).map_err(|e| format!("Failed to write .gitignore: {e}"))
 }
 
+/// Progress state for [`purge_from_history_and_gitignore_with_progress`].
+#[derive(Clone, Debug, Default)]
+pub struct PurgeProgress {
+    pub stage: String,
+    pub current: usize,
+    pub total: usize,
+    pub cancelling: bool,
+}
+
+fn set_purge_stage(
+    progress: &std::sync::Arc<std::sync::Mutex<PurgeProgress>>,
+    stage: impl Into<String>,
+    current: usize,
+    total: usize,
+) {
+    if let Ok(mut p) = progress.lock() {
+        p.stage = stage.into();
+        p.current = current;
+        p.total = total;
+    }
+}
+
+fn parse_filter_branch_progress(line: &str) -> Option<(usize, usize)> {
+    // Format: "Rewrite <hash> (<current>/<total>) (...)"
+    let rest = line.strip_prefix("Rewrite ")?;
+    let open = rest.find('(')?;
+    let after = &rest[open + 1..];
+    let close = after.find(')')?;
+    let (cur, tot) = after[..close].split_once('/')?;
+    Some((cur.trim().parse().ok()?, tot.trim().parse().ok()?))
+}
+
+struct TempRewriteDir(PathBuf);
+
+impl Drop for TempRewriteDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Remove `patterns` from the index, disk, and all Git history (commits/tags),
+/// then append them to `.gitignore`.
+pub fn purge_from_history_and_gitignore(repo: &Path, patterns: &[String]) -> GitResult<()> {
+    let progress = std::sync::Arc::new(std::sync::Mutex::new(PurgeProgress::default()));
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    purge_from_history_and_gitignore_with_progress(repo, patterns, &progress, &cancel)
+}
+
+/// Same as [`purge_from_history_and_gitignore`], reporting live progress and
+/// supporting cancellation while `git filter-branch` runs.
+pub fn purge_from_history_and_gitignore_with_progress(
+    repo: &Path,
+    patterns: &[String],
+    progress: &std::sync::Arc<std::sync::Mutex<PurgeProgress>>,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> GitResult<()> {
+    use std::io::{BufRead, BufReader};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let mut seen = HashSet::new();
+    let mut clean_paths = Vec::new();
+    for raw in patterns {
+        let rel = raw.replace('\\', "/").trim_end_matches('/').to_owned();
+        if rel.is_empty() || rel == ".gitignore" || !seen.insert(rel.clone()) {
+            continue;
+        }
+        let safe = Path::new(&rel)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+        if !safe {
+            return Err(format!("Refusing unsafe path: {rel}"));
+        }
+        clean_paths.push(rel);
+    }
+    if clean_paths.is_empty() {
+        return Ok(());
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled by user.".into());
+    }
+
+    // 1. Remove from index and working tree on disk.
+    set_purge_stage(progress, "Removing from index and disk…", 0, 0);
+    write(repo, &["rm", "--cached", "--ignore-unmatch", "-r", "--"])
+        .args(&clean_paths)
+        .run()?;
+    for rel in &clean_paths {
+        let full = repo.join(rel);
+        if full.symlink_metadata().is_ok() {
+            let res = if full.is_dir() {
+                std::fs::remove_dir_all(&full)
+            } else {
+                std::fs::remove_file(&full)
+            };
+            res.map_err(|e| format!("Failed to delete {rel}: {e}"))?;
+        }
+    }
+
+    // 2. Rewrite Git history if the repository already has commits.
+    if read(repo, &["rev-parse", "--verify", "HEAD"]).run().is_ok() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled by user.".into());
+        }
+
+        let dirty = !read(repo, &["status", "--porcelain"]).run()?.text().trim().is_empty();
+        if dirty {
+            set_purge_stage(progress, "Stashing other uncommitted changes…", 0, 0);
+            write(
+                repo,
+                &[
+                    "stash",
+                    "push",
+                    "--include-untracked",
+                    "-m",
+                    "nightgit: temporary stash before history purge",
+                ],
+            )
+            .run()?;
+        }
+
+        let quoted: Vec<String> = clean_paths
+            .iter()
+            .map(|p| format!("'{}'", p.replace('\'', "'\\''")))
+            .collect();
+        let index_filter = format!("git rm --cached --ignore-unmatch -r -- {}", quoted.join(" "));
+
+        // Place filter-branch's temp directory outside the working tree so the file
+        // watcher never sees ".git-rewrite/map/*" as 100+ untracked files.
+        let temp_dir = std::env::temp_dir().join(format!(
+            "nightgit-rewrite-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let rewrite_guard = TempRewriteDir(temp_dir.clone());
+        let temp_dir_arg = temp_dir.to_string_lossy().replace('\\', "/");
+
+        set_purge_stage(progress, "Rewriting Git history…", 0, 0);
+        let mut child = Command::new("git")
+            .current_dir(repo)
+            .args([
+                "-c",
+                "core.quotepath=false",
+                "-c",
+                "color.ui=false",
+                "filter-branch",
+                "-d",
+                &temp_dir_arg,
+                "--force",
+                "--index-filter",
+                &index_filter,
+                "--prune-empty",
+                "--tag-name-filter",
+                "cat",
+                "--",
+                "--branches",
+                "--tags",
+            ])
+            .env("FILTER_BRANCH_SQUELCH_WARNING", "1")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to start git filter-branch: {e}"))?;
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let err_buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+
+        let prog_out = std::sync::Arc::clone(progress);
+        let out_handle = std::thread::spawn(move || {
+            let Some(out) = stdout else { return };
+            let mut reader = BufReader::new(out);
+            let mut buf = Vec::new();
+            while reader.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
+                let text = String::from_utf8_lossy(&buf);
+                for seg in text.split('\r') {
+                    let line = seg.trim();
+                    if let Some((cur, tot)) = parse_filter_branch_progress(line) {
+                        set_purge_stage(
+                            &prog_out,
+                            format!("Rewriting history ({cur}/{tot} commits)…"),
+                            cur,
+                            tot,
+                        );
+                    }
+                }
+                buf.clear();
+            }
+        });
+
+        let err_buf_clone = std::sync::Arc::clone(&err_buf);
+        let err_handle = std::thread::spawn(move || {
+            let Some(err) = stderr else { return };
+            let mut reader = BufReader::new(err);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                if let Ok(mut b) = err_buf_clone.lock() {
+                    b.push_str(&line);
+                }
+                line.clear();
+            }
+        });
+
+        let mut was_cancelled = false;
+        let status = loop {
+            if cancel.load(Ordering::Relaxed) {
+                was_cancelled = true;
+                let _ = child.kill();
+                break child.wait();
+            }
+            match child.try_wait() {
+                Ok(Some(s)) => break Ok(s),
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+                Err(e) => break Err(e),
+            }
+        };
+
+        let _ = out_handle.join();
+        let _ = err_handle.join();
+        drop(rewrite_guard);
+
+        if was_cancelled {
+            if dirty {
+                let _ = write(repo, &["stash", "pop"]).run();
+            }
+            return Err("Cancelled by user.".into());
+        }
+
+        let filter_res = match status {
+            Ok(s) if s.success() => Ok(()),
+            Ok(s) => {
+                let msg = err_buf.lock().map(|b| b.trim().to_owned()).unwrap_or_default();
+                Err(if msg.is_empty() {
+                    format!("git filter-branch failed with exit code {:?}", s.code())
+                } else {
+                    msg
+                })
+            }
+            Err(e) => Err(format!("git filter-branch failed: {e}")),
+        };
+
+        if dirty {
+            set_purge_stage(progress, "Restoring stashed changes…", 0, 0);
+            let pop_res = write(repo, &["stash", "pop"]).run();
+            filter_res?;
+            pop_res?;
+        } else {
+            filter_res?;
+        }
+
+        set_purge_stage(progress, "Cleaning up unreachable objects…", 0, 0);
+        let orig_refs =
+            read(repo, &["for-each-ref", "--format=%(refname)", "refs/original/"]).run()?;
+        for r in orig_refs.text().lines().map(str::trim).filter(|l| !l.is_empty()) {
+            write(repo, &["update-ref", "-d", r]).run()?;
+        }
+        write(repo, &["reflog", "expire", "--expire=now", "--all"]).run()?;
+        write(repo, &["gc", "--prune=now"]).run()?;
+    }
+
+    // 3. Add patterns to .gitignore so they stay ignored.
+    set_purge_stage(progress, "Updating .gitignore…", 0, 0);
+    add_to_gitignore(repo, patterns)
+}
+
 /// Throw away working tree changes (deletes untracked files).
 ///
 /// A file with unstaged changes goes back to its staged version. A change that

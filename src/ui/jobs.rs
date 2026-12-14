@@ -20,6 +20,7 @@ use crate::model::*;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 /// A write operation on a repository.
@@ -33,6 +34,11 @@ pub enum Op {
     UnstageAllAmend,
     Discard(Vec<FileChange>),
     AddToGitignore(Vec<String>),
+    PurgeAndIgnore {
+        patterns: Vec<String>,
+        progress: Arc<Mutex<git::PurgeProgress>>,
+        cancel: Arc<AtomicBool>,
+    },
     Commit {
         message: String,
         amend: bool,
@@ -192,6 +198,7 @@ impl Op {
             Op::Unstage(_) | Op::UnstageAll | Op::UnstageAmend(_) | Op::UnstageAllAmend => "Unstage",
             Op::Discard(_) => "Discard",
             Op::AddToGitignore(_) => "Add to .gitignore",
+            Op::PurgeAndIgnore { .. } => "Purge from Git & .gitignore",
             Op::Commit { .. } => "Commit",
             Op::Sync => "Sync",
             Op::UndoCommit => "Undo last commit",
@@ -262,6 +269,13 @@ impl Op {
                     format!("Added {} to .gitignore", p[0])
                 } else {
                     format!("Added {} entries to .gitignore", p.len())
+                }
+            }
+            Op::PurgeAndIgnore { patterns: p, .. } => {
+                if p.len() == 1 {
+                    format!("Purged {} from Git, disk & history", p[0])
+                } else {
+                    format!("Purged {} entries from Git, disk & history", p.len())
                 }
             }
             Op::Commit { amend: true, .. } => "Commit amended".into(),
@@ -377,6 +391,14 @@ impl Op {
             Op::UnstageAllAmend => quiet(git::unstage_all_amend(repo)),
             Op::Discard(c) => quiet(git::discard(repo, c)),
             Op::AddToGitignore(p) => quiet(git::add_to_gitignore(repo, p)),
+            Op::PurgeAndIgnore { patterns, progress, cancel } => {
+                quiet(git::purge_from_history_and_gitignore_with_progress(
+                    repo,
+                    patterns,
+                    progress,
+                    cancel,
+                ))
+            }
             Op::Commit { message, amend, stage_all, options, .. } => {
                 if *stage_all {
                     git::stage_all(repo)?;
@@ -1121,6 +1143,13 @@ impl Jobs {
     pub fn open_tool(&self, tool: Tool, repo: PathBuf) {
         self.spawn(move |reply| {
             let result = guard(|| crate::launcher::open(tool, &repo));
+            reply.send(Msg::ToolOpened(tool, result));
+        });
+    }
+
+    pub fn open_path_in_tool(&self, tool: Tool, path: PathBuf) {
+        self.spawn(move |reply| {
+            let result = guard(|| crate::launcher::open_path(tool, &path));
             reply.send(Msg::ToolOpened(tool, result));
         });
     }

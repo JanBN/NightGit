@@ -35,6 +35,13 @@ impl Tool {
             Self::Explorer => "Explorer",
         }
     }
+
+    pub fn is_editor(self) -> bool {
+        matches!(
+            self,
+            Self::VsCode | Self::VsCodeInsiders | Self::Cursor | Self::Antigravity | Self::AntigravityIde
+        )
+    }
 }
 
 const ALL: [Tool; 8] = [
@@ -63,6 +70,19 @@ pub fn open(tool: Tool, repo: &Path) -> Result<(), String> {
     }
     let missing = || format!("{} was not found on this computer.", tool.label());
     match plan(tool, &repo, find(tool), find_wt()).ok_or_else(missing)? {
+        Launch::Process { program, args } => spawn(&program, &args),
+        Launch::Shell { verb, file, dir } => shell_execute(verb, &file, &dir),
+    }
+    .map_err(|e| format!("Cannot start {}: {e}", tool.label()))
+}
+
+pub fn open_path(tool: Tool, path: &Path) -> Result<(), String> {
+    let abs = std::path::absolute(path).map_err(|e| e.to_string())?;
+    if !abs.exists() {
+        return Err(format!("Path not found: {}", abs.display()));
+    }
+    let missing = || format!("{} was not found on this computer.", tool.label());
+    match plan(tool, &abs, find(tool), find_wt()).ok_or_else(missing)? {
         Launch::Process { program, args } => spawn(&program, &args),
         Launch::Shell { verb, file, dir } => shell_execute(verb, &file, &dir),
     }

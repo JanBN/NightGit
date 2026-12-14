@@ -456,15 +456,36 @@ impl App {
                         (a, b) => format!("↑{a}↓{b}"),
                     };
                     let sync_color = if ahead > 0 { p.added } else { p.accent };
-                    let sync_g = (!sync_text.is_empty()).then(|| {
+                    let sync_ahead_g = (ahead > 0).then(|| {
                         ui.painter()
-                            .layout_no_wrap(sync_text.clone(), semibold(TextSize::XS), sync_color)
+                            .layout_no_wrap(ahead.to_string(), semibold(TextSize::XS), sync_color)
                     });
+                    let sync_behind_g = (behind > 0).then(|| {
+                        ui.painter()
+                            .layout_no_wrap(behind.to_string(), semibold(TextSize::XS), sync_color)
+                    });
+                    let sync_content_w = {
+                        let arrow_w = 8.0;
+                        let arrow_gap = 2.0;
+                        let pair_gap = 4.0;
+                        let mut w = 0.0;
+                        if let Some(g) = &sync_ahead_g {
+                            w += arrow_w + arrow_gap + g.size().x;
+                        }
+                        if let Some(g) = &sync_behind_g {
+                            if w > 0.0 {
+                                w += pair_gap;
+                            }
+                            w += arrow_w + arrow_gap + g.size().x;
+                        }
+                        w
+                    };
                     let sync_gap = if badge_g.is_some() { 4.0 } else { 6.0 };
-                    let sync_w = sync_g
-                        .as_ref()
-                        .map(|g| sync_gap + (g.size().x + 10.0).max(18.0))
-                        .unwrap_or(0.0);
+                    let sync_w = if sync_content_w > 0.0 {
+                        sync_gap + (sync_content_w + 10.0).max(18.0)
+                    } else {
+                        0.0
+                    };
                     let icon_w = 18.0;
                     let close_w = if can_close_tab { 18.0 } else { 0.0 };
                     let right_pad = if can_close_tab { 8.0 } else { 12.0 };
@@ -553,8 +574,17 @@ impl App {
                         x += paint_tab_pill(ui.painter(), x, cy, 6.0, bg_g, p.modified);
                     }
 
-                    if let Some(sg) = sync_g {
-                        paint_tab_pill(ui.painter(), x, cy, sync_gap, sg, sync_color);
+                    if sync_content_w > 0.0 {
+                        paint_tab_sync_pill(
+                            ui.painter(),
+                            x,
+                            cy,
+                            sync_gap,
+                            sync_ahead_g,
+                            sync_behind_g,
+                            sync_content_w,
+                            sync_color,
+                        );
                     }
 
                     let mut close_clicked = false;
@@ -1057,6 +1087,59 @@ fn paint_list_icon(painter: &egui::Painter, c: egui::Pos2, color: Color32) {
     for dy in [-3.0, 0.0, 3.0] {
         painter.line_segment([pos2(c.x - 4.5, c.y + dy), pos2(c.x + 4.5, c.y + dy)], stroke);
     }
+}
+
+/// Draw a rounded sync pill with bigger, thicker vector arrows after `x`.
+#[allow(clippy::too_many_arguments)]
+fn paint_tab_sync_pill(
+    painter: &egui::Painter,
+    x: f32,
+    cy: f32,
+    gap: f32,
+    ahead_g: Option<std::sync::Arc<egui::Galley>>,
+    behind_g: Option<std::sync::Arc<egui::Galley>>,
+    content_w: f32,
+    color: Color32,
+) -> f32 {
+    let pill_w = (content_w + 10.0).max(18.0);
+    let pill_h = 16.0;
+    let pill_rect = Rect::from_center_size(pos2(x + gap + pill_w * 0.5, cy), vec2(pill_w, pill_h));
+    painter.rect_filled(
+        pill_rect,
+        CornerRadius::same(Radius::LG as u8),
+        color.gamma_multiply(0.16),
+    );
+    painter.rect_stroke(
+        pill_rect,
+        CornerRadius::same(Radius::LG as u8),
+        Stroke::new(0.75, color.gamma_multiply(0.45)),
+        egui::StrokeKind::Inside,
+    );
+    let arrow_w = 8.0;
+    let arrow_gap = 2.0;
+    let pair_gap = 4.0;
+    let mut cx = pill_rect.center().x - content_w * 0.5;
+    if let Some(g) = ahead_g {
+        crate::ui::widgets::paint_arrow(painter, pos2(cx + arrow_w * 0.5, cy), true, 9.5, 1.8, color);
+        cx += arrow_w + arrow_gap;
+        let w = g.size().x;
+        painter.galley(
+            pos2(cx, pill_rect.center().y - g.size().y * 0.5 - TEXT_NUDGE_Y),
+            g,
+            Color32::TRANSPARENT,
+        );
+        cx += w + pair_gap;
+    }
+    if let Some(g) = behind_g {
+        crate::ui::widgets::paint_arrow(painter, pos2(cx + arrow_w * 0.5, cy), false, 9.5, 1.8, color);
+        cx += arrow_w + arrow_gap;
+        painter.galley(
+            pos2(cx, pill_rect.center().y - g.size().y * 0.5 - TEXT_NUDGE_Y),
+            g,
+            Color32::TRANSPARENT,
+        );
+    }
+    gap + pill_w
 }
 
 /// Draw a rounded status pill after `x` with `gap` spacing; returns total width consumed.

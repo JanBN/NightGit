@@ -794,6 +794,40 @@ fn add_to_gitignore_creates_appends_and_dedups() {
 }
 
 #[test]
+fn purge_from_history_and_gitignore_removes_from_disk_history_and_ignores() {
+    let dir = Temp::new("purge-history");
+    let r = dir.0.as_path();
+    init(r);
+
+    put(r, "keep.txt", "v1\n");
+    put(r, "secret.db", "db-v1\n");
+    stage_all(r).unwrap();
+    commit(r, "initial", false).unwrap();
+
+    put(r, "secret.db", "db-v2\n");
+    stage_all(r).unwrap();
+    commit(r, "update db", false).unwrap();
+
+    // Unrelated uncommitted change that should survive the purge.
+    put(r, "keep.txt", "v1\nlocal edit\n");
+
+    purge_from_history_and_gitignore(r, &["secret.db".into()]).unwrap();
+
+    assert!(!r.join("secret.db").exists());
+    assert_eq!(fs::read_to_string(r.join(".gitignore")).unwrap(), "secret.db\n");
+    assert_eq!(fs::read_to_string(r.join("keep.txt")).unwrap(), "v1\nlocal edit\n");
+
+    let hist = read(r, &["log", "--all", "--oneline", "--", "secret.db"]).run().unwrap();
+    assert!(hist.text().trim().is_empty(), "history still contains secret.db: {}", hist.text());
+
+    // Recreating secret.db on disk should now be ignored by Git.
+    put(r, "secret.db", "new-local\n");
+    let st = status(r).unwrap();
+    assert!(!st.unstaged.iter().any(|c| c.path == "secret.db"));
+    assert!(!st.staged.iter().any(|c| c.path == "secret.db"));
+}
+
+#[test]
 fn commit_with_options_custom_author_dates_and_flags() {
     let dir = Temp::new("adv-commit");
     let r = dir.0.as_path();

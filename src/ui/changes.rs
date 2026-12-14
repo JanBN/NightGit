@@ -3,6 +3,7 @@
 use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
+use crate::launcher::Tool;
 use crate::model::{ChangeKind, FileChange, RepoStatus};
 use crate::theme::Palette;
 use crate::ui::dialogs::Dialog;
@@ -12,7 +13,7 @@ use crate::ui::nav::OverlayKind;
 use crate::ui::widgets::{self, Icon};
 use egui::{Align2, FontId, Key, Modifiers, Rect, Sense, Stroke, pos2, vec2};
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const INDENT: f32 = 12.0;
 
@@ -265,16 +266,78 @@ enum Action {
     Open(FileChange, bool),
     OpenInNewTab(FileChange, bool),
     OpenFile(String),
+    OpenInTool(Tool, String),
     Reveal(String),
     Stage(Vec<FileChange>),
     Unstage(Vec<FileChange>),
     Discard(Vec<FileChange>),
     AddToGitignore(Vec<String>),
+    PurgeAndIgnore(Vec<String>),
     StageAll,
     UnstageAll,
     History(String),
     Blame(String),
     Toggle(Section, Option<String>),
+}
+
+fn full_path_string(repo: &Path, rel: &str) -> String {
+    let joined = repo.join(rel);
+    std::path::absolute(&joined)
+        .unwrap_or(joined)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn extension_patterns(targets: &[FileChange]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for c in targets {
+        if c.path == ".gitignore" {
+            continue;
+        }
+        if let Some(ext) = Path::new(&c.path).extension().and_then(|e| e.to_str())
+            && !ext.is_empty()
+        {
+            let pat = format!("*.{ext}");
+            if seen.insert(pat.clone()) {
+                out.push(pat);
+            }
+        }
+    }
+    out
+}
+
+fn open_in_editor_menu(
+    ui: &mut egui::Ui,
+    editors: &[Tool],
+    enabled: bool,
+    rel: &str,
+    action: &mut Option<Action>,
+) {
+    match editors {
+        [] => {}
+        [ed] => {
+            if ui
+                .add_enabled(enabled, egui::Button::new(format!("Open in {}", ed.label())))
+                .clicked()
+            {
+                *action = Some(Action::OpenInTool(*ed, rel.to_owned()));
+                ui.close();
+            }
+        }
+        many => {
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.menu_button("Open in Editor", |ui| {
+                    for &ed in many {
+                        if ui.button(ed.label()).clicked() {
+                            *action = Some(Action::OpenInTool(ed, rel.to_owned()));
+                            ui.close();
+                        }
+                    }
+                });
+            });
+        }
+    }
 }
 
 fn chevron(ui: &egui::Ui, center: egui::Pos2, open: bool) {
@@ -338,6 +401,7 @@ impl App {
             ui.add_space(Space::XS);
         }
         let staged = state.effective_staged(status);
+        let editors: Vec<Tool> = self.tools.iter().copied().filter(|t| t.is_editor()).collect();
         let list = &mut self.view.changes;
         list.sync(status, staged, state.revision, flat);
 
@@ -515,14 +579,35 @@ impl App {
                                     action = Some(Action::AddToGitignore(vec![pattern]));
                                     ui.close();
                                 }
+                                if ui
+                                    .add_enabled(
+                                        writable,
+                                        egui::Button::new(
+                                            "Delete folder from Git, disk & history + .gitignore…",
+                                        ),
+                                    )
+                                    .clicked()
+                                {
+                                    let pattern = format!(
+                                        "{}/",
+                                        dir.replace('\\', "/").trim_end_matches('/')
+                                    );
+                                    action = Some(Action::PurgeAndIgnore(vec![pattern]));
+                                    ui.close();
+                                }
                                 if ui.button("Copy path").clicked() {
                                     ui.ctx().copy_text(dir.clone());
+                                    ui.close();
+                                }
+                                if ui.button("Copy full path").clicked() {
+                                    ui.ctx().copy_text(full_path_string(repo, dir));
                                     ui.close();
                                 }
                                 if ui.button("Reveal in File Explorer").clicked() {
                                     action = Some(Action::Reveal(dir.clone()));
                                     ui.close();
                                 }
+                                open_in_editor_menu(ui, &editors, true, dir, &mut action);
                             });
                         }
                         RowKind::File(i) => {
@@ -683,6 +768,43 @@ impl App {
                                     action = Some(Action::AddToGitignore(paths(&targets)));
                                     ui.close();
                                 }
+                                let ext_patterns = extension_patterns(&targets);
+                                if !ext_patterns.is_empty() {
+                                    let ext_label = if ext_patterns.len() == 1 {
+                                        format!("Ignore {} in .gitignore", ext_patterns[0])
+                                    } else {
+                                        format!(
+                                            "Ignore {} extensions in .gitignore",
+                                            ext_patterns.len()
+                                        )
+                                    };
+                                    if ui
+                                        .add_enabled(writable, egui::Button::new(ext_label))
+                                        .clicked()
+                                    {
+                                        action = Some(Action::AddToGitignore(ext_patterns));
+                                        ui.close();
+                                    }
+                                }
+                                let purge_label = if n > 1 {
+                                    format!(
+                                        "Delete {n} files from Git, disk & history + .gitignore…"
+                                    )
+                                } else {
+                                    "Delete from Git, disk & history + .gitignore…".to_owned()
+                                };
+                                if ui
+                                    .add_enabled(can_ignore, egui::Button::new(purge_label))
+                                    .clicked()
+                                {
+                                    let purge_paths: Vec<String> = targets
+                                        .iter()
+                                        .filter(|c| c.path != ".gitignore")
+                                        .map(|c| c.path.clone())
+                                        .collect();
+                                    action = Some(Action::PurgeAndIgnore(purge_paths));
+                                    ui.close();
+                                }
                                 ui.separator();
                                 let tracked = change.kind != ChangeKind::Untracked;
                                 // Before the rename is committed, history knows the old name.
@@ -702,10 +824,21 @@ impl App {
                                     ui.ctx().copy_text(change.path.clone());
                                     ui.close();
                                 }
+                                if ui.button("Copy full path").clicked() {
+                                    ui.ctx().copy_text(full_path_string(repo, &change.path));
+                                    ui.close();
+                                }
                                 if ui.button("Reveal in File Explorer").clicked() {
                                     action = Some(Action::Reveal(change.path.clone()));
                                     ui.close();
                                 }
+                                open_in_editor_menu(
+                                    ui,
+                                    &editors,
+                                    exists,
+                                    &change.path,
+                                    &mut action,
+                                );
                             });
                         }
                     }
@@ -846,6 +979,7 @@ impl App {
             Action::Open(change, staged) => self.open_change(change, staged),
             Action::OpenInNewTab(change, staged) => self.open_change_in_tab(change, staged, true),
             Action::OpenFile(path) => self.jobs.open_file(repo.join(path)),
+            Action::OpenInTool(tool, path) => self.jobs.open_path_in_tool(tool, repo.join(path)),
             Action::Reveal(path) => self.jobs.reveal_in_explorer(repo.join(path)),
             Action::Stage(files) => self.stage(repo, files),
             Action::Unstage(files) => {
@@ -861,6 +995,9 @@ impl App {
                 self.dialog = Some(Dialog::Discard { repo, changes });
             }
             Action::AddToGitignore(patterns) => self.run_op(repo, Op::AddToGitignore(patterns)),
+            Action::PurgeAndIgnore(patterns) => {
+                self.dialog = Some(Dialog::PurgeAndIgnore { repo, patterns });
+            }
             Action::StageAll => {
                 // "git add -A" would also mark conflicts as resolved.
                 if self.view.changes.list(Section::Merge).is_empty() {

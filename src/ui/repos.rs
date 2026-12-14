@@ -188,8 +188,12 @@ fn ahead_commits(state: &RepoState) -> usize {
     state.status.as_ref().map_or(0, |s| s.ahead as usize)
 }
 
+fn behind_commits(state: &RepoState) -> usize {
+    state.status.as_ref().map_or(0, |s| s.behind as usize)
+}
+
 fn has_work(state: &RepoState) -> bool {
-    has_dirty(state) || ahead_commits(state) > 0
+    has_dirty(state) || ahead_commits(state) > 0 || behind_commits(state) > 0
 }
 
 fn compare_entries(
@@ -269,7 +273,7 @@ fn group_stats_in(
                     s.dirty += 1;
                 }
                 s.ahead_commits += ahead;
-                if dirty || ahead > 0 {
+                if has_work(state) {
                     s.work += 1;
                 }
             }
@@ -1410,7 +1414,7 @@ impl App {
         let with_work = self.repos.values().filter(|s| has_work(s)).count();
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.only_changes, "Only with changes").pointer()
-                .on_hover_text("Uncommitted or unpushed work");
+                .on_hover_text("Uncommitted, unpushed, or unpulled work");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{with_work} / {}", self.repos.len()))
@@ -1498,7 +1502,7 @@ impl App {
             let text = if self.repos.is_empty() && self.config.repo_groups.is_empty() {
                 "No repositories yet."
             } else if self.only_changes && self.filter.is_empty() {
-                "Everything is committed and pushed."
+                "Everything is clean and up to date."
             } else {
                 "No matching repository."
             };
@@ -2586,20 +2590,14 @@ impl App {
             let mut right = card.right() - 8.0;
 
             if let Some(status) = &state.status {
-                let mut sync = String::new();
-                if status.ahead > 0 {
-                    sync.push_str(&format!("↑{}", status.ahead));
-                }
-                if status.behind > 0 {
-                    sync.push_str(&format!(" ↓{}", status.behind));
-                }
-                if !sync.is_empty() {
+                if status.ahead > 0 || status.behind > 0 {
                     let sync_color = if status.ahead > 0 { p.added } else { p.accent };
-                    right -= widgets::badge(
+                    right -= widgets::sync_badge(
                         painter,
                         right,
                         cy,
-                        sync.trim(),
+                        status.ahead as usize,
+                        status.behind as usize,
                         sync_color.gamma_multiply(0.18),
                         sync_color,
                     ) + 4.0;
@@ -2732,20 +2730,14 @@ impl App {
                     p.modified,
                 ) + 6.0;
             }
-            let mut sync = String::new();
-            if status.ahead > 0 {
-                sync.push_str(&format!("↑{}", status.ahead));
-            }
-            if status.behind > 0 {
-                sync.push_str(&format!(" ↓{}", status.behind));
-            }
-            if !sync.is_empty() {
+            if status.ahead > 0 || status.behind > 0 {
                 let sync_color = if status.ahead > 0 { p.added } else { p.accent };
-                right_bottom -= widgets::badge(
+                right_bottom -= widgets::sync_badge(
                     painter,
                     right_bottom,
                     bottom,
-                    sync.trim(),
+                    status.ahead as usize,
+                    status.behind as usize,
                     sync_color.gamma_multiply(0.18),
                     sync_color,
                 ) + 6.0;
@@ -2987,11 +2979,12 @@ fn paint_group_row(
         ) + 6.0;
     }
     if ahead_commits > 0 {
-        right -= widgets::badge(
+        right -= widgets::sync_badge(
             painter,
             right,
             y,
-            &format!("↑{ahead_commits}"),
+            ahead_commits,
+            0,
             p.added.gamma_multiply(0.18),
             p.added,
         ) + 6.0;
@@ -3160,5 +3153,29 @@ mod tests {
         assert_eq!(s.dirty, 1);
         assert_eq!(s.ahead_commits, 14);
         assert_eq!(s.work, 2);
+    }
+
+    #[test]
+    fn only_changes_includes_repos_with_commits_to_pull() {
+        let mut cfg = crate::config::Config::default();
+        cfg.repos.push(entry(r"C:\r\clean", false, None, 0));
+        cfg.repos.push(entry(r"C:\r\behind", false, None, 1));
+        cfg.repos.push(entry(r"C:\r\ahead", false, None, 2));
+
+        let mut repos = HashMap::new();
+        repos.insert(PathBuf::from(r"C:\r\clean"), state_with_branch("main", 0));
+        let mut behind = state_with_branch("main", 0);
+        behind.status.as_mut().unwrap().behind = 2;
+        repos.insert(PathBuf::from(r"C:\r\behind"), behind);
+        repos.insert(PathBuf::from(r"C:\r\ahead"), state_with_branch("main", 1));
+
+        let visible: Vec<String> = build_rows(&cfg, &repos, "", true)
+            .into_iter()
+            .filter_map(|r| match r {
+                ListRow::Repo { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(visible, vec!["ahead", "behind"]);
     }
 }

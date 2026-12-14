@@ -1323,6 +1323,11 @@ impl App {
     }
 
     fn on_op_done(&mut self, repo: PathBuf, op: Op, result: Result<Done, String>) {
+        if matches!(op, Op::PurgeAndIgnore { .. })
+            && matches!(self.dialog, Some(Dialog::PurgeProgress { .. }))
+        {
+            self.dialog = None;
+        }
         let Some(state) = self.repos.get_mut(&repo) else {
             return;
         };
