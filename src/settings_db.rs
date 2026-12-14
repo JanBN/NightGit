@@ -1,7 +1,7 @@
 //! SQLite-backed user settings (%APPDATA%\NightGit\settings.db):
 //! theme mode (system/dark/light), diff layout (side-by-side/inline), and custom keyboard shortcuts.
 use crate::app::path_key;
-use crate::config::config_dir;
+pub use crate::config::config_dir;
 use egui::{Key, Modifiers, ThemePreference};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
@@ -335,6 +335,8 @@ impl ShortcutAction {
 pub struct SettingsDb {
     path: Option<PathBuf>,
     pub theme_mode: ThemeMode,
+    pub dark_theme_id: String,
+    pub light_theme_id: String,
     pub diff_side_by_side: bool,
     /// Open clicked diff files in a permanent new tab instead of a preview tab.
     pub open_diffs_in_new_tab: bool,
@@ -363,6 +365,8 @@ impl Default for SettingsDb {
         Self {
             path: None,
             theme_mode: ThemeMode::System,
+            dark_theme_id: "builtin:dark".to_string(),
+            light_theme_id: "builtin:light".to_string(),
             diff_side_by_side: false,
             open_diffs_in_new_tab: false,
             ui_scale: 1.0,
@@ -399,6 +403,16 @@ impl SettingsDb {
                 "theme_mode" => {
                     if let Some(m) = ThemeMode::parse(&v) {
                         store.theme_mode = m;
+                    }
+                }
+                "dark_theme_id" => {
+                    if !v.trim().is_empty() {
+                        store.dark_theme_id = v;
+                    }
+                }
+                "light_theme_id" => {
+                    if !v.trim().is_empty() {
+                        store.light_theme_id = v;
                     }
                 }
                 "diff_side_by_side" => {
@@ -486,6 +500,16 @@ impl SettingsDb {
     pub fn set_theme_mode(&mut self, mode: ThemeMode) {
         self.theme_mode = mode;
         self.save_pref("theme_mode", mode.as_str());
+    }
+
+    pub fn set_dark_theme_id(&mut self, id: String) {
+        self.save_pref("dark_theme_id", &id);
+        self.dark_theme_id = id;
+    }
+
+    pub fn set_light_theme_id(&mut self, id: String) {
+        self.save_pref("light_theme_id", &id);
+        self.light_theme_id = id;
     }
 
     pub fn set_diff_side_by_side(&mut self, split: bool) {
@@ -1006,6 +1030,28 @@ mod tests {
         let reloaded = SettingsDb::load_from(&dir);
         assert!(!reloaded.is_favorite_branch(&repo, "main"));
         assert!(reloaded.is_favorite_branch(&repo, "develop"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn theme_ids_persist_and_reload() {
+        let base = std::env::var_os("NIGHTGIT_TEST_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("rg-settings-themes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let mut db = SettingsDb::load_from(&dir);
+        assert_eq!(db.dark_theme_id, "builtin:dark");
+        assert_eq!(db.light_theme_id, "builtin:light");
+
+        db.set_dark_theme_id("custom:nord".to_string());
+        db.set_light_theme_id("custom:solarized-light".to_string());
+
+        let reloaded = SettingsDb::load_from(&dir);
+        assert_eq!(reloaded.dark_theme_id, "custom:nord");
+        assert_eq!(reloaded.light_theme_id, "custom:solarized-light");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

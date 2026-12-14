@@ -86,7 +86,7 @@ impl App {
         if !work.open {
             return;
         }
-        let p = if ctx.global_style().visuals.dark_mode { crate::theme::DARK } else { crate::theme::LIGHT };
+        let p = crate::theme::Palette::for_ctx(ctx);
         // (repo, header detail, lines)
         let mut entries: Vec<(PathBuf, String, Vec<Item>)> = Vec::new();
         let mut paths: Vec<&PathBuf> = self.repos.keys().collect();

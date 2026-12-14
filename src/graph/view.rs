@@ -1108,14 +1108,21 @@ fn badge(
     name: Arc<Galley>,
     color: Color32,
     text: Color32,
-    pal: &Palette,
+    _pal: &Palette,
 ) {
     let current = kind == RefKind::Head;
     painter.rect_filled(rect, Radius::SM, color.gamma_multiply(if current { 0.22 } else { 0.10 }));
     let tab = Rect::from_min_size(rect.min, vec2(BADGE_ICON_W, rect.height()));
     let radius = egui::CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 };
     painter.rect_filled(tab, radius, color);
-    icon(painter, tab.center(), kind, pal.accent_text);
+    let [r, g, b, _] = color.to_srgba_unmultiplied();
+    let luma = (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0;
+    let icon_color = if luma > 0.52 {
+        Color32::from_rgb(0x11, 0x13, 0x17)
+    } else {
+        Color32::WHITE
+    };
+    icon(painter, tab.center(), kind, icon_color);
     let (width, edge) = if current { (2.0, color) } else { (1.0, color.gamma_multiply(0.6)) };
     painter.rect_stroke(rect, Radius::SM, Stroke::new(width, edge), StrokeKind::Inside);
 

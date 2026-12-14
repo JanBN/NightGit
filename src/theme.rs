@@ -30,7 +30,7 @@ impl Radius {
     pub const LG: f32 = 10.0;
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     /// Surface 1: content.
     pub bg: Color32,
@@ -57,6 +57,11 @@ pub struct Palette {
     pub added: Color32,
     pub deleted: Color32,
     pub conflict: Color32,
+    pub statusbar_bg: Color32,
+    pub statusbar_text: Color32,
+    pub tab_active_bg: Color32,
+    pub diff_added_bg: Color32,
+    pub diff_removed_bg: Color32,
 }
 
 const fn rgb(v: u32) -> Color32 {
@@ -82,6 +87,11 @@ pub const LIGHT: Palette = Palette {
     added: rgb(0x1a7f37),
     deleted: rgb(0xcf222e),
     conflict: rgb(0x8250df),
+    statusbar_bg: rgb(0xf6f8fa),
+    statusbar_text: rgb(0x656d78),
+    tab_active_bg: rgb(0xffffff),
+    diff_added_bg: rgb(0xe1eee5),
+    diff_removed_bg: rgb(0xf9e2e4),
 };
 
 pub const DARK: Palette = Palette {
@@ -103,6 +113,11 @@ pub const DARK: Palette = Palette {
     added: rgb(0x4cc36f),
     deleted: rgb(0xf47067),
     conflict: rgb(0xb388ff),
+    statusbar_bg: rgb(0x171a20),
+    statusbar_text: rgb(0x8c95a6),
+    tab_active_bg: rgb(0x111317),
+    diff_added_bg: rgb(0x192a22),
+    diff_removed_bg: rgb(0x2f1f21),
 };
 
 /// Lane colors for the commit graph.
@@ -122,17 +137,128 @@ pub const LANES: [Color32; 10] = [
 /// Strong orange border color for active filter inputs.
 pub const FILTER_ACTIVE: Color32 = Color32::from_rgb(249, 115, 22);
 
+#[derive(Clone)]
+struct ActivePalettes {
+    light: Palette,
+    dark: Palette,
+    revision: u64,
+}
+
+fn active_palettes_id() -> egui::Id {
+    egui::Id::unique("nightgit_active_palettes")
+}
+
 impl Palette {
     pub fn of(ui: &egui::Ui) -> Palette {
-        if ui.visuals().dark_mode { DARK } else { LIGHT }
+        let dark = ui.visuals().dark_mode;
+        ui.ctx().data(|d| {
+            d.get_temp::<ActivePalettes>(active_palettes_id())
+                .map(|ap| if dark { ap.dark } else { ap.light })
+                .unwrap_or(if dark { DARK } else { LIGHT })
+        })
+    }
+
+    pub fn for_ctx(ctx: &egui::Context) -> Palette {
+        let dark = ctx.global_style().visuals.dark_mode;
+        ctx.data(|d| {
+            d.get_temp::<ActivePalettes>(active_palettes_id())
+                .map(|ap| if dark { ap.dark } else { ap.light })
+                .unwrap_or(if dark { DARK } else { LIGHT })
+        })
+    }
+}
+
+pub fn theme_revision(ctx: &egui::Context) -> u64 {
+    ctx.data(|d| {
+        d.get_temp::<ActivePalettes>(active_palettes_id())
+            .map(|ap| ap.revision)
+            .unwrap_or(0)
+    })
+}
+
+fn apply_visuals(v: &mut egui::Visuals, is_dark: bool, p: Palette) {
+    use egui::{CornerRadius, Stroke};
+
+    // egui applies this to buttons only; other clickables use `widgets::Pointer`.
+    v.interact_cursor = Some(egui::CursorIcon::PointingHand);
+    v.panel_fill = p.panel_bg;
+    v.window_fill = p.raised;
+    v.window_stroke = Stroke::new(1.0, p.border);
+    v.window_corner_radius = CornerRadius::same(Radius::LG as u8);
+    v.menu_corner_radius = CornerRadius::same(Radius::LG as u8);
+    let shadow_alpha = if is_dark { 110 } else { 28 };
+    v.window_shadow = egui::Shadow {
+        offset: [0, 8],
+        blur: 24,
+        spread: 0,
+        color: Color32::from_black_alpha(shadow_alpha),
+    };
+    v.popup_shadow = egui::Shadow {
+        offset: [0, 4],
+        blur: 14,
+        spread: 0,
+        color: Color32::from_black_alpha(shadow_alpha),
+    };
+    v.extreme_bg_color = p.bg;
+    v.faint_bg_color = p.panel_bg;
+    v.hyperlink_color = p.accent;
+    v.warn_fg_color = p.modified;
+    v.error_fg_color = p.deleted;
+    v.selection.bg_fill = p.selected;
+    v.selection.stroke = Stroke::new(1.0, p.accent);
+
+    let radius = CornerRadius::same(Radius::MD as u8);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = p.panel_bg;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
+    w.noninteractive.corner_radius = radius;
+    for (state, fill) in [
+        (&mut w.inactive, p.control),
+        (&mut w.hovered, p.hover),
+        (&mut w.active, p.selected),
+        (&mut w.open, p.hover),
+    ] {
+        state.bg_fill = fill;
+        state.weak_bg_fill = fill;
+        state.bg_stroke = Stroke::new(1.0, p.border);
+        state.fg_stroke = Stroke::new(1.0, p.text);
+        state.corner_radius = radius;
+        state.expansion = 0.0;
+    }
+    // Checkboxes and radio buttons sit on the content color, like text fields.
+    w.inactive.bg_fill = p.bg;
+    w.hovered.bg_stroke = Stroke::new(1.0, p.accent.gamma_multiply(0.55));
+    w.active.bg_stroke = Stroke::new(1.0, p.accent);
+}
+
+/// Apply light and dark palettes to egui visuals, store them in context data, and bump revision.
+pub fn apply_palettes(ctx: &egui::Context, light: Palette, dark: Palette) {
+    use egui::Theme;
+
+    ctx.data_mut(|d| {
+        let revision = d
+            .get_temp::<ActivePalettes>(active_palettes_id())
+            .map(|ap| ap.revision.saturating_add(1))
+            .unwrap_or(1);
+        d.insert_temp(
+            active_palettes_id(),
+            ActivePalettes { light, dark, revision },
+        );
+    });
+
+    for (theme, p) in [(Theme::Light, light), (Theme::Dark, dark)] {
+        ctx.style_mut_of(theme, |s| {
+            apply_visuals(&mut s.visuals, theme == Theme::Dark, p);
+        });
     }
 }
 
 /// Apply spacing, typography and widget visuals to both the light and dark egui styles.
 pub fn setup(ctx: &egui::Context) {
-    use egui::{CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Theme, vec2};
+    use egui::{FontFamily, FontId, Margin, TextStyle, Theme, vec2};
 
-    for (theme, p) in [(Theme::Light, LIGHT), (Theme::Dark, DARK)] {
+    for theme in [Theme::Light, Theme::Dark] {
         ctx.style_mut_of(theme, |s| {
             s.text_styles = [
                 (TextStyle::Heading, FontId::new(TextSize::LG, FontFamily::Proportional)),
@@ -156,61 +282,10 @@ pub fn setup(ctx: &egui::Context) {
                 ..egui::style::ScrollStyle::floating()
             };
             s.interaction.selectable_labels = false;
-
-            let v = &mut s.visuals;
-            // egui applies this to buttons only; other clickables use `widgets::Pointer`.
-            v.interact_cursor = Some(egui::CursorIcon::PointingHand);
-            v.panel_fill = p.panel_bg;
-            v.window_fill = p.raised;
-            v.window_stroke = Stroke::new(1.0, p.border);
-            v.window_corner_radius = CornerRadius::same(Radius::LG as u8);
-            v.menu_corner_radius = CornerRadius::same(Radius::LG as u8);
-            let shadow_alpha = if theme == Theme::Dark { 110 } else { 28 };
-            v.window_shadow = egui::Shadow {
-                offset: [0, 8],
-                blur: 24,
-                spread: 0,
-                color: Color32::from_black_alpha(shadow_alpha),
-            };
-            v.popup_shadow = egui::Shadow {
-                offset: [0, 4],
-                blur: 14,
-                spread: 0,
-                color: Color32::from_black_alpha(shadow_alpha),
-            };
-            v.extreme_bg_color = p.bg;
-            v.faint_bg_color = p.panel_bg;
-            v.hyperlink_color = p.accent;
-            v.warn_fg_color = p.modified;
-            v.error_fg_color = p.deleted;
-            v.selection.bg_fill = p.selected;
-            v.selection.stroke = Stroke::new(1.0, p.accent);
-
-            let radius = CornerRadius::same(Radius::MD as u8);
-            let w = &mut v.widgets;
-            w.noninteractive.bg_fill = p.panel_bg;
-            w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
-            w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
-            w.noninteractive.corner_radius = radius;
-            for (state, fill) in [
-                (&mut w.inactive, p.control),
-                (&mut w.hovered, p.hover),
-                (&mut w.active, p.selected),
-                (&mut w.open, p.hover),
-            ] {
-                state.bg_fill = fill;
-                state.weak_bg_fill = fill;
-                state.bg_stroke = Stroke::new(1.0, p.border);
-                state.fg_stroke = Stroke::new(1.0, p.text);
-                state.corner_radius = radius;
-                state.expansion = 0.0;
-            }
-            // Checkboxes and radio buttons sit on the content color, like text fields.
-            w.inactive.bg_fill = p.bg;
-            w.hovered.bg_stroke = Stroke::new(1.0, p.accent.gamma_multiply(0.55));
-            w.active.bg_stroke = Stroke::new(1.0, p.accent);
         });
     }
+
+    apply_palettes(ctx, LIGHT, DARK);
 }
 
 #[derive(Clone, Copy, Debug)]

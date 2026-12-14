@@ -62,11 +62,7 @@ impl App {
         let Some(mut modal) = self.settings_modal.take() else {
             return;
         };
-        let p = if ctx.global_style().visuals.dark_mode {
-            crate::theme::DARK
-        } else {
-            crate::theme::LIGHT
-        };
+        let p = crate::theme::Palette::for_ctx(ctx);
 
         if let Some(mut kb) = modal.keybindings.take() {
             let keep_kb = self.keybindings_ui(ctx, &p, &mut kb);
@@ -168,6 +164,25 @@ impl App {
                                     self.settings.set_density(density);
                                     self.apply_theme(ctx);
                                 }
+                            }
+                        });
+                    });
+                    ui.add_space(Space::XS);
+                    ui.horizontal(|ui| {
+                        let dark_name = theme_display_name(&self.settings.dark_theme_id);
+                        let light_name = theme_display_name(&self.settings.light_theme_id);
+                        ui.vertical(|ui| {
+                            ui.label("Custom Themes");
+                            ui.label(
+                                RichText::new(format!("Dark: {dark_name}  ·  Light: {light_name}"))
+                                    .font(FontId::proportional(TextSize::XS))
+                                    .color(p.text_dim),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Browse Themes / Open VSX…").pointer().clicked() {
+                                close = true;
+                                self.theme_browser.open = true;
                             }
                         });
                     });
@@ -723,4 +738,22 @@ fn segmented_button(
             .stroke(Stroke::new(1.0, p.border));
     }
     ui.add(btn).pointer()
+}
+
+fn theme_display_name(id: &str) -> String {
+    match id {
+        "builtin:dark" => "NightGit Dark".to_string(),
+        "builtin:light" => "NightGit Light".to_string(),
+        other => {
+            if let Some(dir) = crate::vscode_theme::themes_dir() {
+                if let Some(entry) = crate::vscode_theme::list_installed_themes(&dir)
+                    .into_iter()
+                    .find(|e| e.id == other)
+                {
+                    return entry.name;
+                }
+            }
+            other.to_string()
+        }
+    }
 }

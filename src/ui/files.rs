@@ -574,11 +574,7 @@ impl App {
         let Some(mut palette) = self.file_palette.take() else {
             return;
         };
-        let p = if ctx.global_style().visuals.dark_mode {
-            crate::theme::DARK
-        } else {
-            crate::theme::LIGHT
-        };
+        let p = crate::theme::Palette::for_ctx(ctx);
         let mut close = false;
         let mut picked: Option<String> = None;
 

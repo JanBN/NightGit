@@ -52,7 +52,7 @@ impl App {
                         ui.label(
                             RichText::new(op_label(net))
                                 .font(FontId::proportional(TextSize::SM))
-                                .color(p.text_dim),
+                                .color(p.statusbar_text),
                         );
                     } else if status.upstream.is_none()
                         && !status.detached
@@ -82,7 +82,7 @@ impl App {
                         } else if status.behind > 0 {
                             p.accent
                         } else {
-                            p.text_dim
+                            p.statusbar_text
                         };
                         let tip = format!(
                             "Sync changes (pull then push)\nAhead: {}, Behind: {}",
@@ -136,7 +136,7 @@ impl App {
                             ui,
                             Icon::Changes,
                             &summary,
-                            p.text_dim,
+                            p.statusbar_text,
                             "Show graph & changes",
                         )
                         .clicked()
@@ -152,7 +152,7 @@ impl App {
                     ui.label(
                         RichText::new(op_label(task))
                             .font(FontId::proportional(TextSize::SM))
-                            .color(p.text_dim),
+                            .color(p.statusbar_text),
                     );
                 }
             }
@@ -164,7 +164,7 @@ impl App {
                 ui.label(
                     RichText::new(msg)
                         .font(FontId::proportional(TextSize::SM))
-                        .color(p.text_dim),
+                        .color(p.statusbar_text),
                 );
             }
 
@@ -176,7 +176,7 @@ impl App {
                 let (console_label, console_col) = if err_count > 0 {
                     (format!("Console ({err_count})"), p.deleted)
                 } else {
-                    ("Console".to_string(), if self.console.open { p.accent } else { p.text_dim })
+                    ("Console".to_string(), if self.console.open { p.accent } else { p.statusbar_text })
                 };
                 if bar_button(
                     ui,
@@ -193,7 +193,7 @@ impl App {
                 ui.label(
                     RichText::new("Ctrl+B Sidebars  ·  Ctrl+P Files")
                         .font(FontId::proportional(TextSize::XS))
-                        .color(p.text_dim),
+                        .color(p.statusbar_text),
                 );
 
                 if let Some(bulk) = &self.bulk
@@ -212,7 +212,7 @@ impl App {
                                 egui::Label::new(
                                     RichText::new(label)
                                         .font(FontId::proportional(TextSize::SM))
-                                        .color(p.text_dim),
+                                        .color(p.statusbar_text),
                                 )
                                 .sense(egui::Sense::click()),
                             )
@@ -223,7 +223,7 @@ impl App {
                         open_bulk = true;
                     }
                 } else if self.repos.len() > 1
-                    && bar_button(ui, Icon::Fetch, "Fetch all", p.text_dim, "Fetch all repositories")
+                    && bar_button(ui, Icon::Fetch, "Fetch all", p.statusbar_text, "Fetch all repositories")
                         .clicked()
                 {
                     bulk_fetch = true;
@@ -236,7 +236,7 @@ impl App {
                             Icon::Commit,
                             &format!("{} commits", self.view.commits.len()),
                             11.0,
-                            p.text_dim,
+                            p.statusbar_text,
                         );
                     }
                     bar_label(ui, Icon::Folder, &repo_name(repo), 11.5, p.text)
@@ -247,7 +247,7 @@ impl App {
                         Icon::Folder,
                         &format!("{} repositories", self.repos.len()),
                         11.0,
-                        p.text_dim,
+                        p.statusbar_text,
                     );
                 }
             });

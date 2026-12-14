@@ -13,6 +13,7 @@ pub struct CommandPalette {
     pub query: String,
     pub cursor: usize,
     pub focus: bool,
+    pub themes: Vec<(String, String, crate::vscode_theme::ThemeKind)>,
 }
 
 #[derive(Clone)]
@@ -31,6 +32,11 @@ enum CmdKind {
     ToggleScm,
     ToggleConsole,
     CycleTheme,
+    OpenThemes,
+    ApplyTheme {
+        id: String,
+        kind: crate::vscode_theme::ThemeKind,
+    },
     ToggleDiffSplit,
     OpenSettings,
     Refresh,
@@ -63,10 +69,28 @@ struct CmdItem {
 
 impl App {
     pub(crate) fn open_command_palette(&mut self) {
+        let mut themes = vec![
+            (
+                "builtin:dark".to_string(),
+                "NightGit Dark".to_string(),
+                crate::vscode_theme::ThemeKind::Dark,
+            ),
+            (
+                "builtin:light".to_string(),
+                "NightGit Light".to_string(),
+                crate::vscode_theme::ThemeKind::Light,
+            ),
+        ];
+        if let Some(dir) = crate::vscode_theme::themes_dir() {
+            for entry in crate::vscode_theme::list_installed_themes(&dir) {
+                themes.push((entry.id, entry.name, entry.kind));
+            }
+        }
         self.command_palette = Some(CommandPalette {
             query: String::new(),
             cursor: 0,
             focus: true,
+            themes,
         });
     }
 
@@ -74,11 +98,7 @@ impl App {
         let Some(mut palette) = self.command_palette.take() else {
             return;
         };
-        let p = if ctx.global_style().visuals.dark_mode {
-            crate::theme::DARK
-        } else {
-            crate::theme::LIGHT
-        };
+        let p = crate::theme::Palette::for_ctx(ctx);
         let mut close = false;
         let mut run: Option<CmdKind> = None;
 
@@ -112,6 +132,8 @@ impl App {
             CmdItem { label: "Toggle Source Control Sidebar".into(), shortcut: Some(ShortcutAction::ToggleScm), kind: CmdKind::ToggleScm },
             CmdItem { label: "Toggle Git Activity Console".into(), shortcut: Some(ShortcutAction::ToggleConsole), kind: CmdKind::ToggleConsole },
             CmdItem { label: "Cycle Theme (Auto / Dark / Light)".into(), shortcut: None, kind: CmdKind::CycleTheme },
+            CmdItem { label: "Themes: Browse & Install Themes".into(), shortcut: None, kind: CmdKind::OpenThemes },
+            CmdItem { label: "Themes: Switch Theme".into(), shortcut: None, kind: CmdKind::OpenThemes },
             CmdItem { label: "Toggle Diff Side-by-Side".into(), shortcut: None, kind: CmdKind::ToggleDiffSplit },
             CmdItem { label: "Jump to HEAD Commit".into(), shortcut: None, kind: CmdKind::JumpToHead },
             CmdItem { label: "Navigation: Back".into(), shortcut: None, kind: CmdKind::NavBack },
@@ -216,6 +238,21 @@ impl App {
                 label: "GitHub: Open Releases".into(),
                 shortcut: None,
                 kind: CmdKind::OpenGitHubUrl(gh.releases_url()),
+            });
+        }
+
+        for (id, name, kind) in &palette.themes {
+            let kind_str = match kind {
+                crate::vscode_theme::ThemeKind::Dark => "Dark",
+                crate::vscode_theme::ThemeKind::Light => "Light",
+            };
+            items.push(CmdItem {
+                label: format!("Theme: {name} ({kind_str})"),
+                shortcut: None,
+                kind: CmdKind::ApplyTheme {
+                    id: id.clone(),
+                    kind: *kind,
+                },
             });
         }
 
@@ -357,6 +394,12 @@ impl App {
                     let next = self.settings.theme_mode.next();
                     self.settings.set_theme_mode(next);
                     self.apply_theme(ctx);
+                }
+                CmdKind::OpenThemes => {
+                    self.theme_browser.open = true;
+                }
+                CmdKind::ApplyTheme { id, kind } => {
+                    self.apply_theme_now(ctx, id, kind);
                 }
                 CmdKind::ToggleDiffSplit => {
                     let next = !self.settings.diff_side_by_side;

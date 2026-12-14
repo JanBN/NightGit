@@ -8,9 +8,11 @@ mod github;
 mod graph;
 mod launcher;
 mod model;
+mod open_vsx;
 mod settings_db;
 mod theme;
 mod ui;
+mod vscode_theme;
 
 fn load_app_icon() -> Option<egui::IconData> {
     let bytes = include_bytes!("../assets/icon.png");

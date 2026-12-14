@@ -501,7 +501,7 @@ impl App {
                     }
 
                     let bg = if is_active {
-                        p.bg
+                        p.tab_active_bg
                     } else if resp.hovered() && self.tab_drag.is_none() {
                         p.hover
                     } else {
