@@ -154,7 +154,7 @@ impl Default for Config {
 const FILE: &str = "config.json";
 
 /// `NIGHTGIT_CONFIG_DIR` overrides the default location.
-pub(crate) fn config_dir() -> Option<PathBuf> {
+pub fn config_dir() -> Option<PathBuf> {
     let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     var("NIGHTGIT_CONFIG_DIR").or_else(|| Some(var("APPDATA")?.join("NightGit")))
 }

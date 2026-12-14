@@ -81,7 +81,7 @@ fn change_in(repo: &Path, path: &str, hash: &str) -> GitResult<FileChange> {
     }))
 }
 
-type Colors = (bool, Option<Vec<Spans>>);
+type Colors = ((bool, u64), Option<Vec<Spans>>);
 
 /// Show a line of the file (1-based) and mark text in it, e.g. search hits.
 pub struct Goto {
@@ -253,15 +253,16 @@ impl BlameView {
         }
     }
 
-    fn colorize(&mut self, dark: bool) {
+    fn colorize(&mut self, key: (bool, u64)) {
         let Some(Ok(data)) = &self.data else { return };
-        if self.coloring.running() || self.colors.as_ref().is_some_and(|c| c.0 == dark) {
+        if self.coloring.running() || self.colors.as_ref().is_some_and(|c| c.0 == key) {
             return;
         }
         let path = self.target.path.clone();
         let lines: Vec<String> = data.lines.iter().map(|l| l.text.clone()).collect();
+        let dark = key.0;
         self.coloring
-            .start(&self.ctx, move || Ok((dark, highlight::highlight(&path, &lines, dark))));
+            .start(&self.ctx, move || Ok((key, highlight::highlight(&path, &lines, dark))));
     }
 
     fn poll(&mut self) {
@@ -589,7 +590,7 @@ impl Feature for BlameView {
     fn show(&mut self, ui: &mut egui::Ui) -> FeatureEvent {
         let ctx = ui.ctx().clone();
         self.poll();
-        self.colorize(ui.visuals().dark_mode);
+        self.colorize((ui.visuals().dark_mode, crate::theme::theme_revision(&ctx)));
         let p = Palette::of(ui);
         ui.painter().rect_filled(ui.available_rect_before_wrap(), 0.0, p.bg);
         let (dir, name) = widgets::split_path(&self.target.path);

@@ -58,7 +58,6 @@ pub(super) struct ImageSide {
 pub(super) struct ImageDiffData {
     pub old: Option<ImageSide>,
     pub new: Option<ImageSide>,
-    pub pixel_diff: Option<ColorImage>,
 }
 
 #[derive(Default)]
@@ -325,7 +324,7 @@ enum Action {
     DiscardFile,
 }
 
-type Colors = (bool, Option<Vec<Spans>>, Option<Vec<Spans>>);
+type Colors = ((bool, u64), Option<Vec<Spans>>, Option<Vec<Spans>>);
 
 pub struct DiffTool {
     repo: PathBuf,
@@ -485,14 +484,15 @@ impl DiffTool {
         }
     }
 
-    fn colorize(&mut self, dark: bool) {
+    fn colorize(&mut self, key: (bool, u64)) {
         let Some(Ok(doc)) = &self.doc else { return };
         let path = self.change.path.clone();
         let old_path = self.change.old_path.clone().unwrap_or_else(|| path.clone());
         let (old, new) = (doc.old_lines.clone(), doc.new_lines.clone());
+        let dark = key.0;
         self.coloring.start(&self.ctx, move || {
             Ok((
-                dark,
+                key,
                 highlight::highlight(&old_path, &old, dark),
                 highlight::highlight(&path, &new, dark),
             ))
@@ -522,8 +522,11 @@ impl DiffTool {
             // Keep the colors when only the repository state changed.
             if !same_text || self.colors.is_none() {
                 self.colors = None;
-                let dark = self.ctx.global_style().visuals.dark_mode;
-                self.colorize(dark);
+                let key = (
+                    self.ctx.global_style().visuals.dark_mode,
+                    crate::theme::theme_revision(&self.ctx),
+                );
+                self.colorize(key);
             }
             if std::mem::take(&mut self.again) {
                 self.reload();
@@ -1309,8 +1312,8 @@ impl DiffTool {
     fn row_background(&self, ui: &egui::Ui, rect: Rect, cell: Cell) {
         let p = Palette::of(ui);
         let fill = match cell.kind {
-            LineKind::Added => p.added.gamma_multiply(0.13),
-            LineKind::Removed => p.deleted.gamma_multiply(0.13),
+            LineKind::Added => p.diff_added_bg,
+            LineKind::Removed => p.diff_removed_bg,
             LineKind::Context => egui::Color32::TRANSPARENT,
         };
         ui.painter().rect_filled(rect, 0.0, fill);
@@ -1379,11 +1382,12 @@ impl Feature for DiffTool {
     fn show(&mut self, ui: &mut egui::Ui) -> FeatureEvent {
         let ctx = ui.ctx().clone();
         self.poll();
-        if let Some((dark, ..)) = self.colors
-            && dark != ui.visuals().dark_mode
+        let key = (ui.visuals().dark_mode, crate::theme::theme_revision(&ctx));
+        if let Some((cached, ..)) = self.colors
+            && cached != key
             && !self.coloring.running()
         {
-            self.colorize(ui.visuals().dark_mode);
+            self.colorize(key);
         }
         self.keys(&ctx);
         let p = Palette::of(ui);
@@ -1433,13 +1437,17 @@ impl DiffTool {
                         TextureOptions::LINEAR,
                     )
                 }),
-                diff: images.pixel_diff.as_ref().map(|img| {
-                    ctx.load_texture(
-                        format!("imgdiff-px-{}", self.change.path),
-                        img.clone(),
-                        TextureOptions::LINEAR,
-                    )
-                }),
+                diff: match (&images.old, &images.new) {
+                    (Some(a), Some(b)) => {
+                        let px = compute_pixel_diff(a, b, Palette::of(ui).deleted);
+                        Some(ctx.load_texture(
+                            format!("imgdiff-px-{}", self.change.path),
+                            px,
+                            TextureOptions::LINEAR,
+                        ))
+                    }
+                    _ => None,
+                },
             };
             self.image_textures = Some(tex);
         }
@@ -1633,32 +1641,30 @@ fn try_load_image_diff(old: Option<&[u8]>, new: Option<&[u8]>) -> Option<ImageDi
     if old_side.is_none() && new_side.is_none() {
         return None;
     }
-    let pixel_diff = match (&old_side, &new_side) {
-        (Some(a), Some(b)) => {
-            let w = a.dims[0].max(b.dims[0]) as usize;
-            let h = a.dims[1].max(b.dims[1]) as usize;
-            let mut pixels = Vec::with_capacity(w * h);
-            for y in 0..h {
-                for x in 0..w {
-                    let pa = (x < a.dims[0] as usize && y < a.dims[1] as usize)
-                        .then(|| a.image.pixels()[y * a.dims[0] as usize + x]);
-                    let pb = (x < b.dims[0] as usize && y < b.dims[1] as usize)
-                        .then(|| b.image.pixels()[y * b.dims[0] as usize + x]);
-                    let col = match (pa, pb) {
-                        (Some(ca), Some(cb)) if ca == cb => {
-                            let luma = ((ca.r() as u16 + ca.g() as u16 + ca.b() as u16) / 6) as u8;
-                            Color32::from_rgba_unmultiplied(luma, luma, luma, ca.a() / 2)
-                        }
-                        _ => Color32::from_rgb(244, 63, 94),
-                    };
-                    pixels.push(col);
+    Some(ImageDiffData { old: old_side, new: new_side })
+}
+
+fn compute_pixel_diff(a: &ImageSide, b: &ImageSide, diff_color: Color32) -> ColorImage {
+    let w = a.dims[0].max(b.dims[0]) as usize;
+    let h = a.dims[1].max(b.dims[1]) as usize;
+    let mut pixels = Vec::with_capacity(w * h);
+    for y in 0..h {
+        for x in 0..w {
+            let pa = (x < a.dims[0] as usize && y < a.dims[1] as usize)
+                .then(|| a.image.pixels()[y * a.dims[0] as usize + x]);
+            let pb = (x < b.dims[0] as usize && y < b.dims[1] as usize)
+                .then(|| b.image.pixels()[y * b.dims[0] as usize + x]);
+            let col = match (pa, pb) {
+                (Some(ca), Some(cb)) if ca == cb => {
+                    let luma = ((ca.r() as u16 + ca.g() as u16 + ca.b() as u16) / 6) as u8;
+                    Color32::from_rgba_unmultiplied(luma, luma, luma, ca.a() / 2)
                 }
-            }
-            Some(ColorImage::new([w, h], pixels))
+                _ => diff_color,
+            };
+            pixels.push(col);
         }
-        _ => None,
-    };
-    Some(ImageDiffData { old: old_side, new: new_side, pixel_diff })
+    }
+    ColorImage::new([w, h], pixels)
 }
 
 fn render_submodule_diff(ui: &mut egui::Ui, sub: &git::SubmoduleDiff, p: &Palette) {

@@ -19,6 +19,7 @@ pub enum Icon {
     Sun,
     Moon,
     ThemeSystem,
+    Theme,
     Fetch,
     Pull,
     Push,
@@ -115,6 +116,13 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 })
                 .collect();
             painter.add(Shape::convex_polygon(half, color, Stroke::NONE));
+        }
+        Icon::Theme => {
+            painter.circle_stroke(c, 6.0, s);
+            painter.circle_filled(at(-2.2, -1.8), 1.3, color);
+            painter.circle_filled(at(2.0, -2.0), 1.3, color);
+            painter.circle_filled(at(-2.2, 2.0), 1.3, color);
+            painter.circle_filled(at(2.2, 2.0), 1.6, color);
         }
         Icon::Fetch => {
             line(&[(0.0, -6.0), (0.0, 2.0)]);

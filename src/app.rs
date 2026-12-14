@@ -182,6 +182,7 @@ pub struct App {
     pub(crate) config: Config,
     pub(crate) settings: SettingsDb,
     pub(crate) settings_modal: Option<SettingsModal>,
+    pub(crate) theme_browser: crate::ui::theme_store::ThemeBrowserState,
     pub(crate) command_palette: Option<CommandPalette>,
     pub(crate) file_palette: Option<FilePalette>,
     pub(crate) jobs: Jobs,
@@ -304,6 +305,7 @@ impl App {
             config,
             settings,
             settings_modal: None,
+            theme_browser: crate::ui::theme_store::ThemeBrowserState::new(),
             command_palette: None,
             file_palette: None,
             jobs,
@@ -375,7 +377,35 @@ impl App {
         app
     }
 
+    pub(crate) fn open_theme_store(&mut self, ctx: &egui::Context) {
+        if self.theme_browser.open {
+            self.close_themes_browser(ctx);
+        } else {
+            self.theme_browser.open = true;
+        }
+    }
+
+    pub(crate) fn close_themes_browser(&mut self, ctx: &egui::Context) {
+        self.theme_browser.open = false;
+        if self.theme_browser.live_preview && self.theme_browser.live_preview_dirty {
+            self.theme_browser.live_preview_dirty = false;
+            self.apply_theme(ctx);
+        }
+    }
+
     pub(crate) fn apply_theme(&self, ctx: &egui::Context) {
+        let dir = crate::vscode_theme::themes_dir().unwrap_or_default();
+        let light = crate::vscode_theme::load_theme_by_id(&dir, &self.settings.light_theme_id)
+            .or_else(|| crate::vscode_theme::load_theme_by_id(&dir, "builtin:light"))
+            .expect("builtin:light theme must load");
+        let dark = crate::vscode_theme::load_theme_by_id(&dir, &self.settings.dark_theme_id)
+            .or_else(|| crate::vscode_theme::load_theme_by_id(&dir, "builtin:dark"))
+            .expect("builtin:dark theme must load");
+        theme::apply_palettes(ctx, light.palette, dark.palette);
+        crate::ui::features::highlight::set_themes(
+            Some(light.syntect_theme),
+            Some(dark.syntect_theme),
+        );
         ctx.set_theme(self.settings.theme_mode.to_preference());
         ctx.set_zoom_factor(self.settings.ui_scale);
         theme::apply_density(ctx, self.settings.density);
@@ -1617,13 +1647,20 @@ impl App {
             if item(
                 ui,
                 Icon::Folder,
-                self.config.show_repos,
+                self.config.show_repos && !self.theme_browser.open,
                 0,
                 "Repositories (Ctrl+1)",
             )
             .clicked()
             {
-                self.toggle_repos_sidebar();
+                if self.theme_browser.open {
+                    let ctx = ui.ctx().clone();
+                    self.close_themes_browser(&ctx);
+                    self.config.show_repos = true;
+                    self.save_config();
+                } else {
+                    self.toggle_repos_sidebar();
+                }
             }
 
             if has_repo {
@@ -1631,13 +1668,20 @@ impl App {
                 if item(
                     ui,
                     Icon::Tree,
-                    self.config.show_scm,
+                    self.config.show_scm && !self.theme_browser.open,
                     changes,
                     "Source Control (Ctrl+2)",
                 )
                 .clicked()
                 {
-                    self.toggle_scm_sidebar();
+                    if self.theme_browser.open {
+                        let ctx = ui.ctx().clone();
+                        self.close_themes_browser(&ctx);
+                        self.config.show_scm = true;
+                        self.save_config();
+                    } else {
+                        self.toggle_scm_sidebar();
+                    }
                 }
             }
 
@@ -1657,6 +1701,21 @@ impl App {
                 .clicked()
                 {
                     self.open_settings();
+                }
+
+                ui.add_space(Space::XS);
+                let theme_active = self.theme_browser.open;
+                if item(
+                    ui,
+                    Icon::Theme,
+                    theme_active,
+                    0,
+                    "Themes & Open VSX Store",
+                )
+                .clicked()
+                {
+                    let ctx = ui.ctx().clone();
+                    self.open_theme_store(&ctx);
                 }
 
                 if !self.config.show_repos || (has_repo && !self.config.show_scm) {
@@ -1904,6 +1963,11 @@ impl App {
 
     fn main_ui(&mut self, ui: &mut egui::Ui) {
         let p = Palette::of(ui);
+        if self.theme_browser.open && self.theme_browser.selected.is_some() {
+            ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg);
+            self.theme_detail_ui(ui);
+            return;
+        }
         if self.selected().is_none() {
             ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg);
             self.welcome_ui(ui);
@@ -1981,11 +2045,7 @@ impl App {
             (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone())
         });
         if hovering {
-            let p = if ctx.global_style().visuals.dark_mode {
-                crate::theme::DARK
-            } else {
-                crate::theme::LIGHT
-            };
+            let p = theme::Palette::for_ctx(ctx);
             let rect = ctx.content_rect();
             egui::Area::new(egui::Id::unique("drop_overlay"))
                 .order(egui::Order::Foreground)
@@ -2123,7 +2183,7 @@ impl eframe::App for App {
         Panel::bottom("status_bar")
             .frame(
                 Frame::new()
-                    .fill(p.panel_bg)
+                    .fill(p.statusbar_bg)
                     .inner_margin(m.statusbar_margin),
             )
             .show(ui, |ui| self.status_bar_ui(ui));
@@ -2148,7 +2208,14 @@ impl eframe::App for App {
                     .inner_margin(Margin::symmetric(4, 6)),
             )
             .show(ui, |ui| self.activity_bar_ui(ui));
-        if self.config.show_repos {
+        if self.theme_browser.open {
+            Panel::left("themes")
+                .resizable(true)
+                .default_size(280.0)
+                .size_range(220.0..=440.0)
+                .frame(sidebar)
+                .show(ui, |ui| self.themes_sidebar_ui(ui));
+        } else if self.config.show_repos {
             Panel::left("repositories")
                 .resizable(true)
                 .default_size(250.0)
@@ -2166,7 +2233,7 @@ impl eframe::App for App {
                 )
                 .show(ui, |ui| self.repo_tabs_ui(ui));
         }
-        if self.selected().is_some() && self.config.show_scm {
+        if self.selected().is_some() && self.config.show_scm && !self.theme_browser.open {
             Panel::left("source-control")
                 .resizable(true)
                 .default_size(320.0)

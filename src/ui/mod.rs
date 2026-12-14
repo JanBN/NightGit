@@ -28,6 +28,7 @@ pub mod stashes;
 pub mod statusbar;
 pub mod submodules;
 pub mod tabs;
+pub mod theme_store;
 pub mod toasts;
 pub mod toolbar;
 pub mod watch;

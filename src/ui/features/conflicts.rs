@@ -265,7 +265,7 @@ struct Editor {
     current: usize,
     /// The file changed on disk while there were unsaved choices.
     stale: bool,
-    colors: Option<(bool, Option<Vec<Spans>>, Option<Vec<Spans>>)>,
+    colors: Option<((bool, u64), Option<Vec<Spans>>, Option<Vec<Spans>>)>,
 }
 
 impl Editor {
@@ -418,7 +418,7 @@ fn run(repo: &Path, action: Action) -> GitResult<Done> {
     }
 }
 
-type Colors = (String, bool, Option<Vec<Spans>>, Option<Vec<Spans>>);
+type Colors = (String, (bool, u64), Option<Vec<Spans>>, Option<Vec<Spans>>);
 
 pub struct ConflictEditor {
     repo: PathBuf,
@@ -545,10 +545,10 @@ impl ConflictEditor {
                 Err(e) => self.file_error = Some(e),
             }
         }
-        if let Some(Ok((path, dark, ours, theirs))) = self.coloring.poll()
+        if let Some(Ok((path, key, ours, theirs))) = self.coloring.poll()
             && let Some(editor) = self.editors.get_mut(&path)
         {
-            editor.colors = Some((dark, ours, theirs));
+            editor.colors = Some((key, ours, theirs));
         }
         if let Some(result) = self.action.poll() {
             match result {
@@ -573,20 +573,21 @@ impl ConflictEditor {
         }
     }
 
-    fn colorize(&mut self, dark: bool) {
+    fn colorize(&mut self, key: (bool, u64)) {
         let Some(path) = self.selected.clone() else { return };
         let Some(editor) = self.editors.get(&path) else { return };
         if self.coloring.running()
             || editor.doc().is_none()
-            || editor.colors.as_ref().is_some_and(|c| c.0 == dark)
+            || editor.colors.as_ref().is_some_and(|c| c.0 == key)
         {
             return;
         }
         let (ours, theirs) = (editor.sides.ours.clone(), editor.sides.theirs.clone());
+        let dark = key.0;
         self.coloring.start(&self.ctx, move || {
             let a = highlight::highlight(&path, &ours, dark);
             let b = highlight::highlight(&path, &theirs, dark);
-            Ok((path, dark, a, b))
+            Ok((path, key, a, b))
         });
     }
 
@@ -1384,7 +1385,7 @@ impl Feature for ConflictEditor {
     fn show(&mut self, ui: &mut egui::Ui) -> FeatureEvent {
         let ctx = ui.ctx().clone();
         self.poll();
-        self.colorize(ui.visuals().dark_mode);
+        self.colorize((ui.visuals().dark_mode, crate::theme::theme_revision(&ctx)));
         self.keys(&ctx);
         let p = Palette::of(ui);
         ui.painter().rect_filled(ui.available_rect_before_wrap(), 0.0, p.bg);

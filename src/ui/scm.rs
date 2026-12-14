@@ -59,15 +59,10 @@ impl App {
                 };
                 let search_resp = widgets::icon_button(ui, Icon::Search, filter_tip);
                 if !self.view.changes.filter.is_empty() {
-                    let yellow = if ui.visuals().dark_mode {
-                        egui::Color32::from_rgb(0xf5, 0xc4, 0x00)
-                    } else {
-                        egui::Color32::from_rgb(0xd9, 0x8a, 0x00)
-                    };
                     ui.painter().rect_stroke(
                         search_resp.rect,
                         Radius::MD,
-                        egui::Stroke::new(1.5, yellow),
+                        egui::Stroke::new(1.5, Palette::of(ui).modified),
                         egui::StrokeKind::Inside,
                     );
                 }

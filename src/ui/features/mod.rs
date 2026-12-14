@@ -6,7 +6,7 @@ mod common;
 mod conflicts;
 mod diff;
 mod diffdoc;
-mod highlight;
+pub mod highlight;
 mod history;
 mod rebase;
 mod reflog;
