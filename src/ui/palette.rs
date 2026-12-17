@@ -23,7 +23,10 @@ enum CmdKind {
     Op(Op),
     StashDialog,
     SwitchBranch,
+    CreateBranch,
+    RenameCurrentBranch,
     MergeBranch,
+    AbortMerge,
     SearchInFiles,
     WorkOverview,
     SwitchRepo,
@@ -145,12 +148,38 @@ impl App {
             CmdItem { label: "Open Settings…".into(), shortcut: Some(ShortcutAction::OpenSettings), kind: CmdKind::OpenSettings },
         ];
         if let Some(sel) = self.selected() {
+            items.push(CmdItem {
+                label: "Create New Branch…".into(),
+                shortcut: None,
+                kind: CmdKind::CreateBranch,
+            });
+            if self
+                .selected_status()
+                .is_some_and(|s| !s.detached && !s.branch.is_empty())
+            {
+                items.push(CmdItem {
+                    label: "Rename Current Branch…".into(),
+                    shortcut: None,
+                    kind: CmdKind::RenameCurrentBranch,
+                });
+            }
             let pin_label = if self.is_tab_pinned(sel) {
                 "Tab: Unpin Current Tab"
             } else {
                 "Tab: Pin Current Tab"
             };
             items.push(CmdItem { label: pin_label.into(), shortcut: None, kind: CmdKind::PinCurrentTab });
+            if self
+                .repos
+                .get(sel)
+                .is_some_and(|s| s.operation == Some("merge"))
+            {
+                items.push(CmdItem {
+                    label: "Abort Merge…".into(),
+                    shortcut: None,
+                    kind: CmdKind::AbortMerge,
+                });
+            }
             if !self.is_tab_pinned(sel) && self.open_tabs.len() > 1 {
                 items.push(CmdItem { label: "Tab: Close Current Tab".into(), shortcut: None, kind: CmdKind::CloseCurrentTab });
             }
@@ -376,7 +405,43 @@ impl App {
                 }
                 CmdKind::StashDialog => self.new_stash(),
                 CmdKind::SwitchBranch => self.open_switcher(),
+                CmdKind::CreateBranch => {
+                    if let Some(repo) = self.selected().cloned() {
+                        self.dialog = Some(crate::ui::dialogs::Dialog::NewBranch {
+                            repo,
+                            start: "HEAD".into(),
+                            name: String::new(),
+                            switch: true,
+                        });
+                    }
+                }
+                CmdKind::RenameCurrentBranch => {
+                    if let Some(repo) = self.selected().cloned() {
+                        if let Some(old) = self
+                            .selected_status()
+                            .filter(|s| !s.detached && !s.branch.is_empty())
+                            .map(|s| s.branch.clone())
+                        {
+                            self.dialog = Some(crate::ui::dialogs::Dialog::RenameBranch {
+                                repo,
+                                name: old.clone(),
+                                old,
+                            });
+                        }
+                    }
+                }
                 CmdKind::MergeBranch => self.open_merge_switcher(),
+                CmdKind::AbortMerge => {
+                    if let Some(repo) = self.selected().cloned() {
+                        if self
+                            .repos
+                            .get(&repo)
+                            .is_some_and(|s| s.operation == Some("merge") && s.allows(&Op::Abort))
+                        {
+                            self.dialog = Some(crate::ui::dialogs::Dialog::confirm(repo, Op::Abort));
+                        }
+                    }
+                }
                 CmdKind::SearchInFiles => self.open_search(),
                 CmdKind::WorkOverview => self.open_work(),
                 CmdKind::SwitchRepo => {

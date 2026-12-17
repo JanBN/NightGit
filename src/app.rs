@@ -39,8 +39,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-const REFRESH_FOCUSED: Duration = Duration::from_secs(5);
-const REFRESH_BACKGROUND: Duration = Duration::from_secs(20);
+const REFRESH_FOCUSED: Duration = Duration::from_secs(30);
+const REFRESH_BACKGROUND: Duration = Duration::from_secs(60);
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(300);
 const WATCH_MIN_INTERVAL: Duration = Duration::from_secs(1);
 const LOG_PAGE: usize = 500;
@@ -600,13 +600,21 @@ impl App {
         }
     }
 
-    /// Periodic refresh of every repository, skipping those still being read.
+    /// Refresh every repository, skipping those still being read.
     pub(crate) fn refresh_all(&mut self) {
+        self.refresh_repos(true);
+    }
+
+    fn refresh_repos(&mut self, include_selected: bool) {
         self.last_refresh = Instant::now();
+        let selected = self.config.selected.as_ref();
         for (path, state) in &mut self.repos {
+            if !include_selected && selected == Some(path) {
+                continue;
+            }
             if !state.in_flight {
                 state.in_flight = true;
-                let urgent = self.config.selected.as_ref() == Some(path);
+                let urgent = selected == Some(path);
                 self.jobs.status(path.clone(), urgent, state.amend);
             }
         }
@@ -1535,7 +1543,6 @@ impl App {
         let focused = ctx.input(|i| i.focused);
         if focused && !self.was_focused && now - self.last_refresh > Duration::from_secs(1) {
             self.refresh_all();
-            self.reload_all();
         }
         self.was_focused = focused;
 
@@ -1545,7 +1552,7 @@ impl App {
             REFRESH_BACKGROUND
         };
         if now.saturating_duration_since(self.last_refresh) >= interval {
-            self.refresh_all();
+            self.refresh_repos(self.watch.is_none());
         }
         let mut wake = interval.saturating_sub(now.saturating_duration_since(self.last_refresh));
 
