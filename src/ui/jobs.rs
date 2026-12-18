@@ -55,8 +55,10 @@ pub enum Op {
     CreateBranch { name: String, start: String },
     CreateBranchOnly { name: String, start: String },
     Fetch,
+    AutoFetch,
     Pull,
     PullRebase,
+    PullBranch { branch: String },
     Push,
     ForcePush,
     PushTags(String),
@@ -169,10 +171,12 @@ impl Op {
         matches!(
             self,
             Op::Fetch
+                | Op::AutoFetch
                 | Op::Push
                 | Op::ForcePush
                 | Op::PushTags(_)
                 | Op::Publish { .. }
+                | Op::PullBranch { .. }
                 | Op::DeleteRemoteBranch(_)
                 | Op::DeleteRemoteBranches(_)
         )
@@ -204,9 +208,10 @@ impl Op {
             Op::UndoCommit => "Undo last commit",
             Op::Checkout(_) | Op::CheckoutCarry(_) => "Checkout",
             Op::CreateBranch { .. } | Op::CreateBranchOnly { .. } => "Create branch",
-            Op::Fetch => "Fetch",
+            Op::Fetch | Op::AutoFetch => "Fetch",
             Op::Pull => "Pull",
             Op::PullRebase => "Pull (rebase)",
+            Op::PullBranch { .. } => "Pull (fast-forward)",
             Op::Push => "Push",
             Op::ForcePush => "Force push",
             Op::PushTags(_) => "Push tags",
@@ -262,7 +267,8 @@ impl Op {
             | Op::Unstage(_)
             | Op::UnstageAll
             | Op::UnstageAmend(_)
-            | Op::UnstageAllAmend => return None,
+            | Op::UnstageAllAmend
+            | Op::AutoFetch => return None,
             Op::Discard(c) => format!("Discarded changes in {} file(s)", c.len()),
             Op::AddToGitignore(p) => {
                 if p.len() == 1 {
@@ -287,6 +293,7 @@ impl Op {
             Op::CreateBranchOnly { name, .. } => format!("Created branch {name}"),
             Op::Fetch => "Fetch finished".into(),
             Op::Pull | Op::PullRebase => "Pull finished".into(),
+            Op::PullBranch { branch } => format!("Pulled {branch}"),
             Op::Push => "Push finished".into(),
             Op::ForcePush => "Force push finished".into(),
             Op::PushTags(r) => format!("Tags pushed to {r}"),
@@ -438,9 +445,10 @@ impl Op {
             Op::CreateBranchOnly { name, start } => {
                 quiet(git::create_branch_only(repo, name, start))
             }
-            Op::Fetch => text(git::fetch(repo)),
+            Op::Fetch | Op::AutoFetch => text(git::fetch(repo)),
             Op::Pull => text(git::pull(repo)),
             Op::PullRebase => text(git::pull_rebase(repo)),
+            Op::PullBranch { branch } => text(git::pull_branch(repo, branch)),
             Op::Push => text(git::push(repo)),
             Op::ForcePush => text(git::push_force_with_lease(repo)),
             Op::PushTags(remote) => text(git::push_tags(repo, remote)),

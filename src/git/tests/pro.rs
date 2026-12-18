@@ -854,3 +854,41 @@ fn bulk_fetch_and_ff_only_pull() {
     assert_eq!(of(&lonely), Ok(Some(PullOutcome::NoUpstream)));
     assert_eq!(of(&a), Ok(Some(PullOutcome::UpToDate)));
 }
+
+#[test]
+fn pull_non_current_branch() {
+    let t = Temp::new("pull-branch");
+    let (bare, a) = with_remote(&t);
+    let b = t.0.join("b");
+    clone_repo(bare.to_str().unwrap(), &b, false).unwrap();
+    configure(&b);
+
+    // Push a new commit from `a` to `origin/main`.
+    put(&a, "f.txt", "two\n");
+    commit_all(&a, "two");
+    push(&a).unwrap();
+
+    // In `b`, switch away from `main` onto `side` with uncommitted changes.
+    create_branch(&b, "side", "").unwrap();
+    put(&b, "side.txt", "dirty\n");
+
+    // Fast-forwarding non-current `main` succeeds without touching `side` or its dirty file.
+    let msg = pull_branch(&b, "main").unwrap();
+    assert!(msg.contains("1 commit"), "{msg}");
+    assert_eq!(status(&b).unwrap().branch, "side");
+    assert_eq!(get(&b, "side.txt"), "dirty\n");
+    let details = branch_details(&b).unwrap();
+    let main_info = details.iter().find(|x| x.name == "main").unwrap();
+    assert_eq!((main_info.ahead, main_info.behind), (0, 0));
+
+    // Current branch is rejected.
+    assert!(pull_branch(&b, "side").is_err());
+
+    // Diverged non-current branch is rejected.
+    create_branch(&b, "div", "HEAD~0").unwrap();
+    set_upstream(&b, "div", "origin/main").unwrap();
+    put(&b, "div.txt", "local\n");
+    commit_all(&b, "local commit");
+    checkout(&b, "side").unwrap();
+    assert!(pull_branch(&b, "div").is_err());
+}

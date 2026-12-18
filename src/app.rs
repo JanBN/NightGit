@@ -488,12 +488,24 @@ impl App {
         self.jobs
             .detect_azure_repo(path.clone(), self.settings.azure_custom_hosts.clone());
         self.jobs
-            .detect_github_repo(path, self.settings.github_custom_hosts.clone());
+            .detect_github_repo(path.clone(), self.settings.github_custom_hosts.clone());
         // The page stays the same, which makes comparing repositories easy.
         if self.page != Page::Stashes {
             self.load_stashes();
         }
         self.reload_page();
+        self.auto_fetch(&path);
+    }
+
+    fn auto_fetch(&mut self, repo: &Path) {
+        let Some(state) = self.repos.get_mut(repo) else {
+            return;
+        };
+        if state.error.is_some() || !state.allows(&Op::AutoFetch) {
+            return;
+        }
+        state.net = Some(Op::AutoFetch);
+        self.jobs.op(repo.to_path_buf(), Op::AutoFetch);
     }
 
     /// The listed or known repository at this path.
@@ -1429,7 +1441,7 @@ impl App {
                         name: "origin".to_owned(),
                         url: String::new(),
                     });
-                } else {
+                } else if !matches!(op, Op::AutoFetch) {
                     self.toasts.push(
                         ToastKind::Error,
                         format!("{} failed · {name}", op.label()),
@@ -1457,7 +1469,7 @@ impl App {
                     .detect_github_repo(repo.clone(), self.settings.github_custom_hosts.clone());
             } else if matches!(
                 op,
-                Op::Fetch | Op::Push | Op::ForcePush | Op::Publish { .. }
+                Op::Fetch | Op::AutoFetch | Op::Push | Op::ForcePush | Op::Publish { .. }
             ) {
                 if self.view.azure_repo.is_some() {
                     self.refresh_azure();

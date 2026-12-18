@@ -51,6 +51,7 @@ pub struct Switcher {
 
 enum Action {
     Checkout(String),
+    PullBranch(String),
     NewFrom(String),
     Rename(String),
     Delete(String),
@@ -116,6 +117,17 @@ fn menu(
         }
         _ => item(ui, "Checkout", other, Action::Checkout(name())),
     }
+    let mut pull_ff_clicked = false;
+    if !b.is_remote && other && b.worktree.is_none() && b.upstream.is_some() && !b.gone {
+        let can_ff = b.ahead == 0;
+        let mut resp = ui.add_enabled(can_ff, egui::Button::new("Pull (fast-forward)"));
+        if !can_ff {
+            resp = resp.on_disabled_hover_text(
+                "Branch has local commits; checkout to merge or rebase",
+            );
+        }
+        pull_ff_clicked = resp.clicked();
+    }
     item(ui, "New branch from here…", true, Action::NewFrom(name()));
     item(ui, "Add worktree…", b.worktree.is_none(), Action::AddWorktree(name()));
     ui.separator();
@@ -152,6 +164,10 @@ fn menu(
             *out = Some(Action::SetUpstream(b.name.clone(), None));
             ui.close();
         }
+    }
+    if pull_ff_clicked {
+        *out = Some(Action::PullBranch(name()));
+        ui.close();
     }
     ui.separator();
     if has_azure {
@@ -540,7 +556,14 @@ impl App {
                     let gh_pr_id = matching_gh_pr.map(|pr| pr.number);
                     let can_publish =
                         !b.is_remote && (b.upstream.is_none() || b.gone) && !remotes.is_empty();
-                    let right_reserved = if can_publish { 68.0 } else { 44.0 };
+                    let can_pull_ff = !b.is_remote
+                        && !b.is_current
+                        && b.worktree.is_none()
+                        && b.upstream.is_some()
+                        && !b.gone
+                        && b.ahead == 0
+                        && b.behind > 0;
+                    let right_reserved = if can_publish || can_pull_ff { 68.0 } else { 44.0 };
                     paint_row(ui, rect, b, right_reserved, pr_badge, build_ok);
 
                     let cb_rect = Rect::from_min_size(
@@ -580,6 +603,16 @@ impl App {
                         let more = widgets::icon_button(ui, Icon::More, "Branch actions");
                         egui::Popup::menu(&more)
                             .show(|ui| menu(ui, b, is_fav, remotes, &upstreams, has_azure, az_pr_id, has_github, gh_pr_id, &mut action));
+                        if can_pull_ff {
+                            let tip = format!(
+                                "Pull (fast-forward to {}, {} behind)",
+                                b.upstream.as_deref().unwrap_or("upstream"),
+                                b.behind
+                            );
+                            if widgets::icon_button(ui, Icon::Pull, &tip).clicked() {
+                                action = Some(Action::PullBranch(b.name.clone()));
+                            }
+                        }
                         if can_publish {
                             if remotes.len() == 1 {
                                 let tip = format!("Publish to {}", remotes[0].name);
@@ -691,6 +724,7 @@ impl App {
     fn branch_action(&mut self, repo: PathBuf, action: Action) {
         match action {
             Action::Checkout(name) => self.request_checkout(name),
+            Action::PullBranch(branch) => self.run_op(repo, Op::PullBranch { branch }),
             Action::NewFrom(start) => {
                 self.dialog = Some(Dialog::NewBranch {
                     repo,

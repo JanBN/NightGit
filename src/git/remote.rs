@@ -149,6 +149,59 @@ pub fn pull_ff_only(repo: &Path) -> GitResult<PullOutcome> {
     })
 }
 
+/// Fetch and fast-forward a non-checked-out local branch to its upstream.
+/// Never touches the index or working tree.
+pub fn pull_branch(repo: &Path, branch: &str) -> GitResult<String> {
+    check_name(branch)?;
+    if !remote_list(repo)?.is_empty() {
+        fetch(repo)?;
+    }
+    let local_ref = format!("refs/heads/{branch}");
+    let wt = read(repo, &["for-each-ref", "--format=%(worktreepath)", &local_ref]).run()?;
+    if !wt.text().trim().is_empty() {
+        return Err(format!(
+            "Branch {branch} is checked out in a worktree; switch to it to pull."
+        ));
+    }
+    let local_oid = read(repo, &["rev-parse", "--verify", "--quiet", &local_ref])
+        .output()?
+        .text()
+        .trim()
+        .to_string();
+    if local_oid.is_empty() {
+        return Err(format!("Branch {branch} does not exist."));
+    }
+    let upstream_spec = format!("{branch}@{{upstream}}");
+    let upstream_out = read(repo, &["rev-parse", "--verify", "--quiet", &upstream_spec]).output()?;
+    if upstream_out.code != 0 {
+        return Err(format!("Branch {branch} has no upstream."));
+    }
+    let upstream_oid = upstream_out.text().trim().to_string();
+    if local_oid == upstream_oid {
+        return Ok(format!("{branch} is already up to date."));
+    }
+    let anc = read(repo, &["merge-base", "--is-ancestor", &local_oid, &upstream_oid]).output()?;
+    if anc.code != 0 {
+        return Err(format!(
+            "Cannot fast-forward {branch}: it has local commits not on its upstream."
+        ));
+    }
+    let range = format!("{local_oid}..{upstream_oid}");
+    let count: u32 = read(repo, &["rev-list", "--count", &range])
+        .run()?
+        .text()
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    write(
+        repo,
+        &["update-ref", "-m", "pull (fast-forward)", &local_ref, &upstream_oid, &local_oid],
+    )
+    .run()?;
+    let unit = if count == 1 { "commit" } else { "commits" };
+    Ok(format!("Fast-forwarded {branch} by {count} {unit}."))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BulkOp {
     Fetch,

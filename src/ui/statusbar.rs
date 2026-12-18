@@ -339,8 +339,8 @@ fn bar_item(
 
 fn op_label(op: &Op) -> &'static str {
     match op {
-        Op::Fetch => "Fetching…",
-        Op::Pull | Op::PullRebase => "Pulling…",
+        Op::Fetch | Op::AutoFetch => "Fetching…",
+        Op::Pull | Op::PullRebase | Op::PullBranch { .. } => "Pulling…",
         Op::Push | Op::ForcePush | Op::Publish { .. } | Op::PushTags(_) => "Pushing…",
         Op::Sync => "Syncing…",
         Op::Commit { .. } => "Committing…",
