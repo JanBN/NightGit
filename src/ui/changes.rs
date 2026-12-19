@@ -3,6 +3,7 @@
 use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
+use crate::git::StashOptions;
 use crate::launcher::Tool;
 use crate::model::{ChangeKind, FileChange, RepoStatus};
 use crate::theme::Palette;
@@ -271,6 +272,10 @@ enum Action {
     Stage(Vec<FileChange>),
     Unstage(Vec<FileChange>),
     Discard(Vec<FileChange>),
+    /// Stash these files right away.
+    Stash(Vec<FileChange>),
+    /// Open the stash dialog with these files checked.
+    StashDialog(Vec<FileChange>),
     AddToGitignore(Vec<String>),
     PurgeAndIgnore(Vec<String>),
     StageAll,
@@ -278,6 +283,20 @@ enum Action {
     History(String),
     Blame(String),
     Toggle(Section, Option<String>),
+}
+
+/// "Stash" (right away) and "Stash…" (dialog) for the given files.
+fn stash_items(ui: &mut egui::Ui, writable: bool, files: &[FileChange], action: &mut Option<Action>) {
+    let enabled = writable && !files.is_empty();
+    let many = if files.len() > 1 { format!(" {} files", files.len()) } else { String::new() };
+    if ui.add_enabled(enabled, egui::Button::new(format!("Stash{many}"))).clicked() {
+        *action = Some(Action::Stash(files.to_vec()));
+        ui.close();
+    }
+    if ui.add_enabled(enabled, egui::Button::new(format!("Stash{many}…"))).clicked() {
+        *action = Some(Action::StashDialog(files.to_vec()));
+        ui.close();
+    }
 }
 
 fn full_path_string(repo: &Path, rel: &str) -> String {
@@ -565,6 +584,11 @@ impl App {
                                     action = Some(Action::Discard(below()));
                                     ui.close();
                                 }
+                                let stashable: Vec<FileChange> = below()
+                                    .into_iter()
+                                    .filter(|c| c.kind != ChangeKind::Conflicted)
+                                    .collect();
+                                stash_items(ui, writable, &stashable, &mut action);
                                 if ui
                                     .add_enabled(
                                         writable,
@@ -754,6 +778,12 @@ impl App {
                                     ui.close();
                                 }
                                 let targets = list.targets(section, *i);
+                                let stashable: Vec<FileChange> = targets
+                                    .iter()
+                                    .filter(|c| c.kind != ChangeKind::Conflicted)
+                                    .cloned()
+                                    .collect();
+                                stash_items(ui, writable, &stashable, &mut action);
                                 let can_ignore =
                                     writable && targets.iter().any(|c| c.path != ".gitignore");
                                 let ignore_label = if n > 1 {
@@ -994,6 +1024,20 @@ impl App {
             Action::Discard(changes) => {
                 self.dialog = Some(Dialog::Discard { repo, changes });
             }
+            Action::Stash(files) => {
+                let mut options = StashOptions {
+                    include_untracked: files.iter().any(|c| c.kind == ChangeKind::Untracked),
+                    ..Default::default()
+                };
+                for c in &files {
+                    options.paths.push(c.path.clone());
+                    options.paths.extend(c.old_path.clone());
+                }
+                options.paths.sort();
+                options.paths.dedup();
+                self.run_op(repo, Op::StashSave(options));
+            }
+            Action::StashDialog(files) => self.new_stash_of(&files),
             Action::AddToGitignore(patterns) => self.run_op(repo, Op::AddToGitignore(patterns)),
             Action::PurgeAndIgnore(patterns) => {
                 self.dialog = Some(Dialog::PurgeAndIgnore { repo, patterns });

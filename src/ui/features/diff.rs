@@ -974,9 +974,31 @@ impl DiffTool {
             });
         }
 
+        let prev_scroll = ui.spacing().scroll;
+        let prev_visuals = ui.visuals().clone();
+        ui.spacing_mut().scroll = egui::style::ScrollStyle {
+            floating: false,
+            bar_width: 6.0,
+            bar_inner_margin: 2.0,
+            bar_outer_margin: 2.0,
+            ..prev_scroll
+        };
+        {
+            let w = &mut ui.visuals_mut().widgets;
+            let pill = egui::CornerRadius::same(3);
+            w.inactive.fg_stroke.color = p.text_dim.gamma_multiply(0.40);
+            w.hovered.fg_stroke.color = p.text_dim.gamma_multiply(0.70);
+            w.active.fg_stroke.color = p.text_dim.gamma_multiply(0.90);
+            w.inactive.corner_radius = pill;
+            w.hovered.corner_radius = pill;
+            w.active.corner_radius = pill;
+        }
+
+        const MARKER_GUTTER: f32 = 6.0;
         let cw = code::char_width(ui);
         let gutter = cw * 6.0 + 8.0;
-        let width = ui.available_width();
+        let bar = ui.spacing().scroll.allocated_width();
+        let width = (ui.available_width() - bar - MARKER_GUTTER).max(1.0);
         let text_width = if self.split {
             width / 2.0 - gutter - 8.0
         } else {
@@ -1007,6 +1029,7 @@ impl DiffTool {
         let current = self.current.map(|c| self.changes[c]);
         let mut right_click_row = None;
         let area_out = area.show_viewport(ui, |ui, viewport| {
+            *ui.visuals_mut() = prev_visuals.clone();
             let total = rows.len() as f32 * code::ROW;
             ui.set_height(total);
             ui.set_width(width);
@@ -1122,6 +1145,8 @@ impl DiffTool {
             }
             response
         });
+        *ui.visuals_mut() = prev_visuals;
+        ui.spacing_mut().scroll = prev_scroll;
         if let Some(row) = right_click_row {
             self.context_row = Some(row);
         }
@@ -1176,11 +1201,11 @@ impl DiffTool {
         {
             self.events.error(e);
         }
-        // Paint change markers along the vertical scrollbar track.
+        // Paint change markers in the gutter just to the left of the vertical scrollbar.
         if !self.rows.is_empty() {
             let track = area_out.inner_rect;
-            let bar_x0 = (track.right() - 7.0).max(track.left());
-            let bar_x1 = track.right() - 1.0;
+            let bar_x0 = (track.right() - 5.0).max(track.left());
+            let bar_x1 = (track.right() - 2.0).max(bar_x0);
             let total = self.rows.len() as f32;
             let h = track.height();
             if h > 16.0 && bar_x1 > bar_x0 {
@@ -1209,7 +1234,7 @@ impl DiffTool {
                     i += 1;
                 }
                 // Click or drag on the marker strip to jump directly to that part of the diff.
-                let strip = Rect::from_min_max(pos2(bar_x0 - 3.0, track.top()), pos2(bar_x1, track.bottom()));
+                let strip = Rect::from_min_max(pos2(bar_x0 - 1.0, track.top()), pos2(track.right(), track.bottom()));
                 let strip_resp = ui
                     .interact(strip, ui.scope_id().with("diff-minimap"), Sense::click_and_drag())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);

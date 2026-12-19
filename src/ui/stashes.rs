@@ -3,11 +3,12 @@ use crate::ui::widgets::Pointer as _;
 use crate::theme::{Radius, Space, TextSize};
 use crate::app::App;
 use crate::git::{self, Stash};
-use crate::model::{ChangeKind, FileChange};
+use crate::model::FileChange;
 use crate::theme::Palette;
 use crate::ui::dialogs::Dialog;
 use crate::ui::fonts::semibold;
 use crate::ui::jobs::{Data, Op};
+use crate::ui::stash_dialog::StashDraft;
 use crate::ui::nav::{OverlayKind, Page, Slot, slot_content};
 use crate::ui::toasts::ToastKind;
 use crate::ui::widgets::{self, Icon};
@@ -58,31 +59,27 @@ impl App {
 
     /// Dialog with the options of "git stash push".
     pub(crate) fn new_stash(&mut self) {
+        self.open_stash_dialog(None);
+    }
+
+    /// Same dialog with only `files` checked.
+    pub(crate) fn new_stash_of(&mut self, files: &[FileChange]) {
+        self.open_stash_dialog(Some(files));
+    }
+
+    fn open_stash_dialog(&mut self, only: Option<&[FileChange]>) {
         let Some(repo) = self.selected().cloned() else {
             return;
         };
         let Some(status) = self.selected_status() else {
             return;
         };
-        let mut files: Vec<FileChange> = status.staged.clone();
-        for change in &status.unstaged {
-            if !files.iter().any(|f| f.path == change.path) {
-                files.push(change.clone());
-            }
-        }
-        if files.is_empty() {
+        let draft = StashDraft::new(status, only);
+        if draft.is_empty() {
             self.toasts.push(ToastKind::Info, "Nothing to stash", "");
             return;
         }
-        files.sort_by(|a, b| a.path.cmp(&b.path));
-        let untracked = files.iter().any(|f| f.kind == ChangeKind::Untracked);
-        self.dialog = Some(Dialog::StashSave {
-            repo,
-            message: String::new(),
-            untracked,
-            keep_index: false,
-            files: files.into_iter().map(|f| (f, true)).collect(),
-        });
+        self.dialog = Some(Dialog::StashSave { repo, draft: Box::new(draft) });
     }
 
     pub(crate) fn stashes_ui(&mut self, ui: &mut egui::Ui) {

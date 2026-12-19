@@ -892,3 +892,44 @@ fn pull_non_current_branch() {
     checkout(&b, "side").unwrap();
     assert!(pull_branch(&b, "div").is_err());
 }
+
+#[test]
+fn stash_staged_unstaged_and_snapshot() {
+    let t = Temp::new("stash-modes");
+    let r = t.0.as_path();
+    init(r);
+    put(r, "a.txt", "a\n");
+    put(r, "b.txt", "b\n");
+    put(r, "c.txt", "c\n");
+    commit_all(r, "base");
+
+    // a: staged only, b: unstaged only, c: both.
+    put(r, "a.txt", "a2\n");
+    put(r, "c.txt", "c2\n");
+    stage(r, &s(&["a.txt", "c.txt"])).unwrap();
+    put(r, "b.txt", "b2\n");
+    put(r, "c.txt", "c3\n");
+
+    // Staged only (clean files): c, which also has unstaged edits, stays.
+    let staged = StashOptions { paths: s(&["a.txt"]), ..Default::default() };
+    stash_save(r, &staged).unwrap().unwrap();
+    assert_eq!(get(r, "a.txt"), "a\n");
+    assert_eq!(get(r, "b.txt"), "b2\n");
+    assert_eq!(get(r, "c.txt"), "c3\n");
+    stash_pop_hash(r, &stashes(r).unwrap()[0].hash).unwrap();
+    stage(r, &s(&["a.txt"])).unwrap();
+
+    // Unstaged only (everything): the index stays, the worktree is reset to it.
+    let unstaged = StashOptions { keep_index: true, ..Default::default() };
+    stash_save(r, &unstaged).unwrap().unwrap();
+    assert_eq!(get(r, "b.txt"), "b\n");
+    assert_eq!(get(r, "a.txt"), "a2\n", "staged-only file untouched");
+    assert_eq!(get(r, "c.txt"), "c2\n", "index version of c kept");
+
+    // Snapshot: stash exists and the working tree is unchanged.
+    put(r, "b.txt", "b4\n");
+    let snap = StashOptions { keep_working_tree: true, paths: s(&["b.txt"]), ..Default::default() };
+    stash_save(r, &snap).unwrap().unwrap();
+    assert_eq!(get(r, "b.txt"), "b4\n");
+    assert_eq!(stashes(r).unwrap().len(), 2);
+}

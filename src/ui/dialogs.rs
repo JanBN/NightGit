@@ -12,9 +12,9 @@ use crate::github::{
 };
 use crate::git::{
     self, CommitOptions, GitResult, MergeMode, MergeOptions, MergePreview, PurgeProgress, Remote,
-    StashOptions, WorktreeTarget,
+    WorktreeTarget,
 };
-use crate::model::{ChangeKind, FileChange, ResetMode};
+use crate::model::{FileChange, ResetMode};
 use crate::theme::Palette;
 use crate::ui::fonts::semibold;
 use crate::ui::jobs::{Data, Op, Then, short};
@@ -116,13 +116,7 @@ pub enum Dialog {
         remote: Vec<String>,
         force: bool,
     },
-    StashSave {
-        repo: PathBuf,
-        message: String,
-        untracked: bool,
-        keep_index: bool,
-        files: Vec<(FileChange, bool)>,
-    },
+    StashSave { repo: PathBuf, draft: Box<crate::ui::stash_dialog::StashDraft> },
     StashBranch { repo: PathBuf, index: usize, hash: String, name: String },
     StashRename { repo: PathBuf, index: usize, hash: String, old: String, message: String },
     WorktreeAdd {
@@ -431,7 +425,7 @@ fn clone_name(url: &str) -> String {
 }
 
 /// Single-line input that grabs focus when the dialog opens.
-fn text_input(ui: &mut egui::Ui, value: &mut String, hint: &'static str) -> egui::Response {
+pub(crate) fn text_input(ui: &mut egui::Ui, value: &mut String, hint: &'static str) -> egui::Response {
     let edit = ui.add(
         egui::TextEdit::singleline(value)
             .hint_text(hint)
@@ -623,7 +617,11 @@ impl App {
         let modal = egui::Modal::new(egui::Id::unique("dialog"))
             .frame(crate::theme::modal_frame(ctx))
             .show(ctx, |ui| {
-            ui.set_width(if matches!(dialog, Dialog::AdvancedCommit { .. }) { 490.0 } else { 450.0 });
+            ui.set_width(match dialog {
+                Dialog::AdvancedCommit { .. } => 490.0,
+                Dialog::StashSave { .. } => 640.0,
+                _ => 450.0,
+            });
             let p = Palette::of(ui);
             let (title, action, danger) = dialog.heading();
             ui.label(RichText::new(title).font(semibold(TextSize::LG)));
@@ -1030,36 +1028,10 @@ impl App {
                     }
                     can_confirm = !local.is_empty() || !remote.is_empty();
                 }
-                Dialog::StashSave { message, untracked, keep_index, files, .. } => {
-                    text_input(ui, message, "Message (optional)");
-                    ui.checkbox(untracked, "Include untracked files").pointer();
-                    ui.checkbox(keep_index, "Keep staged changes in place").pointer();
-                    ui.add_space(Space::XS);
-                    let chosen = files.iter().filter(|f| f.1).count();
-                    let mut all = chosen == files.len();
-                    let label = format!("{chosen} of {} file(s)", files.len());
-                    if ui.checkbox(&mut all, label).pointer().changed() {
-                        files.iter_mut().for_each(|f| f.1 = all);
-                    }
-                    let row = ui.spacing().interact_size.y;
-                    egui::ScrollArea::vertical().max_height(180.0).show_rows(
-                        ui,
-                        row,
-                        files.len(),
-                        |ui, range| {
-                            for (change, on) in &mut files[range] {
-                                let label = format!("{}   {}", change.kind.letter(), change.path);
-                                ui.add_enabled(
-                                    *untracked || change.kind != ChangeKind::Untracked,
-                                    egui::Checkbox::new(on, label),
-                                ).pointer();
-                            }
-                        },
-                    );
-                    can_confirm = files
-                        .iter()
-                        .any(|(c, on)| *on && (*untracked || c.kind != ChangeKind::Untracked));
-                    enter_confirms = true;
+                Dialog::StashSave { draft, .. } => {
+                    draft.ui(ui);
+                    // No Enter-to-confirm: Enter in the filter box must not stash.
+                    can_confirm = draft.can_confirm();
                 }
                 Dialog::StashRename { index, old, message, .. } => {
                     ui.colored_label(p.text_dim, format!("Renaming stash@{{{index}}}"));
@@ -1757,26 +1729,7 @@ impl App {
                     (true, true) => {}
                 }
             }
-            Dialog::StashSave { repo, message, untracked, keep_index, files } => {
-                let usable = |c: &FileChange| untracked || c.kind != ChangeKind::Untracked;
-                let everything = files.iter().all(|(c, on)| *on || !usable(c));
-                let mut paths = Vec::new();
-                if !everything {
-                    for (change, _) in files.iter().filter(|(c, on)| *on && usable(c)) {
-                        paths.push(change.path.clone());
-                        if change.kind == ChangeKind::Renamed {
-                            paths.extend(change.old_path.clone());
-                        }
-                    }
-                }
-                let options = StashOptions {
-                    message: message.trim().to_owned(),
-                    include_untracked: untracked,
-                    keep_index,
-                    paths,
-                };
-                self.run_op(repo, Op::StashSave(options))
-            }
+            Dialog::StashSave { repo, draft } => self.run_op(repo, Op::StashSave(draft.options())),
             Dialog::StashRename { repo, index, hash, message, .. } => {
                 self.run_op(repo, Op::StashRename { index, hash, message })
             }

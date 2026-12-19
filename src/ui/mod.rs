@@ -24,6 +24,7 @@ pub mod repos;
 pub mod scm;
 pub mod search;
 pub mod settings;
+pub mod stash_dialog;
 pub mod stashes;
 pub mod statusbar;
 pub mod submodules;

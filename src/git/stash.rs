@@ -56,6 +56,8 @@ pub struct StashOptions {
     /// Only these files; empty = everything. Untracked ones need
     /// `include_untracked`.
     pub paths: Vec<String>,
+    /// Save a snapshot and re-apply it, so the working tree stays as it was.
+    pub keep_working_tree: bool,
 }
 
 fn top_hash(repo: &Path) -> GitResult<Option<String>> {
@@ -81,7 +83,16 @@ pub fn stash_save(repo: &Path, options: &StashOptions) -> GitResult<Option<Strin
     } else {
         with_paths(repo, &args, &options.paths)?;
     }
-    Ok(top_hash(repo)?.filter(|h| Some(h) != before.as_ref()))
+    let saved = top_hash(repo)?.filter(|h| Some(h) != before.as_ref());
+    if options.keep_working_tree
+        && let Some(hash) = &saved
+        && !matches!(apply_hash(repo, hash), Ok(StashOutcome::Applied))
+    {
+        return Err("The changes were stashed, but could not be restored in the working tree. \
+                    Apply the stash to get them back."
+            .into());
+    }
+    Ok(saved)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
