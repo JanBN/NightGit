@@ -568,19 +568,11 @@ impl App {
             .fixed_size(modal_size)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let filter_resp = ui.add(
-                        egui::TextEdit::singleline(&mut kb.filter)
-                            .hint_text("Filter keybindings…")
-                            .desired_width(280.0),
-                    );
-                    crate::ui::widgets::active_filter_border(
-                        ui,
-                        &filter_resp,
-                        !kb.filter.trim().is_empty(),
-                    );
-                    if !kb.filter.is_empty() && ui.button("Clear").clicked() {
-                        kb.filter.clear();
-                    }
+                    crate::ui::widgets::FilterInput::new(&mut kb.filter)
+                        .hint_text("Filter keybindings…")
+                        .desired_width(280.0)
+                        .active_border()
+                        .show(ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let any_custom = !self.settings.custom_shortcuts.is_empty();
                         if ui

@@ -279,12 +279,12 @@ impl StashDraft {
 
         // Selection tools.
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter files…")
-                    .desired_width(180.0)
-                    .margin(egui::Margin::symmetric(8, 3)),
-            );
+            crate::ui::widgets::FilterInput::new(&mut self.filter)
+                .hint_text("Filter files…")
+                .desired_width(180.0)
+                .margin(egui::Margin::symmetric(8, 3))
+                .active_border()
+                .show(ui);
             let mut set_visible: Option<bool> = None;
             if ui.button("Select all").pointer().clicked() {
                 set_visible = Some(true);

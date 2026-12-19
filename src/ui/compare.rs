@@ -153,13 +153,12 @@ fn ref_picker(
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
             ui.set_width(340.0);
-            let edit = ui.add(
-                egui::TextEdit::singleline(query)
-                    .hint_text("Type to filter branches…")
-                    .desired_width(f32::INFINITY)
-                    .margin(egui::Margin::symmetric(8, 5)),
-            );
-            crate::ui::widgets::active_filter_border(ui, &edit, !query.trim().is_empty());
+            let edit = crate::ui::widgets::FilterInput::new(query)
+                .hint_text("Type to filter branches…")
+                .desired_width(f32::INFINITY)
+                .margin(egui::Margin::symmetric(8, 5))
+                .active_border()
+                .show(ui);
             if just_opened {
                 edit.request_focus();
             }

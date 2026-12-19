@@ -294,15 +294,11 @@ impl App {
                 if widgets::icon_button(ui, icon, tip).clicked() {
                     next_tree = Some(!tree_mode);
                 }
-                if !filter.is_empty() && widgets::icon_button(ui, Icon::Close, "Clear filter").clicked() {
-                    filter.clear();
-                }
-                let filter_resp = ui.add(
-                    egui::TextEdit::singleline(&mut filter)
-                        .hint_text("Filter…")
-                        .desired_width(ui.available_width().max(60.0)),
-                );
-                widgets::active_filter_border(ui, &filter_resp, !filter.trim().is_empty());
+                widgets::FilterInput::new(&mut filter)
+                    .hint_text("Filter…")
+                    .desired_width(ui.available_width().max(60.0))
+                    .active_border()
+                    .show(ui);
             });
         });
         ui.add_space(Space::XS);

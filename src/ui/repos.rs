@@ -1391,14 +1391,13 @@ impl App {
                 had_state = true;
             }
         }
-        let search = ui.add(
-            egui::TextEdit::singleline(&mut self.filter)
-                .id(search_id)
-                .hint_text("Search  (Ctrl+Shift+O)")
-                .desired_width(f32::INFINITY)
-                .margin(egui::Margin::symmetric(8, 5)),
-        );
-        widgets::active_filter_border(ui, &search, !self.filter.trim().is_empty());
+        let search = widgets::FilterInput::new(&mut self.filter)
+            .id(search_id)
+            .hint_text("Search  (Ctrl+Shift+O)")
+            .desired_width(f32::INFINITY)
+            .margin(egui::Margin::symmetric(8, 5))
+            .active_border()
+            .show(ui);
         if refocus
             && !had_state
             && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), search_id)

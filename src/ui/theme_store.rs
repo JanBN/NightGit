@@ -803,10 +803,9 @@ impl App {
 
         ui.add_space(Space::XS);
 
-        // Search bar + clear "×" + Go button
+        // Search bar + Go button
         let mut trigger_search = false;
         let mut search_focused = false;
-        let has_query = !self.theme_browser.search_query.is_empty();
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let searching = self.theme_browser.search_rx.is_some();
@@ -820,30 +819,17 @@ impl App {
                 {
                     trigger_search = true;
                 }
-                if has_query
-                    && ui
-                        .small_button("×")
-                        .on_hover_text("Clear search")
-                        .pointer()
-                        .clicked()
-                {
-                    self.theme_browser.search_query.clear();
-                    trigger_search = true;
-                }
                 let edit_w = ui.available_width().max(60.0);
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.theme_browser.search_query)
-                        .id(egui::Id::unique("themes-search-input"))
-                        .hint_text("Search themes…")
-                        .desired_width(edit_w),
-                );
+                let resp = widgets::FilterInput::new(&mut self.theme_browser.search_query)
+                    .id(egui::Id::unique("themes-search-input"))
+                    .hint_text("Search themes…")
+                    .desired_width(edit_w)
+                    .active_border()
+                    .show(ui);
                 search_focused = resp.has_focus();
-                widgets::active_filter_border(
-                    ui,
-                    &resp,
-                    !self.theme_browser.search_query.trim().is_empty(),
-                );
-                if resp.changed() {
+                if resp.cleared {
+                    trigger_search = true;
+                } else if resp.response.changed() {
                     if self.theme_browser.filter != ThemeFilter::InstalledOnly {
                         self.theme_browser.search_debounce_deadline =
                             Some(Instant::now() + SEARCH_DEBOUNCE);

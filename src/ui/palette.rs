@@ -328,12 +328,11 @@ impl App {
             .anchor(Align2::CENTER_TOP, vec2(0.0, 64.0))
             .fixed_size(vec2(520.0, 360.0))
             .show(ctx, |ui| {
-                let input = ui.add(
-                    egui::TextEdit::singleline(&mut palette.query)
-                        .hint_text("Type a command… (Up/Down, Enter)")
-                        .desired_width(f32::INFINITY)
-                        .margin(egui::Margin::symmetric(10, 8)),
-                );
+                let input = crate::ui::widgets::FilterInput::new(&mut palette.query)
+                    .hint_text("Type a command… (Up/Down, Enter)")
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::Margin::symmetric(10, 8))
+                    .show(ui);
                 if palette.focus {
                     input.request_focus();
                     palette.focus = false;

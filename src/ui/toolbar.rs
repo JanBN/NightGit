@@ -429,14 +429,13 @@ impl App {
         if width < 60.0 {
             return;
         }
-        let edit = ui.add(
-            egui::TextEdit::singleline(&mut self.view.search)
-                .id(id)
-                .hint_text("Find commits  (Ctrl+Alt+F)")
-                .desired_width(width - 18.0)
-                .margin(Margin::symmetric(8, 4)),
-        );
-        crate::ui::widgets::active_filter_border(ui, &edit, !self.view.search.trim().is_empty());
+        let edit = widgets::FilterInput::new(&mut self.view.search)
+            .id(id)
+            .hint_text("Find commits  (Ctrl+Alt+F)")
+            .desired_width(width - 18.0)
+            .margin(Margin::symmetric(8, 4))
+            .active_border()
+            .show(ui);
         if edit.changed() {
             self.view.graph.set_search(&self.view.search);
         }

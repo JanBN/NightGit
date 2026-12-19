@@ -388,33 +388,26 @@ impl App {
         let flat = self.config.flat_changes;
         if self.view.changes.filter_open {
             let filter_id = egui::Id::unique("changes-filter");
-            let has_q = !self.view.changes.filter.is_empty();
             let row_w = ui.available_width();
             ui.allocate_ui_with_layout(
                 vec2(row_w, 28.0),
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
-                    let close_tip = if has_q { "Clear filter" } else { "Hide filter" };
-                    if widgets::icon_button(ui, Icon::Close, close_tip).clicked() {
-                        if has_q {
-                            self.view.changes.filter.clear();
-                            self.view.changes.focus_filter = true;
-                        } else {
-                            self.view.changes.filter_open = false;
-                        }
+                    if widgets::icon_button(ui, Icon::Close, "Hide filter").clicked() {
+                        self.view.changes.filter.clear();
+                        self.view.changes.filter_open = false;
                     }
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.view.changes.filter)
-                            .id(filter_id)
-                            .hint_text("Filter changed files…")
-                            .desired_width(f32::INFINITY)
-                            .clip_text(true)
-                            .margin(egui::Margin::symmetric(8, 5)),
-                    );
+                    let resp = widgets::FilterInput::new(&mut self.view.changes.filter)
+                        .id(filter_id)
+                        .hint_text("Filter changed files…")
+                        .desired_width(f32::INFINITY)
+                        .clip_text(true)
+                        .margin(egui::Margin::symmetric(8, 5))
+                        .active_border()
+                        .show(ui);
                     if std::mem::take(&mut self.view.changes.focus_filter) {
                         resp.request_focus();
                     }
-                    widgets::active_filter_border(ui, &resp, has_q);
                 },
             );
             ui.add_space(Space::XS);

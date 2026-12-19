@@ -381,12 +381,11 @@ impl Feature for ReflogView {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let close = common::header(ui, "Reflog", &context, true, |ui| {
-                let filter_resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .hint_text("Filter")
-                        .desired_width(200.0),
-                );
-                crate::ui::widgets::active_filter_border(ui, &filter_resp, !self.filter.trim().is_empty());
+                crate::ui::widgets::FilterInput::new(&mut self.filter)
+                    .hint_text("Filter")
+                    .desired_width(200.0)
+                    .active_border()
+                    .show(ui);
                 let mut ref_items = Vec::with_capacity(branches.len() + 1);
                 ref_items.push(crate::ui::widgets::PickerItem {
                     value: Some("HEAD"),

@@ -179,12 +179,11 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             let width = ui.available_width() - 3.0 * 26.0 - 4.0;
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.search.query.pattern)
-                    .hint_text("Search")
-                    .desired_width(width)
-                    .margin(egui::Margin::symmetric(6, 5)),
-            );
+            let edit = widgets::FilterInput::new(&mut self.search.query.pattern)
+                .hint_text("Search")
+                .desired_width(width)
+                .margin(egui::Margin::symmetric(6, 5))
+                .show(ui);
             if std::mem::take(&mut self.search.focus) {
                 edit.request_focus();
             }
@@ -213,13 +212,12 @@ impl App {
                 ("files to exclude", "e.g. **/bin, *.min.js", &mut q.exclude),
             ] {
                 ui.label(RichText::new(label).font(FontId::proportional(TextSize::XS)).color(p.text_dim));
-                let edit = ui.add(
-                    egui::TextEdit::singleline(value)
-                        .hint_text(hint)
-                        .desired_width(f32::INFINITY)
-                        .margin(egui::Margin::symmetric(6, 5)),
-                );
-                widgets::active_filter_border(ui, &edit, !value.trim().is_empty());
+                let edit = widgets::FilterInput::new(value)
+                    .hint_text(hint)
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::Margin::symmetric(6, 5))
+                    .active_border()
+                    .show(ui);
                 changed |= edit.changed();
                 if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     run_now = true;

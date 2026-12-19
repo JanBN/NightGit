@@ -73,18 +73,12 @@ impl App {
                             _ => "Changed files".into(),
                         };
                         ui.label(RichText::new(count).font(semibold(TextSize::SM)).color(p.text_dim));
-                        let filter_w = (ui.available_width() - 62.0).clamp(60.0, 220.0);
-                        let filter_resp = ui.add(
-                            egui::TextEdit::singleline(&mut filter)
-                                .hint_text("Filter…")
-                                .desired_width(filter_w),
-                        );
-                        widgets::active_filter_border(ui, &filter_resp, !filter.trim().is_empty());
-                        if !filter.is_empty()
-                            && widgets::icon_button(ui, Icon::Close, "Clear filter").clicked()
-                        {
-                            filter.clear();
-                        }
+                        let filter_w = (ui.available_width() - 34.0).clamp(60.0, 220.0);
+                        widgets::FilterInput::new(&mut filter)
+                            .hint_text("Filter…")
+                            .desired_width(filter_w)
+                            .active_border()
+                            .show(ui);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (t_icon, t_tip) = if tree_mode {
                                 (Icon::List, "View as flat list")

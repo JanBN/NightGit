@@ -648,13 +648,12 @@ impl App {
                     .inner_margin(10.0),
             )
             .show(ctx, |ui| {
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut palette.query)
-                        .id(Id::unique("quick_open_file_input"))
-                        .hint_text("Search files by name or path (space-separated)…")
-                        .desired_width(f32::INFINITY)
-                        .margin(egui::Margin::symmetric(10, 8)),
-                );
+                let edit = widgets::FilterInput::new(&mut palette.query)
+                    .id(Id::unique("quick_open_file_input"))
+                    .hint_text("Search files by name or path (space-separated)…")
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::Margin::symmetric(10, 8))
+                    .show(ui);
                 if palette.focus {
                     edit.request_focus();
                     palette.focus = false;
@@ -912,13 +911,12 @@ impl App {
                     });
                 });
                 ui.add_space(Space::XS);
-                let filter_resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.view.files.filter)
-                        .hint_text("Filter files…  (Ctrl+P)")
-                        .desired_width(f32::INFINITY)
-                        .margin(egui::Margin::symmetric(8, 5)),
-                );
-                widgets::active_filter_border(ui, &filter_resp, !self.view.files.filter.trim().is_empty());
+                widgets::FilterInput::new(&mut self.view.files.filter)
+                    .hint_text("Filter files…  (Ctrl+P)")
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::Margin::symmetric(8, 5))
+                    .active_border()
+                    .show(ui);
                 ui.add_space(Space::SM);
 
                 let Some(files) = slot_content(ui, &self.view.repo_files) else {

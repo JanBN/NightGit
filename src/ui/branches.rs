@@ -342,13 +342,12 @@ impl App {
                 .clicked();
         });
         ui.horizontal_wrapped(|ui| {
-            let filter_resp = ui.add(
-                egui::TextEdit::singleline(&mut self.branch_filter)
-                    .hint_text("Filter by name, author or subject")
-                    .desired_width(260.0)
-                    .margin(egui::Margin::symmetric(8, 5)),
-            );
-            widgets::active_filter_border(ui, &filter_resp, !self.branch_filter.trim().is_empty());
+            widgets::FilterInput::new(&mut self.branch_filter)
+                .hint_text("Filter by name, author or subject")
+                .desired_width(260.0)
+                .margin(egui::Margin::symmetric(8, 5))
+                .active_border()
+                .show(ui);
             for (scope, label) in
                 [(Scope::All, "All"), (Scope::Local, "Local"), (Scope::Remote, "Remote")]
             {
@@ -902,12 +901,11 @@ impl App {
                 SwitcherMode::Checkout => "Switch to branch…",
                 SwitcherMode::Merge => "Merge branch into current…",
             };
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut switcher.query)
-                    .hint_text(hint)
-                    .desired_width(f32::INFINITY)
-                    .margin(egui::Margin::symmetric(8, 6)),
-            );
+            let edit = widgets::FilterInput::new(&mut switcher.query)
+                .hint_text(hint)
+                .desired_width(f32::INFINITY)
+                .margin(egui::Margin::symmetric(8, 6))
+                .show(ui);
             edit.request_focus();
             if edit.changed() {
                 switcher.cursor = 0;

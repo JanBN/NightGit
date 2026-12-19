@@ -961,13 +961,12 @@ pub fn searchable_picker(
         .show(|ui| {
             ui.set_width(width.max(320.0));
             let mut query = ui.ctx().data_mut(|d| d.get_temp::<String>(query_id).unwrap_or_default());
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut query)
-                    .hint_text(hint)
-                    .desired_width(f32::INFINITY)
-                    .margin(egui::Margin::symmetric(8, 5)),
-            );
-            active_filter_border(ui, &edit, !query.trim().is_empty());
+            let edit = FilterInput::new(&mut query)
+                .hint_text(hint)
+                .desired_width(f32::INFINITY)
+                .margin(egui::Margin::symmetric(8, 5))
+                .active_border()
+                .show(ui);
             if just_opened {
                 edit.request_focus();
             }
@@ -1038,5 +1037,168 @@ pub fn active_filter_border(ui: &Ui, response: &Response, active: bool) {
             Stroke::new(2.0, FILTER_ACTIVE),
             StrokeKind::Inside,
         );
+    }
+}
+
+/// Right margin reserved inside a [`FilterInput`] for the inline clear (`×`) icon when non-empty.
+const INLINE_CLEAR_RESERVE: i8 = 24;
+
+/// Single-line filter/search text input with an inline clear (`×`) icon at the right edge
+/// whenever the text is non-empty.
+pub struct FilterInput<'a> {
+    text: &'a mut String,
+    id: Option<egui::Id>,
+    hint: Option<egui::WidgetText>,
+    desired_width: Option<f32>,
+    margin: Option<egui::Margin>,
+    frame: Option<egui::Frame>,
+    clip_text: Option<bool>,
+    active_border: bool,
+}
+
+/// Result returned by [`FilterInput::show`].
+pub struct FilterInputResponse {
+    /// The underlying `TextEdit` response.
+    pub response: Response,
+    /// `true` if the inline clear button was clicked this frame.
+    pub cleared: bool,
+}
+
+impl FilterInputResponse {
+    /// `true` if the text changed either by typing or by clicking the inline clear button.
+    pub fn changed(&self) -> bool {
+        self.response.changed() || self.cleared
+    }
+}
+
+impl std::ops::Deref for FilterInputResponse {
+    type Target = Response;
+    fn deref(&self) -> &Self::Target {
+        &self.response
+    }
+}
+
+impl<'a> FilterInput<'a> {
+    pub fn new(text: &'a mut String) -> Self {
+        Self {
+            text,
+            id: None,
+            hint: None,
+            desired_width: None,
+            margin: None,
+            frame: None,
+            clip_text: None,
+            active_border: false,
+        }
+    }
+
+    pub fn id(mut self, id: egui::Id) -> Self {
+        self.id = Some(id);
+        self
+    }
+
+    pub fn hint_text(mut self, hint: impl Into<egui::WidgetText>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn desired_width(mut self, width: f32) -> Self {
+        self.desired_width = Some(width);
+        self
+    }
+
+    pub fn margin(mut self, margin: egui::Margin) -> Self {
+        self.margin = Some(margin);
+        self
+    }
+
+    pub fn frame(mut self, frame: egui::Frame) -> Self {
+        self.frame = Some(frame);
+        self
+    }
+
+    pub fn clip_text(mut self, clip: bool) -> Self {
+        self.clip_text = Some(clip);
+        self
+    }
+
+    /// Draw the orange active-filter border whenever `text.trim()` is non-empty.
+    pub fn active_border(mut self) -> Self {
+        self.active_border = true;
+        self
+    }
+
+    pub fn show(self, ui: &mut Ui) -> FilterInputResponse {
+        let has_text_before = !self.text.is_empty();
+        // Default margin matches egui's TextEdit default (4, 2) so existing heights do not shift.
+        let base_margin = self.margin.unwrap_or(egui::Margin::symmetric(4, 2));
+        let margin = if has_text_before {
+            egui::Margin {
+                right: base_margin.right.max(INLINE_CLEAR_RESERVE),
+                ..base_margin
+            }
+        } else {
+            base_margin
+        };
+
+        let mut edit = egui::TextEdit::singleline(self.text).margin(margin);
+        if let Some(id) = self.id {
+            edit = edit.id(id);
+        }
+        if let Some(hint) = self.hint {
+            edit = edit.hint_text(hint);
+        }
+        if let Some(w) = self.desired_width {
+            edit = edit.desired_width(w);
+        }
+        if let Some(frame) = self.frame {
+            edit = edit.frame(frame);
+        }
+        if let Some(clip) = self.clip_text {
+            edit = edit.clip_text(clip);
+        }
+
+        let response = ui.add(edit);
+
+        let mut cleared = false;
+        if !self.text.is_empty() {
+            let btn_size = (response.rect.height() - 6.0).clamp(14.0, 18.0);
+            let center = pos2(
+                response.rect.right() - 4.0 - btn_size * 0.5,
+                response.rect.center().y,
+            );
+            let clear_rect = Rect::from_center_size(center, vec2(btn_size, btn_size));
+            let clear_id = response.id.with("inline-clear");
+            let clear_resp = ui.interact(clear_rect, clear_id, Sense::click());
+            let p = Palette::of(ui);
+            let enabled = ui.is_enabled();
+            if enabled && clear_resp.hovered() {
+                ui.painter().rect_filled(clear_rect, Radius::SM, p.hover);
+            }
+            let icon_color = if !enabled {
+                p.text_dim.gamma_multiply(0.5)
+            } else if clear_resp.hovered() {
+                p.text
+            } else {
+                p.text_dim
+            };
+            paint_icon(ui.painter(), clear_rect, Icon::Close, icon_color);
+            clear_resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Clear filter")
+            });
+            let clear_resp = clear_resp.pointer().on_hover_text("Clear filter");
+            if clear_resp.clicked() {
+                self.text.clear();
+                cleared = true;
+                response.request_focus();
+                ui.ctx().request_repaint();
+            }
+        }
+
+        if self.active_border {
+            active_filter_border(ui, &response, !self.text.trim().is_empty());
+        }
+
+        FilterInputResponse { response, cleared }
     }
 }

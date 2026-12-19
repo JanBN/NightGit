@@ -209,21 +209,13 @@ impl App {
                     Stroke::new(1.0, p.border)
                 })
                 .corner_radius(Radius::MD);
-            let search_resp = ui.add(
-                egui::TextEdit::singleline(&mut self.view.azure_pr_search)
-                    .frame(search_frame)
-                    .hint_text("Filter by #id, title, branch, or author…")
-                    .desired_width(240.0)
-                    .margin(egui::Margin::symmetric(8, 4)),
-            );
-            let mut search_changed = search_resp.changed();
-            if !self.view.azure_pr_search.is_empty()
-                && crate::ui::widgets::icon_button(ui, crate::ui::widgets::Icon::Close, "Clear filter").clicked()
-            {
-                self.view.azure_pr_search.clear();
-                search_changed = true;
-            }
-            if search_changed {
+            let search_resp = crate::ui::widgets::FilterInput::new(&mut self.view.azure_pr_search)
+                .frame(search_frame)
+                .hint_text("Filter by #id, title, branch, or author…")
+                .desired_width(240.0)
+                .margin(egui::Margin::symmetric(8, 4))
+                .show(ui);
+            if search_resp.changed() {
                 self.config.azure_pr_search = self.view.azure_pr_search.clone();
                 self.save_config();
             }
